@@ -1733,10 +1733,11 @@ impl Recording {
 
     /// `WINMAC_WIRE_OVERLAY`: keeps a wire draw of `p` (its non-fragment arguments as just bound, and the draw
     /// `emit` records), to be drawn again when the pass ends. The draw itself stays in the
-    /// G-buffer. Call right after `bind_draw`.
-    fn capture_wire(&mut self, p: &'static crate::pipeline::metal::MetalPipeline, emit: &dyn Fn(&mut crate::metal::Stream)) {
+    /// G-buffer, unless this says true (`WINMAC_WIRE_OVERLAY_ONCE`): then the caller leaves it out. Call right after
+    /// `bind_draw`.
+    fn capture_wire(&mut self, p: &'static crate::pipeline::metal::MetalPipeline, emit: &dyn Fn(&mut crate::metal::Stream)) -> bool {
         if !p.raster.scene_wire || !crate::metal::wire_overlay::on() || !p.has_wire_overlay() || self.pass_wires.len() >= crate::metal::wire_overlay::MOST {
-            return;
+            return false;
         }
         let heaps = self.heap_handles();
         let mut s = crate::metal::Stream::default();
@@ -1748,6 +1749,7 @@ impl Recording {
         }
         emit(&mut s);
         self.pass_wires.push(crate::metal::wire_overlay::Capture { pipeline: p, viewports: self.viewports.clone(), stream: s });
+        p.wire_overlay().is_some() && crate::metal::wire_overlay::alone(&self.viewports)
     }
 
     /// Records the draw's state and arguments; when `expand` is `Some((rects, first))`,
@@ -2454,8 +2456,9 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
                 None => {
                     let emit = |s: &mut crate::metal::Stream| s.draw(kind, first, vertices, instances, first_instance);
-                    emit(&mut r.current.stream);
-                    r.capture_wire(p, &emit);
+                    if !r.capture_wire(p, &emit) {
+                        emit(&mut r.current.stream);
+                    }
                 }
             }
         }
@@ -2493,8 +2496,9 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
                         s.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
                         s.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
                     };
-                    emit(&mut r.current.stream);
-                    r.capture_wire(p, &emit);
+                    if !r.capture_wire(p, &emit) {
+                        emit(&mut r.current.stream);
+                    }
                 }
             }
         }
@@ -2507,8 +2511,9 @@ extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
     with(this, |r| {
         if let Some(p) = r.bind_draw().filter(|p| p.mesh) {
             let emit = |s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads);
-            emit(&mut r.current.stream);
-            r.capture_wire(p, &emit);
+            if !r.capture_wire(p, &emit) {
+                emit(&mut r.current.stream);
+            }
         }
     });
 }
