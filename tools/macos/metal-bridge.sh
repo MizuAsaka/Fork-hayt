@@ -3659,12 +3659,13 @@ static NTSTATUS make_pipeline(void *p)
                     atomic_fetch_add(&archive_hits, 1);
                 } else {
                     if (has_arc) atomic_fetch_add(&archive_misses, 1);
+                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(ARCHIVE_KIND_COMPUTE);
                     __block int compiled_slot = 0;
                     __block u64 dirty_after = 0;
                     pipeline = compile_with_retry("compute-mtl4", &error, ^id(NSError **e) {
                         int s = mtl4_acquire_slot_wrlock(ARCHIVE_KIND_COMPUTE);
                         id<MTL4Compiler> comp4 = mtl4_compilers[ARCHIVE_KIND_COMPUTE][s];
-                        id<MTLComputePipelineState> pso = [comp4 newComputePipelineStateWithDescriptor:d4 compilerTaskOptions:nil error:e];
+                        id<MTLComputePipelineState> pso = [comp4 newComputePipelineStateWithDescriptor:d4 compilerTaskOptions:opts4 error:e];
                         if (pso && mtl4_serializers[ARCHIVE_KIND_COMPUTE][s]) {
                             compiled_slot = s;
                             dirty_after = atomic_fetch_add_explicit(&mtl4_slot_dirty[ARCHIVE_KIND_COMPUTE][s], 1, memory_order_acq_rel) + 1;
