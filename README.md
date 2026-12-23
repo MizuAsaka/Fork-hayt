@@ -224,6 +224,11 @@ Two different things look alike here:
 - **Specks, black blocks or holes on water**, next to anything standing in front of it (a shoreline, a pole, a figure), by day or night. Fixed by default since 21 Dec 2026 (`WINMAC_WATER_FIX`, #469). `WINMAC_WATER_FIX=0` brings the old picture back, for comparing.
 - **Green or magenta fringes on object edges in dark scenes** that move with the camera (#356). Set `WINMAC_METALFX_TEMPORAL_CLAMP=1` (**WinMac.app:** under **Advanced**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default. Testers report it removes the fringes with MetalFX temporal; with FSR 4 it is not confirmed yet.
 
+### Text and other HUD parts flicker with frame generation and HDR10
+
+**Applies to:** Apple family 10 (M5), macOS 26 or newer, frame generation on. Checked on an M5 Pro only, in play and with drawn pictures. Other families keep MetalFX interpolation, and the switches do nothing there.
+
+Fixed by default: with HDR10 output the generated frames are made from the scene without its HUD, which goes on top unchanged (`WINMAC_METALFX_FG_SCENE`; `0` goes back). If the log still says `ui_split=0`, the HUD was not found and moves with the background in every second frame: set `WINMAC_METALFX_FG_SETTLE_UNSPLIT=1`.
 ### Faster defaults from 20 Dec 2026: what to switch off if something breaks
 
 **Applies to:** every Apple family. Measured on family 10 (M5) and family 9 (M4 Max); families 7 and 8 (M1, M2) are not measured yet.
