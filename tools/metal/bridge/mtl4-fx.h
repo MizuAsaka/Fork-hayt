@@ -730,7 +730,7 @@ static BOOL fg_project_encode_mtl4(
         || (mv.pixelFormat != MTLPixelFormatRG16Float && mv.pixelFormat != MTLPixelFormatRG32Float)
         || !fg_project_match(mv, mv.pixelFormat, w, h, read))
         return NO;
-    if (!fg_project_init(device, depth, mv) || (settle && !fg_flow_init(outW, outH))) return NO;
+    if (!fg_project_init(device, depth, mv) || (settle && !fg_flow_init(outW, outH, w * h))) return NO;
     mtl4_fg_project_sync_residency();
 
     valid = valid && fg_project_previous.w == w && fg_project_previous.h == h
@@ -738,10 +738,10 @@ static BOOL fg_project_encode_mtl4(
         && fg_project_previous.reverse == (uint32_t)reverse && fg_project_previous.sx == sx
         && fg_project_previous.sy == sy;
     float focal = 0.5f * h / tanf(fov * (float)(M_PI / 360.0));
-    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal) valid = NO;
+    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal || (!settle && fg_project_no_depth)) valid = NO;
     FGProjectParams args = {
         (uint32_t)w, (uint32_t)h, (uint32_t)outW, (uint32_t)outH,
-        sx, sy, (uint32_t)reverse, valid ? 1u : 0u,
+        sx, sy, (uint32_t)reverse, (valid ? 1u : 0u) | (settle ? 2u : 0u),
         focal, 1.0f / focal, (float)(outW * h) / (float)(outH * w), 0
     };
 
@@ -759,27 +759,50 @@ static BOOL fg_project_encode_mtl4(
         [ce barrierAfterQueueStages:MTLStageAll beforeStages:(MTLStageBlit | MTLStageDispatch)
                   visibilityOptions:MTL4VisibilityOptionDevice];
     }
-    [ce fillBuffer:fg_project_map range:NSMakeRange(0, w * h * 8) value:0];
+    [ce fillBuffer:fg_project_map range:NSMakeRange(0, w * h * (settle ? 4 : 8)) value:0];
     [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch
                 visibilityOptions:MTL4VisibilityOptionDevice];
     [ce setArgumentTable:at_c];
-    if (settle) fg_flow_encode(ce, at_c, current, previous);
-    [ce setComputePipelineState:fg_camera_pso];
-    [at_c setTexture:depth.gpuResourceID atIndex:0];
-    [at_c setTexture:mv.gpuResourceID atIndex:1];
-    [at_c setTexture:(valid ? fg_project_depth : depth).gpuResourceID atIndex:6];
-    [at_c setTexture:(valid ? fg_project_motion : mv).gpuResourceID atIndex:7];
-    [at_c setAddress:fg_project_map.gpuAddress atIndex:0];
-    [at_c setAddress:mtl4_pres_push(ubuf, uused, &args, sizeof(args), fg_retain, NULL) atIndex:1];
-    [at_c setAddress:fg_project_camera.gpuAddress atIndex:2];
-    [ce dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
-                visibilityOptions:MTL4VisibilityOptionDevice];
-    [ce setComputePipelineState:fg_project_pso];
+    const uint64_t numbers = mtl4_pres_push(ubuf, uused, &args, sizeof(args), fg_retain, NULL);
     MTLSize shape = MTLSizeMake(16, 8, 1);
-    [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
-    [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
-                visibilityOptions:MTL4VisibilityOptionDevice];
+    void (^bind)(void) = ^{
+        [at_c setTexture:depth.gpuResourceID atIndex:0];
+        [at_c setTexture:mv.gpuResourceID atIndex:1];
+        [at_c setTexture:(valid && !fg_project_no_depth ? fg_project_depth : depth).gpuResourceID atIndex:6];
+        [at_c setTexture:(valid ? fg_project_motion : mv).gpuResourceID atIndex:7];
+        [at_c setAddress:fg_project_map.gpuAddress atIndex:0];
+        [at_c setAddress:numbers atIndex:1];
+        [at_c setAddress:fg_project_camera.gpuAddress atIndex:2];
+    };
+    void (^camera)(void) = ^{
+        [ce setComputePipelineState:fg_camera_pso];
+        bind();
+        [ce dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+    void (^land)(void) = ^{
+        [ce setComputePipelineState:fg_project_pso];
+        bind();
+        [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
+    };
+    if (settle) {
+        void (^around)(void) = ^{
+            [ce setComputePipelineState:fg_around_pso];
+            bind();
+            [at_c setAddress:fg_flow_around.gpuAddress atIndex:3];
+            [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
+        };
+        void (^const beside[FG_BESIDE])(void) = { camera, land, around };
+        fg_flow_encode(ce, at_c, current, previous, beside);
+        bind();
+        [at_c setAddress:fg_flow_around.gpuAddress atIndex:0];
+    } else {
+        camera();
+        [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        land();
+        [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+    }
     if (settle) {
         // Flow blocks across and down, luma's scale, and what is on: the flow, the scene check, the swap mode's dot, the
         // HUD being in the picture, the HUD's cover beside a scene without it (fg-scene.h).
@@ -802,7 +825,8 @@ static BOOL fg_project_encode_mtl4(
     [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:shape];
     [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit
                 visibilityOptions:MTL4VisibilityOptionDevice];
-    [ce copyFromTexture:depth toTexture:fg_project_depth];
+    fg_project_no_depth = settle && fg_settle_mode() == 1;
+    if (!fg_project_no_depth) [ce copyFromTexture:depth toTexture:fg_project_depth];
     [ce copyFromTexture:mv toTexture:fg_project_motion];
     if (!fg_async) {
         [ce updateFence:mtl4_fence afterEncoderStages:(MTLStageBlit | MTLStageDispatch)];
@@ -823,6 +847,7 @@ static BOOL fg_project_encode_mtl4(
             [fg_retain addObject:fg_flow_scene];
             [fg_retain addObject:fg_flow_bins];
             [fg_retain addObject:fg_hud_tiles];
+            [fg_retain addObject:fg_flow_around];
         }
     }
     if (!fg_async) {

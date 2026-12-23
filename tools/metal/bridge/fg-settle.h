@@ -1,12 +1,13 @@
 // WINMAC_METALFX_FG_SETTLE (fg-settle-source.h) on the Metal 4 presenter: the optical flow between the two real
 // pictures, encoded before the projection it helps. Included by mtl4-fx.h; its caller holds submit_lock.
 enum { FG_FLOW_LEVELS = 6, FG_FLOW_WIDE = 8, FG_FLOW_FINE = 4 };
+enum { FG_BESIDE = 3 }; // steps of the projection that run beside the flow's
 static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict;
 static id<MTLTexture> fg_flow_pic[2], fg_flow_level[2][FG_FLOW_LEVELS], fg_flow_vec[2][FG_FLOW_LEVELS];
-static id<MTLBuffer> fg_flow_field, fg_flow_scene, fg_flow_bins;
+static id<MTLBuffer> fg_flow_field, fg_flow_scene, fg_flow_bins, fg_flow_around;
 static id<MTLBuffer> fg_hud_tiles; // wmHudSeen's memory, for this output size
 static BOOL fg_hud_fresh;
-static NSUInteger fg_flow_w, fg_flow_h;
+static NSUInteger fg_flow_w, fg_flow_h, fg_flow_cells;
 static BOOL fg_flow_failed;
 
 // `WINMAC_METALFX_FG_FLOW_DIV=4` (2 unless set): the flow is looked for in pictures a quarter of the output's width in place
@@ -37,8 +38,9 @@ static void fg_flow_release(void)
     if (fg_flow_scene) defer_unresident(fg_flow_scene);
     if (fg_flow_bins) defer_unresident(fg_flow_bins);
     if (fg_hud_tiles) defer_unresident(fg_hud_tiles);
-    fg_flow_field = fg_flow_scene = fg_flow_bins = fg_hud_tiles = nil;
-    fg_flow_w = fg_flow_h = 0;
+    if (fg_flow_around) defer_unresident(fg_flow_around);
+    fg_flow_field = fg_flow_scene = fg_flow_bins = fg_hud_tiles = fg_flow_around = nil;
+    fg_flow_w = fg_flow_h = fg_flow_cells = 0;
 }
 
 static id<MTLComputePipelineState> fg_flow_kernel(id<MTLLibrary> lib, NSString *name, int radius, bool top, bool finest)
@@ -57,8 +59,8 @@ static id<MTLComputePipelineState> fg_flow_kernel(id<MTLLibrary> lib, NSString *
     return p;
 }
 
-// Programs once, textures for this output size. NO: this and later pictures go without the step.
-static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
+// Programs once, textures for this output size and `cells` drawn pixels. NO: this and later pictures go without the step.
+static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
 {
     if (fg_flow_failed) return NO;
     if (!fg_flow_luma) {
@@ -82,7 +84,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
         if (fg_flow_failed) return NO;
     }
     NSUInteger w = outW / fg_flow_div(), h = outH / fg_flow_div();
-    if (fg_flow_w == w && fg_flow_h == h) return YES;
+    if (fg_flow_w == w && fg_flow_h == h && fg_flow_cells == cells) return YES;
     fg_flow_release();
     BOOL ok = YES;
     for (int i = 0; i < 2; i++) {
@@ -112,8 +114,10 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
         fg_flow_bins = [device newBufferWithLength:18 * 256 * 4 options:MTLResourceStorageModePrivate];
         fg_hud_tiles = [device newBufferWithLength:((outW + 7) / 8) * ((outH + 7) / 8) * 12 options:MTLResourceStorageModePrivate];
         fg_hud_fresh = YES;
-        ok = fg_flow_field && fg_flow_scene && fg_flow_bins && fg_hud_tiles;
+        fg_flow_around = [device newBufferWithLength:cells * 8 options:MTLResourceStorageModePrivate];
+        ok = fg_flow_field && fg_flow_scene && fg_flow_bins && fg_hud_tiles && fg_flow_around;
         if (fg_hud_tiles) make_resident(fg_hud_tiles);
+        if (fg_flow_around) make_resident(fg_flow_around);
         if (fg_flow_field) make_resident(fg_flow_field);
         if (fg_flow_scene) make_resident(fg_flow_scene);
         if (fg_flow_bins) make_resident(fg_flow_bins);
@@ -126,11 +130,15 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
     }
     fg_flow_w = w;
     fg_flow_h = h;
+    fg_flow_cells = cells;
     return YES;
 }
 
-static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous)
-    API_AVAILABLE(macos(26.0))
+// `beside`: the projection's steps, each needing the one before. They and the check for a hard cut have nothing to do with
+// the flow, so each runs in one of the flow's steps instead of after them: the same work with five waits fewer. A step sets
+// all it needs and may leave the argument table as it likes.
+static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous,
+                           void (^const beside[FG_BESIDE])(void)) API_AVAILABLE(macos(26.0))
 {
 #define FLOW_SIZE(t) MTLSizeMake((t).width, (t).height, 1)
 #define FLOW_THEN(a, b) [ce barrierAfterEncoderStages:(a) beforeEncoderStages:(b) visibilityOptions:MTL4VisibilityOptionDevice]
@@ -142,7 +150,8 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
         [at setTexture:fg_flow_level[i][0].gpuResourceID atIndex:1];
         [ce dispatchThreads:FLOW_SIZE(fg_flow_level[i][0]) threadsPerThreadgroup:eight];
     }
-    FLOW_THEN(MTLStageDispatch, MTLStageBlit);
+    beside[0]();
+    FLOW_THEN(MTLStageDispatch, MTLStageBlit | MTLStageDispatch);
     for (int i = 0; i < 2; i++) [ce generateMipmapsForTexture:fg_flow_pic[i]];
     [ce fillBuffer:fg_flow_field range:NSMakeRange(0, fg_flow_field.length) value:0];
     [ce fillBuffer:fg_flow_bins range:NSMakeRange(0, fg_flow_bins.length) value:0];
@@ -158,11 +167,26 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
         [ce setThreadgroupMemoryLength:(NSUInteger)(side * side * 2 + 15) & ~(NSUInteger)15 atIndex:1];
         [ce setThreadgroupMemoryLength:16 atIndex:2];
         [ce dispatchThreadgroups:FLOW_SIZE(fg_flow_vec[1][k]) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        if (!which) {
+            beside[1]();
+            [ce setComputePipelineState:fg_flow_histo];
+            [at setTexture:fg_flow_level[0][1].gpuResourceID atIndex:0];
+            [at setTexture:fg_flow_level[1][1].gpuResourceID atIndex:1];
+            [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
+            [ce dispatchThreads:FLOW_SIZE(fg_flow_level[0][1]) threadsPerThreadgroup:eight];
+        }
         FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
         [ce setComputePipelineState:fg_flow_median];
         [at setTexture:fg_flow_vec[1][k].gpuResourceID atIndex:0];
         [at setTexture:fg_flow_vec[0][k].gpuResourceID atIndex:1];
         [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][k]) threadsPerThreadgroup:eight];
+        if (!which) {
+            beside[2]();
+            [ce setComputePipelineState:fg_flow_differ];
+            [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
+            [at setAddress:fg_flow_scene.gpuAddress atIndex:1];
+            [ce dispatchThreads:MTLSizeMake(27, 1, 1) threadsPerThreadgroup:one];
+        }
         FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
         if (!k) break;
         [ce setComputePipelineState:fg_flow_widen];
@@ -171,6 +195,11 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
         [at setTexture:fg_flow_level[0][k - 1].gpuResourceID atIndex:2];
         [at setTexture:fg_flow_level[1][k - 1].gpuResourceID atIndex:3];
         [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][k - 1]) threadsPerThreadgroup:eight];
+        if (!which) {
+            [ce setComputePipelineState:fg_flow_verdict];
+            [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
+            [ce dispatchThreads:one threadsPerThreadgroup:one];
+        }
         FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
     }
     [ce setComputePipelineState:fg_flow_half];
@@ -179,20 +208,6 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
     [at setTexture:fg_flow_pic[1].gpuResourceID atIndex:2];
     [at setAddress:fg_flow_field.gpuAddress atIndex:0];
     [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][0]) threadsPerThreadgroup:eight];
-    [ce setComputePipelineState:fg_flow_histo];
-    [at setTexture:fg_flow_level[0][1].gpuResourceID atIndex:0];
-    [at setTexture:fg_flow_level[1][1].gpuResourceID atIndex:1];
-    [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
-    [ce dispatchThreads:FLOW_SIZE(fg_flow_level[0][1]) threadsPerThreadgroup:eight];
-    FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
-    [ce setComputePipelineState:fg_flow_differ];
-    [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
-    [at setAddress:fg_flow_scene.gpuAddress atIndex:1];
-    [ce dispatchThreads:MTLSizeMake(27, 1, 1) threadsPerThreadgroup:one];
-    FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
-    [ce setComputePipelineState:fg_flow_verdict];
-    [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
-    [ce dispatchThreads:one threadsPerThreadgroup:one];
     FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
 #undef FLOW_SIZE
 #undef FLOW_THEN
