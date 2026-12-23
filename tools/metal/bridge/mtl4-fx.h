@@ -714,7 +714,8 @@ static BOOL fg_project_encode_mtl4(
     BOOL valid = fg_project_ready && !reset;
     fg_project_ready = NO;
     NSUInteger w = depth.width, h = depth.height, outW = dst.width, outH = dst.height;
-    MTLPixelFormat fmt = MTLPixelFormatRGBA8Unorm;
+    MTLPixelFormat fmt = dst ? dst.pixelFormat : MTLPixelFormatInvalid;
+    if (!fg_project_color_format(fmt)) return NO;
     MTLTextureUsage read = MTLTextureUsageShaderRead;
     if (!cb_fg4 || !at_c || !ubuf || !isfinite(fov) || fov < 5.0f || fov > 150.0f
         || !fg_project_size(w, h, outW, outH)
@@ -901,6 +902,7 @@ static BOOL present_mtl4_body_impl(
         if (has_snap && src && pipeline && fg_depth_r32f && fg_motion_snap) {
             NSUInteger in_w = snap_w, in_h = snap_h;
             NSUInteger out_w = src.width, out_h = src.height;
+            BOOL mfx_split = split;
             id<MTLFXFrameInterpolatableScaler> link_scaler = nil;
             if (mtl4_fg_link_scaler_on() && mfx4_temporal && !fg_snap_from_pass
                 && mfx4_temporal_k.in_w == (u64)in_w && mfx4_temporal_k.in_h == (u64)in_h
@@ -908,24 +910,30 @@ static BOOL present_mtl4_body_impl(
                 link_scaler = (id<MTLFXFrameInterpolatableScaler>)mfx4_temporal;
             }
             BOOL proj_possible = fg_project_enabled && !fg_project_failed;
-            int want_int_prev = (mtl4_fg_internal_prev_on() && split && !proj_possible) ? 1 : 0;
+            int want_int_prev = (mtl4_fg_internal_prev_on() && mfx_split && !proj_possible) ? 1 : 0;
             int use_int_prev = 0;
             id<MTL4FXFrameInterpolator> fg4 = (id<MTL4FXFrameInterpolator>)mtl4_get_frame_interpolator(
                 src.pixelFormat, MTLPixelFormatR32Float, fg_motion_snap.pixelFormat,
-                split ? src.pixelFormat : MTLPixelFormatInvalid, src.pixelFormat,
+                mfx_split ? src.pixelFormat : MTLPixelFormatInvalid, src.pixelFormat,
                 in_w, in_h, out_w, out_h, link_scaler, want_int_prev, &use_int_prev);
             if (fg4) fg_ui_color_extra_usage |= fg4.colorTextureUsage;
-            if (split && (!fg4 || (src.usage & fg4.uiTextureUsage) != fg4.uiTextureUsage
-                          || (fg_curr_color.usage & fg4.colorTextureUsage) != fg4.colorTextureUsage
-                          || (fg_depth_r32f.usage & fg4.depthTextureUsage) != fg4.depthTextureUsage
-                          || (fg_motion_snap.usage & fg4.motionTextureUsage) != fg4.motionTextureUsage)) {
+            if (mfx_split && (!fg4 || (src.usage & fg4.uiTextureUsage) != fg4.uiTextureUsage
+                              || (fg_curr_color.usage & fg4.colorTextureUsage) != fg4.colorTextureUsage
+                              || (fg_depth_r32f.usage & fg4.depthTextureUsage) != fg4.depthTextureUsage
+                              || (fg_motion_snap.usage & fg4.motionTextureUsage) != fg4.motionTextureUsage)) {
                 static dispatch_once_t m4_split_fb_once;
                 dispatch_once(&m4_split_fb_once, ^{
                     fprintf(stderr, "winmac_metal: FG UI split fallback (mtl4): fg4=%d src_u=0x%lx/0x%lx cur_u=0x%lx/0x%lx\n",
                             fg4 != nil, (unsigned long)src.usage, (unsigned long)(fg4 ? fg4.uiTextureUsage : 0),
                             (unsigned long)fg_curr_color.usage, (unsigned long)(fg4 ? fg4.colorTextureUsage : 0));
                 });
-                split = NO;
+                BOOL keep_proj_split = fg_project_enabled && !fg_project_failed && fg4
+                    && fg_project_color_format(src.pixelFormat)
+                    && (fg_curr_color.usage & fg4.colorTextureUsage) == fg4.colorTextureUsage
+                    && (fg_depth_r32f.usage & fg4.depthTextureUsage) == fg4.depthTextureUsage
+                    && (fg_motion_snap.usage & fg4.motionTextureUsage) == fg4.motionTextureUsage;
+                mfx_split = NO;
+                if (!keep_proj_split) split = NO;
                 use_int_prev = 0;
                 fg4 = (id<MTL4FXFrameInterpolator>)mtl4_get_frame_interpolator(
                     src.pixelFormat, MTLPixelFormatR32Float, fg_motion_snap.pixelFormat,
@@ -938,12 +946,13 @@ static BOOL present_mtl4_body_impl(
                 && (fg_motion_snap.usage & fg4.motionTextureUsage) == fg4.motionTextureUsage) {
                 MTLTextureUsage col_u = MTLTextureUsageShaderRead | fg4.colorTextureUsage;
                 MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | fg4.outputTextureUsage;
+                BOOL fmt_ok = fg_project_color_format(src.pixelFormat);
                 BOOL separate = fg_project_enabled && !fg_project_failed && a->overlay && overlay_pipeline
                     && fg_project_size(in_w, in_h, out_w, out_h)
-                    && fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead);
-                BOOL project = fg_project_enabled && !fg_project_failed
+                    && fmt_ok && fg_project_match(src, src.pixelFormat, out_w, out_h, MTLTextureUsageShaderRead);
+                BOOL project = fg_project_enabled && !fg_project_failed && fmt_ok
                     && ((split && fg_project_size(in_w, in_h, out_w, out_h)
-                         && fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead))
+                         && fg_project_match(src, src.pixelFormat, out_w, out_h, MTLTextureUsageShaderRead))
                         || separate);
                 if (project) out_u |= MTLTextureUsageShaderWrite;
                 BOOL cut = project && (fg_snap_reset || fg_snap_dt > 0.180f
@@ -1159,8 +1168,11 @@ static BOOL present_mtl4_body_impl(
                                 fg4.prevColorTexture = use_int_prev ? nil : prev_c;
                                 fg4.depthTexture = fg_depth_r32f;
                                 fg4.motionTexture = fg_motion_snap;
-                                fg4.uiTexture = split ? src : nil;
-                                fg4.uiTextureComposited = split;
+                                // The cache keys on UI format. Unsplit entries never bind UI.
+                                if (mfx_split) {
+                                    fg4.uiTexture = src;
+                                    fg4.uiTextureComposited = YES;
+                                }
                                 fg4.outputTexture = out_c;
                                 fg4.motionVectorScaleX = mv_sx;
                                 fg4.motionVectorScaleY = mv_sy;
@@ -1178,7 +1190,8 @@ static BOOL present_mtl4_body_impl(
                                 [fg4 encodeToCommandBuffer:cb_fg4];
                                 fg4.colorTexture = nil; fg4.prevColorTexture = nil;
                                 fg4.depthTexture = nil; fg4.motionTexture = nil;
-                                fg4.uiTexture = nil; fg4.outputTexture = nil;
+                                if (mfx_split) fg4.uiTexture = nil;
+                                fg4.outputTexture = nil;
                                 if (!fg_async) {
                                     mtl4_need_queue_bar = 1;
                                     mtl4_rfence_armed = 0;
@@ -1262,7 +1275,7 @@ static BOOL present_mtl4_body_impl(
                                         (unsigned long)in_w, (unsigned long)in_h, (int)split,
                                         (unsigned long)drawable_interp.texture.width, (unsigned long)drawable_interp.texture.height);
                             }
-                            if (split && !projected) {
+                            if (mfx_split && !projected) {
                                 static dispatch_once_t m4_ui_split_once;
                                 dispatch_once(&m4_ui_split_once, ^{
                                     fprintf(stderr, "winmac_metal: FG single-plane UI split active (mtl4, %lux%lu fmt=%lu)\n",
