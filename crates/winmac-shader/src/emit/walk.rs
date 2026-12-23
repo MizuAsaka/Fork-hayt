@@ -348,6 +348,7 @@ fn group_skip_exact(
                     cond,
                     stay,
                     exit,
+                    skip: true,
                 },
             );
         }
