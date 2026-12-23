@@ -621,6 +621,8 @@ Balanced, FSR 4, `RAYS=1`). Each one can be turned off on its own if it misbehav
 | `WINMAC_SHADER_CLEAN_PASSES` | `31` | On Apple family 9 (M3, M4) `WINMAC_SHADER_CLEAN=1` runs every pass, among them 64, which keeps no old register value that nothing reads (47.3 to 45.9 ms a frame), and 128, which leaves out waits of a thread group that nothing needs (44.2 to 43.6 ms), both measured on an M4 Pro only. Other families keep the passes they had (`31`) until someone measures them. The results are the same with either; a change translates every shader again once |
 | `WINMAC_METALFX_FG_UI_SPLIT` | (off by default) | Opt-in; see the frame generation rows above |
 | `WINMAC_METALFX_CALM` | off | `0` to `1`: a step after MetalFX's temporal scaler that holds what blinks (railings, lamp arms, far windows: things thinner than a rendered pixel) near what it was, by at most this much. Metal 4 path, reversed depth. 0.2 ms at 2304x1440 on an M5 Pro; 0.8 is what was looked at |
+| `WINMAC_METALFX_CALM_EDGES` | off | `1` lets `WINMAC_METALFX_CALM` also hold strong flicker (more than 20 %) where the picture has an edge as strong and stands nearly still: thin bars before a bright window |
+| `WINMAC_METALFX_RIM` | off | `0` to `1` draws the outlines of what moves against its background smooth along their edge and leaves them unsharpened (Metal 4 path, with `WINMAC_METALFX_CALM`). At small render sizes they come out of the scaler in steps of a rendered pixel |
 
 ## 7. `settings.ini`
 
