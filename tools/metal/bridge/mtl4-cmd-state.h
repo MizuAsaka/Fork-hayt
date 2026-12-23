@@ -27,6 +27,8 @@ static _Atomic u64 mtl4_last_serial_pub = 0;
 static id<MTLSharedEvent> mtl4_fg_ev;
 static _Atomic u64 mtl4_fg_val = 0;
 static u64 mtl4_fg_done_val = 0;
+// Counts the presents that are done. An event of its own: the main queue signals `mtl4_xev` too, and a present handed over
+// late (present_when_done, mtl4-fx.h) would signal a lower value there after a higher one.
 static id<MTLSharedEvent> mtl4_disp_ev;
 static _Atomic u64 mtl4_disp_val = 0;
 static u64 mtl4_disp_done_val = 0;

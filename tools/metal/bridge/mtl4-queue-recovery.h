@@ -470,6 +470,8 @@ static void mtl4_check_disp_queue_health_locked(
     if (dp >= 2 && mtl4_disp_ev && dv > mtl4_disp_ev.signaledValue) {
         mtl4_disp_ev.signaledValue = dv;
     }
+    // The main queue waits for the presents that were on the old display queue.
+    if (dp >= 2 && mtl4_disp_ev && mtl4_disp_val > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = mtl4_disp_val;
     pthread_mutex_lock(&mtl4_disp_commit_lock);
     if (*disp_q_slot) {
         if (residency && !detach_on()) [(id<MTL4CommandQueue>)*disp_q_slot removeResidencySet:residency];
