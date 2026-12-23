@@ -452,6 +452,18 @@ int main(void) {
             atomic_store(&mtl4_queue_gen, 3);
             assert(mtl4_note_fault_gen("submit", 104, 3, iogpu14) == 0);
             assert(mtl4_take_recover(&mtl4_recover_pending, 3) == 2);
+            // WINMAC_MTL4_RESET_AFTER_STALL: 3.5 s on the GPU without an error makes both queues new; less, an unknown
+            // start, a retired queue or the switch off does nothing.
+            int resets = getenv("WINMAC_MTL4_RESET_AFTER_STALL") != NULL;
+            mtl4_note_stall("submit", 104, 3, 10.0, 13.4);
+            mtl4_note_stall("submit", 104, 3, 0.0, 13.9);
+            mtl4_note_stall("submit", 104, 2, 10.0, 14.0);
+            assert(mtl4_take_recover(&mtl4_recover_pending, 3) == 0);
+            atomic_store(&mtl4_disp_recover_pending, 0);
+            mtl4_note_stall("submit", 104, 3, 10.0, 14.0);
+            mtl4_arm_recover(&mtl4_recover_pending, 3, 2); // an error that follows does not hide it
+            assert(mtl4_take_recover(&mtl4_recover_pending, 3) == (resets ? MTL4_STALLED : 2));
+            assert(mtl4_take_recover(&mtl4_disp_recover_pending, 2) == resets);
             atomic_store(&mtl4_queue_replaces, MTL4_MAX_QUEUE_REPLACES);
             assert(mtl4_note_fault_gen("submit", 105, 3, iogpu14) == 1);
             assert(atomic_load(&mtl4_gpu_halted) == 1);
@@ -465,5 +477,6 @@ OBJC
     -iquote "$ROOT/tools/metal/bridge" -framework Foundation -framework Metal \
     -x objective-c "$TMP/gen_test.m" -o "$TMP/gen_test"
 "$TMP/gen_test"
+WINMAC_MTL4_RESET_AFTER_STALL=1 "$TMP/gen_test"
 
 echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke, and queue-recovery test passed"
