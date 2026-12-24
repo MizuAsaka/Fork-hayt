@@ -21,7 +21,6 @@ use std::sync::{Mutex, OnceLock};
 
 use winmac_pipeline::{Cache, Converter};
 use winmac_shader::emit::{HostShader, StaticSampler, UserData};
-use winmac_shader::native::CodeEdit;
 use winmac_shader::{HwStage, RootType};
 
 static CACHE: OnceLock<Cache> = OnceLock::new();

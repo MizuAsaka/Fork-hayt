@@ -16,6 +16,8 @@ static BOOL fg_project_size(NSUInteger w, NSUInteger h, NSUInteger outW, NSUInte
 {
     // 10-bit motionRank leaves 22 bits for the source pixel index (up to 4,194,304 px).
     if (!w || !h || w > (1u << 22) / h) return NO;
+    if (outW == 1280 && outH == 720)
+        return (w == 640 && h == 360) || (w == 752 && h == 416) || (w == 768 && h == 432) || (w == 854 && h == 480);
     if (outW == 1920 && outH == 1080)
         return (w == 1120 && h == 624) || (w == 1120 && h == 630) || (w == 1280 && h == 720) || (fg_project_adaptive && w == 960 && h == 544);
     if (outW == 1728 && outH == 1080) return (w == 1008 && h == 624) || (w == 1008 && h == 630); // 16:10, Balanced (Series S / Series X)

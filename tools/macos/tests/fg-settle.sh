@@ -58,6 +58,8 @@ static id<MTLResidencySet> residency;
 static id<MTLFence> mtl4_fence, mtl4_rfence;
 static int mtl4_rfence_armed, mtl4_need_queue_bar, mtl4_last_was_render;
 static _Atomic int mtl4_post_fault_bar;
+static BOOL fg_project_enabled = YES;
+static id<MTLTexture> fg_scene_cover;
 static u64 now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void make_resident(id<MTLAllocation> a) { [residency addAllocation:a]; [residency commit]; }
 static void defer_unresident(id<MTLAllocation> a) { (void)a; }
@@ -146,7 +148,7 @@ int main(void)
         id<MTL4CommandAllocator> al = [device newCommandAllocator];
         id<MTL4CommandBuffer> cb = [device newCommandBuffer];
         MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
-        ad.maxBufferBindCount = 6; ad.maxTextureBindCount = 8; // the bridge's own table
+        ad.maxBufferBindCount = 7; ad.maxTextureBindCount = 9; // the bridge's own table
         id<MTL4ArgumentTable> at = [device newArgumentTableWithDescriptor:ad error:nil];
         id<MTLBuffer> numbers = [device newBufferWithLength:65536 options:MTLResourceStorageModeShared];
         make_resident(numbers);
@@ -183,7 +185,7 @@ int main(void)
             size_t used = 0;
             if (part < 2) {
                 assert(fg_project_encode_mtl4(cb, at, numbers, &used, pic[part + 1], pic[part], ui, made, depth[part + 1], motion[part + 1], 1.0f, 1.0f,
-                                              60.0f, YES, !part, [NSMutableArray new], YES));
+                                              60.0f, YES, !part, [NSMutableArray new], 0, YES, NO, NO));
             } else {
                 id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
                 [ce copyFromBuffer:fg_project_map sourceOffset:0 toBuffer:map destinationOffset:0 size:W * H * 4];
@@ -223,7 +225,7 @@ int main(void)
         [al reset];
         [cb beginCommandBufferWithAllocator:al];
         size_t used = 0;
-        assert(fg_project_encode_mtl4(cb, at, numbers, &used, pic[0], pic[2], ui, made, depth[0], motion[0], 1.0f, 1.0f, 60.0f, YES, NO, [NSMutableArray new], YES));
+        assert(fg_project_encode_mtl4(cb, at, numbers, &used, pic[0], pic[2], ui, made, depth[0], motion[0], 1.0f, 1.0f, 60.0f, YES, NO, [NSMutableArray new], 0, YES, NO, NO));
         [cb endCommandBuffer];
         go(q, cb, done);
         const float cut = cut_seen(q, al, cb, done);

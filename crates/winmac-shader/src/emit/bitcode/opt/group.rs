@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use super::super::{Module, Op, Term, TypeDef, V, for_each_operand, successors};
+use super::super::{Module, Op, Term, V, for_each_operand, successors};
 use super::Effect;
 use super::check::{Event, constant, fit, hash, name_word, pure, small};
 

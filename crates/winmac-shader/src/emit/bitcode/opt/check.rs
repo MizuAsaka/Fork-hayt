@@ -573,11 +573,6 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
     let effects = m.effects();
     // A join nothing reads may lack values (`Module::write` leaves it out).
     let live = m.live();
-    let bits = |ty: Ty| match m.types[ty.0 as usize] {
-        TypeDef::Int(b) => Some(b),
-        _ => None,
-    };
-    let is_float = |ty: Ty| matches!(m.types[ty.0 as usize], TypeDef::Float);
     let fit = |ty: Ty, x: u64| fit(m, ty, x);
     let mut vals: Vec<Option<u64>> = vec![None; m.insts.len()];
     let mut memory: HashMap<u64, u64> = HashMap::new();
