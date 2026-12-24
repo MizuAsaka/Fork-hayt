@@ -45,8 +45,8 @@ static void pace_residency(id<MTLResidencySet> s) { [s commit]; }
 int main(void) {
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
-        if (!device) {
-            puts("residency-teardown: no Metal device; skipping");
+        if (!device || ![device supportsFamily:MTLGPUFamilyApple7]) {
+            puts("residency-teardown: no Apple Silicon Metal device (paravirtual/headless); skipping");
             return 0;
         }
         assert(res_partition_on() == 1);

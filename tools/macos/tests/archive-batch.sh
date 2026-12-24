@@ -76,8 +76,8 @@ int main(int argc, char **argv)
         assert(compiler_xpc_default_jobs(16, 64ull << 30, 51ull << 30, 0) == 8);
         assert(compiler_xpc_default_jobs(16, 64ull << 30, 51ull << 30, 1) == 12);
 
-        if (!device) {
-            puts("archive-batch: no Metal device; path and XPC checks passed, skipping GPU archive tests");
+        if (!device || ![device supportsFamily:MTLGPUFamilyApple7]) {
+            puts("archive-batch: no Apple Silicon Metal device (paravirtual/headless); path and XPC checks passed, skipping GPU archive tests");
             return 0;
         }
         NSError *err = nil;
