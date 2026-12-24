@@ -16,15 +16,7 @@ use hayt_metal_bridge::overlay::{self, Band, Panel, Row, Span, Tone};
 use super::{Pick, State, file, save_choice, state};
 
 /// The menu's actions, as bits of what is held.
-pub const UP: u32 = 1;
-pub const DOWN: u32 = 2;
-pub const LEFT: u32 = 4;
-pub const RIGHT: u32 = 8;
-pub const CONFIRM: u32 = 0x10;
-pub const BACK: u32 = 0x20;
-pub const PREV_PAGE: u32 = 0x40;
-pub const NEXT_PAGE: u32 = 0x80;
-pub const TOGGLE: u32 = 0x100;
+pub use hayt_input::menu_actions::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP};
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.

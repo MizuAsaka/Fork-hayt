@@ -335,6 +335,9 @@ pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
 mod water;
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
 #[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+mod msc;
+#[cfg(all(test, target_os = "macos"))]
 mod msc_tests;
 #[cfg(test)]
 mod scalar_extra_tests;

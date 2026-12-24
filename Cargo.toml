@@ -17,6 +17,8 @@ hayt-core = { path = "crates/hayt-core" }
 hayt-pe = { path = "crates/hayt-pe" }
 hayt-loader = { path = "crates/hayt-loader" }
 hayt-hle = { path = "crates/hayt-hle" }
+hayt-audio = { path = "crates/hayt-audio" }
+hayt-input = { path = "crates/hayt-input" }
 hayt-gpu = { path = "crates/hayt-gpu" }
 hayt-metal-bridge = { path = "crates/hayt-metal-bridge" }
 hayt-shader = { path = "crates/hayt-shader" }

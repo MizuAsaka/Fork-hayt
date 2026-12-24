@@ -1,6 +1,6 @@
 //! The hooks placed in the title's own code. For the Metal structures'
 //! memory (`HAYT_METAL_RT_FREE`): the table is the profile's `[bvh]`, else
-//! `hayt_game::hooks` (`crate::tables::bvh`). For the crowd and traffic
+//! `hayt_game::hooks` (`hayt_game::tables::bvh`). For the crowd and traffic
 //! densities and the draw distance (`hayt_hle::population`): the table is
 //! `hayt_game::hooks`. The detours are the loader's.
 
@@ -36,7 +36,7 @@ extern "system" fn bvh_freed(memory: u64) -> u64 {
 /// counters' line.
 /// Read only where the structure memory's alloc is the code the table names.
 pub fn bvh_failures(base: usize) {
-    let Ok(Some((table, _))) = crate::tables::bvh(None) else { return };
+    let Ok(Some((table, _))) = hayt_game::tables::bvh(None) else { return };
     let (alloc, Some(at)) = (&table.alloc, table.alloc_fail) else { return };
     // SAFETY: the image is mapped at `base`; the entry's bytes are read.
     if unsafe { std::slice::from_raw_parts((base + alloc.rva) as *const u8, alloc.entry.len()) } == &alloc.entry[..] {
@@ -49,7 +49,7 @@ pub fn bvh_failures(base: usize) {
 /// to observe them, and gives `hayt_gpu::bvh` the structure arena's global. Call before the
 /// title runs.
 pub fn bvh_memory(base: usize) -> bool {
-    let (table, origin) = match crate::tables::bvh(None) {
+    let (table, origin) = match hayt_game::tables::bvh(None) {
         Ok(Some(found)) => found,
         Ok(None) => {
             tracing::warn!("hook: none in the table (xmem_alloc_wc_256_or_break, xmem_free_bvh, g_mem_bvh_arena_q): HAYT_METAL_RT_FREE does nothing");

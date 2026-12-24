@@ -12,7 +12,7 @@
 //! The emitter writes that number into its own hand-made DXIL metadata, so
 //! the check is that the converter reads back what the emitter wrote.
 
-use hayt_metal_host::msc::{self, Converted};
+use super::msc::{self, Converted};
 use hayt_metal_proto::{RootParam, STAGE_COMPUTE, STAGE_MESH};
 
 /// The flags the game converts its graphics stages with

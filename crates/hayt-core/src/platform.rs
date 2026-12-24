@@ -127,11 +127,11 @@ pub fn native_arm64_wine() -> bool {
     })
 }
 
-/// Whether x86-64 code here runs under Rosetta 2: Wine on macOS without a
-/// native ARM64 Wine host.
+/// Hayt is ARM64-only (Rosetta 2 is retired); always `false` so legacy Rosetta
+/// D3DMetal branches are constant-folded away while keeping cross-target tests compiling.
 #[cfg(windows)]
-pub fn rosetta() -> bool {
-    wine_darwin() && !native_arm64_wine()
+pub const fn rosetta() -> bool {
+    false
 }
 
 /// Whether this process is running under Apple's CrossArchitecture.framework

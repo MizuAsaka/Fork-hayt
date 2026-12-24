@@ -90,7 +90,7 @@ struct Bindings {
         } else {
             file = prefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/hayt/data/controls.ini")
         }
-        let source = root.appendingPathComponent("crates/hayt-hle/src/modules/controls-defaults.txt")
+        let source = root.appendingPathComponent("crates/hayt-input/src/controls-defaults.txt")
         let entries = try String(contentsOf: source, encoding: .utf8).components(separatedBy: .newlines).compactMap(Self.entry)
         actions = entries.map { $0.0 }
         defaults = Dictionary(uniqueKeysWithValues: entries)

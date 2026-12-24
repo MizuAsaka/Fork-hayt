@@ -7,15 +7,8 @@ use anyhow::Context;
 
 use crate::{Console, Unimplemented};
 
-#[cfg(any(windows, test))]
-#[path = "vehicle_notch.rs"]
-mod vehicle_notch;
-#[cfg(any(windows, test))]
-#[path = "pad_audio.rs"]
-mod pad_audio;
-#[cfg(any(windows, test))]
-#[path = "pad_map.rs"]
-mod pad_map;
+#[cfg(windows)]
+use hayt_game::{pad_audio, pad_map, vehicle_notch};
 
 // Resolve the default at launch so switching back to Wine also restores
 // the normal layout defaults. An explicit style always takes precedence.
@@ -149,7 +142,7 @@ pub fn run(
     title_profile(&cfg, &prepared);
     // The defaults of the switches that name the title's shader programs:
     // the profile's, else built in; before any shader is translated.
-    match crate::tables::shaders(None) {
+    match hayt_game::tables::shaders(None) {
         Ok((defaults, origin)) => {
             println!("shader names   the switches' defaults for the title's programs are {origin}");
             hayt_core::title_defaults::give(defaults);
@@ -158,7 +151,7 @@ pub fn run(
     }
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     if execute {
-        check_startup_archive(&title_dir.join(crate::tables::startup_archive(None).0))?;
+        check_startup_archive(&title_dir.join(hayt_game::tables::startup_archive(None).0))?;
     }
     if hayt_core::native_arm64_wine() {
         println!(
@@ -175,8 +168,6 @@ pub fn run(
         "fault tracking {}",
         if hayt_gpu::fault_tracking() {
             "on"
-        } else if hayt_core::rosetta() {
-            "off (title memory copied whole; HAYT_FAULT_TRACKING=1 turns it on, which also patches the stores Rosetta cannot resume)"
         } else {
             "off (title memory copied whole)"
         }
@@ -208,7 +199,7 @@ pub fn run(
     // off unless `HAYT_SUBRENDER_WORKERS` asks). Before any other
     // patch of the title's code: it aims the title's instructions at moved
     // arrays, and a patch's or a detour's copy of one would not follow.
-    crate::subrender::recording_threads(image.base());
+    hayt_game::subrender_hooks::recording_threads(image.base());
     println!(
         "mapped at      {:#x} (preferred {:#x})",
         image.base(),
@@ -221,7 +212,7 @@ pub fn run(
     if match std::env::var("HAYT_NOP_CLWB").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
-        _ => hayt_core::rosetta() || hayt_core::crossarch(),
+        _ => hayt_core::crossarch(),
     } {
         println!(
             "clwb loops     {} made NOPs",
@@ -246,7 +237,7 @@ pub fn run(
     #[cfg(windows)]
     if std::env::var_os("HAYT_NO_HANG_WATCHDOG").is_some_and(|v| v != "0") {
         // All of them or none: every site is compared before the first is written.
-        let (patches, origin) = crate::tables::hang_watchdog(None);
+        let (patches, origin) = hayt_game::tables::hang_watchdog(None);
         let size = image.info().size_of_image as usize;
         let differs = patches.iter().find(|(rva, old, new)| {
             old.is_empty()
@@ -298,7 +289,7 @@ pub fn run(
             _ => "1",
         };
         let size = image.info().size_of_image as usize;
-        let (done, wanted) = match crate::tables::descriptor_sites(None) {
+        let (done, wanted) = match hayt_game::tables::descriptor_sites(None) {
             Ok((owned, origin)) => {
                 let sites: Vec<Site<'_>> = owned
                     .iter()
@@ -331,7 +322,7 @@ pub fn run(
     // (hayt_loader::probe_guard); off unless asked for.
     let guard_lookup = std::env::var("HAYT_GUARD_LOOKUP").as_deref() == Ok("1");
     if guard_lookup {
-        match crate::tables::probe_guard(None) {
+        match hayt_game::tables::probe_guard(None) {
             Ok((table, origin)) => match hayt_loader::probe_guard::patch(image.base() as u64, &table) {
                 Ok(()) => println!(
                     "lookup guard   on: the lookup whose probe loop ends at +{:#x} gives up when its key is absent ({origin})",
@@ -346,7 +337,7 @@ pub fn run(
     // larger (hayt_loader::map_budget); off unless asked for.
     if let Some(k) = hayt_loader::map_budget::wanted(std::env::var(hayt_loader::map_budget::SWITCH).ok().as_deref())
     {
-        match crate::tables::map_budget(None) {
+        match hayt_game::tables::map_budget(None) {
             Ok((table, origin)) => match hayt_loader::map_budget::patch(image.base() as u64, k, &table) {
                 Ok(()) => println!(
                     "map budget     on: {} to {} us a frame for placing map pieces (the title's limits times {k}; {origin})",
@@ -364,7 +355,7 @@ pub fn run(
     #[cfg(windows)]
     if let Some(stage) = std::env::var(crate::mips::SWITCH).ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|&s| s > 0) {
         if std::env::var("HAYT_GPU").is_ok_and(|v| v.eq_ignore_ascii_case("metal")) {
-            match crate::tables::mips(None) {
+            match hayt_game::tables::mips(None) {
                 Ok((table, origin)) => match crate::mips::install(image.base(), stage, table) {
                     Ok(()) => println!(
                         "mips on card   on: the title's mip streaming is replaced, streamed levels live on the GPU only ({origin})"
@@ -384,7 +375,7 @@ pub fn run(
     #[cfg(windows)]
     let arena = crate::pager::asked() && {
         let budget = hayt_loader::stream_budget::wanted(std::env::var(hayt_loader::stream_budget::SWITCH).ok().as_deref());
-        match crate::tables::pager(None).and_then(|(table, origin)| {
+        match hayt_game::tables::pager(None).and_then(|(table, origin)| {
             crate::pager::install(image.base(), budget, table).map(|()| origin).map_err(|why| format!("{why} ({origin})"))
         }) {
             Ok(origin) => {
@@ -412,7 +403,7 @@ pub fn run(
     {
         // With HAYT_STREAM_POOL=1 the title's pager makes its pool for the lowered budget too.
         let smaller_pool = std::env::var_os(hayt_loader::stream_budget::POOL_SWITCH).is_some_and(|v| v != "0");
-        match crate::tables::stream_budget(None) {
+        match hayt_game::tables::stream_budget(None) {
             Ok((table, origin)) => match hayt_loader::stream_budget::patch(image.base() as u64, bytes, smaller_pool, &table) {
                 Ok(()) => println!(
                     "stream budget  on: the title's budget for streamed textures and geometry becomes {} MB where its own is higher, set when its graphics start{} ({origin})",
@@ -427,7 +418,7 @@ pub fn run(
     // macOS port: the longest step the title's clamped timers take in a
     // frame, made longer (hayt_loader::time_step); off unless asked for.
     if let Ok(asked) = std::env::var(hayt_loader::time_step::SWITCH) {
-        match crate::tables::time_step(None) {
+        match hayt_game::tables::time_step(None) {
             Ok((table, origin)) => {
                 if let Some(seconds) = hayt_loader::time_step::wanted(Some(&asked), &table) {
                     match hayt_loader::time_step::patch(image.base() as u64, seconds, &table) {
@@ -456,7 +447,7 @@ pub fn run(
         let standard = if ultrawide_env {
             None
         } else {
-            crate::tables::resolution(None).ok().and_then(|(table, origin)| {
+            hayt_game::tables::resolution(None).ok().and_then(|(table, origin)| {
                 hayt_loader::resolution::wanted(&asked, &table, series_s).ok().map(|size| (table, origin, size))
             })
         };
@@ -473,7 +464,7 @@ pub fn run(
                         (w, h),
                         !series_s,
                     ) {
-                        match crate::tables::virtual_ui(None) {
+                        match hayt_game::tables::virtual_ui(None) {
                             Ok((vui_table, vui_origin)) => {
                                 match hayt_loader::virtual_ui::patch(image.base() as u64, w, h, &vui_table) {
                                     Ok(()) => println!(
@@ -510,7 +501,7 @@ pub fn run(
                 Err(why) => println!("resolution     not applied: {why}"),
             }
         } else {
-            match crate::tables::resolution(None) {
+            match hayt_game::tables::resolution(None) {
                 Ok((table, origin)) => match hayt_loader::resolution::wanted(&asked, &table, series_s) {
                     Ok(_) => unreachable!(),
                     Err(why) => println!("resolution     not applied: {why} ({origin})"),
@@ -542,7 +533,7 @@ pub fn run(
     let mut forced_upscaler_kind: Option<u32> = None;
     if let Ok(asked) = std::env::var(hayt_loader::upscaler::UPSCALER_SWITCH) {
         match hayt_loader::upscaler::wanted_upscaler(&asked) {
-            Ok(kind) => match crate::tables::upscaler(None) {
+            Ok(kind) => match hayt_game::tables::upscaler(None) {
                 Ok((table, origin)) => match hayt_loader::upscaler::patch_upscaler(
                     image.base() as u64,
                     kind,
@@ -597,7 +588,7 @@ pub fn run(
                             rh = crh;
                         }
                     }
-                    match crate::tables::upscaler(None) {
+                    match hayt_game::tables::upscaler(None) {
                         Ok((table, origin)) => {
                             match hayt_loader::upscaler::patch_render_scale(image.base() as u64, scale, &table) {
                                 Ok(()) => {
@@ -617,7 +608,7 @@ pub fn run(
             let mode_env = std::env::var("HAYT_UPSCALER_MODE").ok();
             let (scale, (rw, rh)) =
                 hayt_loader::upscaler::series_x_ffx_default_scale(mode_env.as_deref(), output_size);
-            match crate::tables::upscaler(None) {
+            match hayt_game::tables::upscaler(None) {
                 Ok((table, origin)) => {
                     match hayt_loader::upscaler::patch_render_scale(image.base() as u64, scale, &table) {
                         Ok(()) => {
@@ -634,7 +625,7 @@ pub fn run(
         }
     }
     if (forced_upscaler_kind.is_some() || custom_render_scale) && (output_size.is_none() || over_ultrawide) {
-        match crate::tables::resolution(None) {
+        match hayt_game::tables::resolution(None) {
             Ok((res_table, origin)) => {
                 let res_table =
                     if over_ultrawide { hayt_loader::resolution::over_ultrawide(res_table) } else { res_table };
@@ -823,15 +814,15 @@ pub fn run(
     // weather progression (`HAYT_WEATHER_FIX=1`) and free-roam rain
     // (`HAYT_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { crate::title_fixes::install(image.base()) };
+    unsafe { hayt_game::title_fixes::install(image.base()) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`HAYT_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { crate::handle_table::install(image.base()) };
-    crate::weather::install(image.base());
-    crate::rain::install(
+    unsafe { hayt_game::handle_table::install(image.base()) };
+    hayt_game::weather::install(image.base());
+    hayt_game::rain::install(
         image.base(),
         image.info().size_of_image as usize,
-        crate::weather::installed(),
+        hayt_game::weather::installed(),
     );
     // mac (`HAYT_METAL_RT=1`): the title's calls into its ray-tracing structure
     // builder are observed.
@@ -861,7 +852,7 @@ pub fn run(
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());
-    crate::gi_ultra::install(image.base(), image.info().size_of_image as usize);
+    hayt_game::gi_ultra::install(image.base(), image.info().size_of_image as usize);
     crate::hooks::install_instance_list_guard(
         image.base(),
         image.info().size_of_image as usize,

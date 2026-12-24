@@ -13,6 +13,7 @@ pub mod console;
 pub mod cpu_profile;
 pub mod frame_budget;
 pub mod heapprof;
+pub mod hle;
 pub mod logging;
 pub mod pad;
 pub mod photo;

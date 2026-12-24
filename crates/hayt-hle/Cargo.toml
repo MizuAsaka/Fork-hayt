@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 hayt-core.workspace = true
+hayt-audio.workspace = true
+hayt-input.workspace = true
 hayt-gpu.workspace = true
 hayt-metal-bridge.workspace = true
 hayt-game.workspace = true
@@ -64,7 +66,7 @@ tempfile.workspace = true
 
 [features]
 # Debugging switches (scripted keys and the like).
-diagnostics = ["hayt-gpu/diagnostics", "hayt-loader/diagnostics"]
+diagnostics = ["hayt-audio/diagnostics", "hayt-input/diagnostics", "hayt-gpu/diagnostics", "hayt-loader/diagnostics"]
 
 [lints]
 workspace = true

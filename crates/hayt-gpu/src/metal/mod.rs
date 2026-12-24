@@ -315,7 +315,6 @@ fn make() -> Result<Metal, String> {
         unified = init.unified != 0,
         argument_buffer_samplers = init.max_samplers,
         host_arch = if init.host_flags & 1 != 0 { "arm64" } else { "x86_64" },
-        rosetta = init.host_flags & 2 != 0,
         native_lod_bias = init.host_flags & 4 != 0,
         call_ns,
         "Metal device ready through the bridge"

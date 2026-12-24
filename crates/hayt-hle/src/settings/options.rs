@@ -50,35 +50,7 @@ pub enum Target {
     TestSpeaker,
 }
 
-/// Which physical thumbstick a response curve setting applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stick {
-    Left,
-    Right,
-}
-
-/// The controls the Controls page sets (`crate::modules::gameinput`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Control {
-    /// The mouse look's speed (`HAYT_MOUSE_SENS`).
-    MouseSpeed,
-    /// The look's speed while aiming, over the mouse look's (`controls.ini` `ads_sensitivity`).
-    AimSpeed,
-    /// `controls.ini` `invert_y`.
-    InvertY,
-    /// The scroll wheel zooms while aiming (`controls.ini` `scroll_zoom`).
-    ScrollZoom,
-    /// `controls.ini` `wheel_invert`.
-    WheelInvert,
-    /// `controls.ini` `keyboard_driving`.
-    KeyboardDriving,
-    /// `controls.ini` `vehicle_auto_center`.
-    AutoCenter,
-    /// The mouse flies and I / J / K / L do nothing, or the other way (`controls.ini` `flight_mouse`).
-    FlightMouse,
-    /// The left button also presses the fight button with no weapon out (`controls.ini` `lmb_melee`).
-    ClickFights,
-}
+pub use hayt_input::{Control, Stick};
 
 /// Screen effects that can be disabled on next launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

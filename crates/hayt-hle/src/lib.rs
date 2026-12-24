@@ -25,8 +25,53 @@ pub mod runtime;
 pub mod settings;
 mod title_fields;
 
+pub use hayt_core::hle_export;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
+
+/// Registers `hayt-hle` callbacks consumed by `hayt-audio` and `hayt-input`.
+pub fn register_subsystem_hooks() {
+    hayt_audio::register_hooks(hayt_audio::AudioHooks {
+        mark_audio_thread: modules::sleep_direct::mark_audio_thread,
+        sleep_direct_on: modules::sleep_direct::on,
+        sleep_direct_sleep: {
+            #[cfg(windows)]
+            {
+                modules::sleep_direct::sleep
+            }
+            #[cfg(not(windows))]
+            {
+                |ms| std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)))
+            }
+        },
+        report_allocator_refusal: {
+            #[cfg(windows)]
+            {
+                modules::xmem::report_allocator_refusal
+            }
+            #[cfg(not(windows))]
+            {
+                |_| {}
+            }
+        },
+        host_function: {
+            #[cfg(windows)]
+            {
+                host::function
+            }
+            #[cfg(not(windows))]
+            {
+                |_, _| None
+            }
+        },
+    });
+    hayt_input::register_settings_hooks(hayt_input::SettingsHooks {
+        input: settings::input,
+        raw_keys: settings::raw_keys,
+        toggle_first_person: settings::toggle_first_person,
+        step: settings::step,
+    });
+}
 
 /// Aborts the process immediately when a trampoline or callback loses its
 /// return frame, draining buffered log output first so the failure site is
@@ -96,6 +141,16 @@ mod tests {
             hint: 0,
             name: n.into(),
         }
+    }
+
+    #[test]
+    fn gameinput_ordinal_one_resolves_to_create() {
+        let r = HleResolver::new(HostPolicy::none());
+        assert_eq!(
+            r.classify("GameInput.dll", &ImportSymbol::Ordinal(1)),
+            Some(Provenance::Hle)
+        );
+        assert_eq!(r.classify("GameInput.dll", &ImportSymbol::Ordinal(2)), None);
     }
 
     #[test]

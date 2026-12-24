@@ -3,10 +3,18 @@
 //! offsets or byte-pattern signatures). What may and may not be stored here
 //! is defined in docs/asset-policy.md.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 pub mod cityhash;
+pub mod gi_ultra;
+pub mod handle_table;
 pub mod hooks;
 // The title functions of mip streaming that name memory (`HAYT_MIPS_ON_CARD`).
 pub mod mips;
+#[cfg(any(windows, test))]
+pub mod pad_audio;
+#[cfg(any(windows, test))]
+pub mod pad_map;
 // The title's streaming pager's table (`HAYT_PAGER_ARENA`).
 pub mod pager;
 pub mod pipelines;
@@ -14,9 +22,19 @@ pub mod pipelines;
 pub mod prompts;
 // The sections of a title profile, as subsystems read them.
 pub mod profile;
+#[cfg(windows)]
+pub mod rain;
 pub mod sgd5;
 pub mod shaderpack;
 pub mod subrender;
+#[cfg(windows)]
+pub mod subrender_hooks;
+pub mod tables;
+pub mod title_fixes;
+#[cfg(any(windows, test))]
+pub mod vehicle_notch;
+#[cfg(windows)]
+pub mod weather;
 
 /// What the layer knows of the title's package and code.
 #[derive(Debug, Clone, Copy)]

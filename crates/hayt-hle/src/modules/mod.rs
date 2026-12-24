@@ -8,11 +8,10 @@
 //! `thread` (TLS callbacks for title threads), `xaudio2`.
 
 #[cfg(windows)]
-pub mod apu;
-pub mod audio;
+pub use hayt_audio::apu;
+pub use hayt_audio::{audio, dsp};
 pub mod d3d12x;
 pub mod display;
-pub mod dsp;
 pub(crate) mod dscache;
 pub(crate) mod dsstore;
 #[cfg(windows)]
@@ -22,7 +21,7 @@ pub(crate) mod dstorage_zlib;
 pub mod fidelityfx;
 #[cfg(windows)]
 pub mod files;
-pub mod gameinput;
+pub use hayt_input::{gameinput, title_controls};
 pub mod kernel;
 #[cfg(windows)]
 pub mod lifecycle;
@@ -37,7 +36,6 @@ pub mod read_stats;
 pub mod rpcrt4;
 pub mod speech;
 pub mod storage;
-pub mod title_controls;
 pub mod xasync;
 pub mod xg;
 pub mod xgame;
@@ -62,6 +60,7 @@ pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn all() -> Vec<HleModule> {
+    crate::register_subsystem_hooks();
     let mut all = vec![
         kernel::module(),
         xgameruntime::module(),

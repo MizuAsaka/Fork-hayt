@@ -9,7 +9,6 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod census;
-mod gi_ultra;
 #[cfg(windows)]
 mod first_person_fov;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -23,23 +22,13 @@ mod mods;
 mod mips;
 #[cfg(any(windows, target_os = "macos"))]
 mod prebuild;
-#[cfg(windows)]
-mod rain;
 mod replay;
 mod run;
 mod shader;
 #[cfg(windows)]
 mod pager;
-#[cfg(windows)]
-mod subrender;
-// Where each patch of the title's code takes its table from: the profile, else built in.
-mod tables;
 #[cfg(any(windows, target_os = "macos"))]
 mod translate;
-mod handle_table;
-mod title_fixes;
-#[cfg(windows)]
-mod weather;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -242,6 +231,7 @@ fn main() -> Result<()> {
     let _log_shutdown = LogShutdown;
     hayt_core::heapprof::init();
     hayt_gpu::register_runtime_hooks();
+    hayt_hle::register_subsystem_hooks();
     // The audio recorder `run` starts for `HAYT_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if hayt_hle::modules::audio::capture::child() {
@@ -254,7 +244,7 @@ fn main() -> Result<()> {
     // cache warmed by `translate` keys as a run's.
     if !matches!(cli.command, Command::Run { .. }) {
         let defaults = match hayt_core::Config::load() {
-            Ok(cfg) => crate::tables::shaders_for_tools(&cfg),
+            Ok(cfg) => hayt_game::tables::shaders_for_tools(&cfg),
             Err(_) => hayt_core::title_defaults::built_in(),
         };
         hayt_core::title_defaults::give(defaults);

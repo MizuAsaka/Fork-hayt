@@ -2,55 +2,9 @@
 
 use std::sync::LazyLock;
 
+pub use hayt_core::hle::{HleExport, HleModule, matches_dll};
+
 use crate::modules;
-
-/// One function we implement, under the name the title imports (`#n` for an
-/// ordinal).
-#[derive(Debug, Clone, Copy)]
-pub struct HleExport {
-    pub name: &'static str,
-    pub address: usize,
-}
-
-/// A group of implementations and the DLL names they answer for.
-#[derive(Debug)]
-pub struct HleModule {
-    /// Human-readable name, e.g. "kernel".
-    pub name: &'static str,
-    /// Lower-case DLL names served. A trailing `*` matches a prefix, which
-    /// covers versioned API sets (`api-ms-win-core-libraryloader-l1-2-0.dll`).
-    pub dlls: &'static [&'static str],
-    pub exports: Vec<HleExport>,
-}
-
-impl HleModule {
-    pub fn serves(&self, dll: &str) -> bool {
-        matches_dll(self.dlls, dll)
-    }
-}
-
-/// Whether `dll` (any case) matches one of the lower-case `patterns`; a
-/// trailing `*` matches a prefix.
-pub(crate) fn matches_dll<P: AsRef<str>>(patterns: &[P], dll: &str) -> bool {
-    let dll = dll.to_ascii_lowercase();
-    patterns
-        .iter()
-        .any(|pattern| match pattern.as_ref().strip_suffix('*') {
-            Some(prefix) => dll.starts_with(prefix),
-            None => dll == pattern.as_ref(),
-        })
-}
-
-/// Declares an export whose Rust name equals the imported name.
-#[macro_export]
-macro_rules! hle_export {
-    ($f:ident) => {
-        $crate::HleExport {
-            name: stringify!($f),
-            address: $f as *const () as usize,
-        }
-    };
-}
 
 static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(modules::all);
 
