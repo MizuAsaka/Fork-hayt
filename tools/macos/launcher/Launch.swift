@@ -17,7 +17,8 @@ struct Option: Identifiable {
         case "HAYT_PREWARM": "Automatic (default)"
         case "HAYT_KEYMAP": "PC (default)"
         case "HAYT_KEYS": "On (default)"
-        case "HAYT_WINE_RUNTIME": "Rosetta 2 (default)"
+        case "HAYT_WINE_RUNTIME": "Apple CrossArch (default)"
+        case "HAYT_PROFILE": "Default (Series S 1080p)"
         default: "Default"
         }
     }
@@ -33,8 +34,12 @@ struct Option: Identifiable {
     }
 }
 
+let runProfile = Option("PROFILE", "Profile",
+    "default:Default (Series S 1080p)|16gb-safe:16 GB Safe|series-s-1080p-rt:Series S 1080p RT|seriesx-1440p-rt:Series X 1440p RT|seriesx-1440p-high-rt:Series X 1440p High RT|seriesx-4k-rt:Series X 4K RT|bench-seriesx-1440p-nofg:Benchmark 1440p (No FG)",
+    "Declarative profile from profiles/*.toml. Hardware policy applies automatically for your Mac.")
 let quick = [
-    Option("CONSOLE", "Console profile", "series-x:Series X (not tested)", "Series X needs more memory and GPU power."),
+    runProfile,
+    Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "1280x720:1280 × 720|1664x936:1664 × 936|1728x1080:1728 × 1080 (16:10, fills a MacBook screen)|1920x1080:1920 × 1080|2304x1440:2304 × 1440 (16:10, fills a MacBook screen)|2560x1440:2560 × 1440|3840x2160:3840 × 2160", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; sizes from 2304 × 1440 up need the Series X profile."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)"),
     Option("APP", "Game as its own app", "1:On|0:Off", "macOS turns Game Mode on for the game in full screen. Screen recording and agents can also select it by name. On native ARM64 Wine this needs a loader such as CrossOver Preview's.")
@@ -101,12 +106,11 @@ let inputOptions = [
     Option("STICK_DEADZONE", "Stick dead zone", "0|0.05|0.1|0.15|0.2|0.25|0.3"),
     Option("PAD_RUMBLE", "Wine controller vibration", "1:On|0:Off", "Xbox and other Wine controllers. For native feedback, choose Configure next to DualSense.")
 ]
-let wineRuntime = Option("WINE_RUNTIME", "Wine runtime",
-    "arm64-crossarch:Native ARM64 (CrossArch)|arm64-fex:Native ARM64 (FEX)",
-    "Rosetta 2 is the default. Native ARM64 removes Rosetta overhead on macOS 27+ (install under System → Native ARM64 Wine).")
+let wineRuntime = Option("WINE_RUNTIME", "ARM64 Wine translator",
+    "arm64-crossarch:Apple CrossArch (default)|arm64-fex:FEX-darwin",
+    "Hayt runs strictly on Native ARM64 Wine 12 + ARM64EC. CrossArch is the default; FEX is an optional fallback.")
 let memoryOptions = [
     wineRuntime,
-    Option("SET", "Performance & memory preset", "16gb:16 GB Mac|m4max-seriesx:M4 Max Series X RT", "Use 16 GB Mac on 16 GB Macs, or M4 Max Series X RT for Series X hardware ray tracing on Apple family 9 (measured on M4 Max 36 GB)."),
     Option("METAL_TEX_MIP_DROP", "Texture levels to skip", "0|1|2|3", "Higher values save memory and soften textures."),
     Option("METAL_BUDGET_GB", "Metal budget (GB)", (4...48).map(String.init).joined(separator: "|")),
     Option("METAL_GOVERNOR", "Release unused textures"),
@@ -430,17 +434,18 @@ struct Settings: Codable {
     static var arm64Supported = ProcessInfo.processInfo.isOperatingSystemAtLeast(
         .init(majorVersion: 27, minorVersion: 0, patchVersion: 0))
 
-    var wineArm64: Bool {
-        Self.arm64Supported && values[wineRuntime.id]?.hasPrefix("arm64-") == true
-    }
+    var wineArm64: Bool { true }
 
     var arm64Translator: String? {
-        guard Self.arm64Supported else { return nil }
         switch values[wineRuntime.id] {
-        case "arm64-crossarch": return "crossarch"
         case "arm64-fex": return "fex"
-        default: return nil
+        default: return "crossarch"
         }
+    }
+
+    var selectedProfile: String {
+        let raw = values[runProfile.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "default" : raw
     }
 
     func runtimeLabel(_ value: String, _ label: String, arm64Installed: Bool, crossArch: Bool) -> String {
@@ -453,12 +458,12 @@ struct Settings: Codable {
 
     func runtimeHint(arm64Installed: Bool, crossArch: Bool) -> String {
         if arm64Installed && crossArch {
-            return "Rosetta 2 is the default. Native ARM64 is installed with Apple CrossArchitecture.framework and FEX-darwin."
+            return "Native ARM64 Wine 12 is installed with Apple CrossArchitecture.framework and FEX-darwin."
         }
         if arm64Installed {
-            return "Rosetta 2 is the default. Native ARM64 is installed with FEX-darwin. To enable CrossArchitecture, add GPTK 4.0 beta 4+ or CrossOver Preview on System → Native ARM64 Wine."
+            return "Native ARM64 Wine 12 is installed with FEX-darwin. Add CrossArchitecture.framework via System → Setup to use CrossArch."
         }
-        return "Rosetta 2 runs the game by default. To use Native ARM64 Wine on macOS 27+, install it on System → Native ARM64 Wine."
+        return "Run ./setup.sh (or System → Setup) to install Native ARM64 Wine 12 + ARM64EC."
     }
 
     /// Whether the GPU runs FSR 4 on the port's tensor kernels (Apple GPU family 10, M5). M1 to M4 run its slower
@@ -564,7 +569,7 @@ struct Settings: Codable {
         return result
     }
 
-    var arguments: [String] { ["tools/macos/repro-native.sh", exe] }
+    var arguments: [String] { ["hayt", "run", "--profile", selectedProfile, exe] }
 
     var command: String {
         func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -586,14 +591,14 @@ struct Settings: Codable {
             }
         }
         if environment["BRIDGE_DIR"] == "metal-speaker-trial" {
-            for file in ["x86_64-unix/hayt_metal.so", "x86_64-windows/hayt_metal.dll"] {
+            for file in ["aarch64-unix/hayt_metal.so", "aarch64-windows/hayt_metal.dll"] {
                 if !fm.isReadableFile(atPath: root.appendingPathComponent("target/metal-speaker-trial/" + file).path) {
                     return "Wired speaker support is missing. Run Setup from System or turn off USB speaker trial in Controls → DualSense → Advanced."
                 }
             }
         }
-        if !fm.isExecutableFile(atPath: root.appendingPathComponent(arguments[0]).path) {
-            return "Keep Hayt.app in the main Hayt folder next to setup.sh."
+        if RunConfigBridge.cliBinary(root: root) == nil {
+            return "Build the native hayt CLI first (`cargo build -p hayt-cli --release`) or keep Hayt.app next to setup.sh."
         }
         if exe.isEmpty || !exe.lowercased().hasSuffix(".exe") { return "Choose your game’s .exe file." }
         if folder.isEmpty { return "Choose your game folder." }
@@ -658,11 +663,12 @@ struct Settings: Codable {
     func process(root: URL, prepareRecent: Bool = false, prewarmMode: String? = nil) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
-        p.executableURL = root.appendingPathComponent(arguments[0])
+        p.executableURL = RunConfigBridge.cliBinary(root: root) ?? root.appendingPathComponent("target/release/hayt")
         p.arguments = Array(arguments.dropFirst())
         var base = Self.baseEnvironment
         for key in ignoredOverrides { base.removeValue(forKey: key) }
         var launch = base.merging(environment) { _, new in new }
+        launch["HAYT_REPO_ROOT"] = root.path
         if let mode = prewarmMode {
             launch["HAYT_PREWARM"] = mode
         } else if prepareRecent {
@@ -675,7 +681,7 @@ struct Settings: Codable {
     static var baseEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env.removeValue(forKey: "WM_LAUNCHER_PRESET")
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.cargo/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        env["PATH"] = "/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.cargo/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         return env
     }
 

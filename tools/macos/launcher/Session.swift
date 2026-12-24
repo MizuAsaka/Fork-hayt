@@ -15,10 +15,20 @@ final class Session: ObservableObject {
     private let defaults: UserDefaults
     let profile: LaunchProfile
     private var importing = false
+    @Published var effectiveConfig: EffectiveConfig?
     @Published var settings: Settings {
         didSet {
             if !importing { defaults.set(try? JSONEncoder().encode(settings), forKey: profile.key) }
+            refreshEffectiveConfig()
         }
+    }
+
+    func refreshEffectiveConfig() {
+        effectiveConfig = RunConfigBridge.resolve(
+            root: root,
+            profile: settings.selectedProfile,
+            overrides: settings.environment
+        )
     }
 
     func apply(_ preview: ConfigFile.Preview) throws {
@@ -55,6 +65,7 @@ final class Session: ObservableObject {
         // Bring the Wine prefixes' saves and controls into the saves folder before the Controls page reads them.
         if savesShared { SavesFolder.run(root: root, ["prepare"], environment: launchEnvironment) }
         savesFolder = SavesFolder.current(environment: launchEnvironment)
+        refreshEffectiveConfig()
     }
 
     @Published var savesFolder = SavesFolder.current()
@@ -91,20 +102,20 @@ final class Session: ObservableObject {
     }
 
     var checks: [(String, Bool)] {
-        let list = [
-            ("Hayt source folder", "setup.sh"),
-            ("Launch scripts", "tools/macos/repro-native.sh"),
-            ("CrossOver Wine", "target/wine-cx/bin/wine"),
-            ("Game Porting Toolkit components", "target/wine-cx/lib/external/D3DMetal.framework"),
-            ("Native Metal bridge", "target/metal/x86_64-windows/hayt_metal.dll")
+        let hasCli = RunConfigBridge.cliBinary(root: root) != nil
+        let list: [(String, Bool)] = [
+            ("Hayt source folder", fm.fileExists(atPath: root.appendingPathComponent("setup.sh").path)),
+            ("Hayt host CLI", hasCli),
+            ("Native ARM64 Wine", arm64Installed),
+            ("ARM64 Metal bridge", fm.fileExists(atPath: root.appendingPathComponent("target/metal-arm64/aarch64-unix/hayt_metal.so").path)),
         ]
-        return list.map { ($0.0, fm.fileExists(atPath: root.appendingPathComponent($0.1).path)) }
+        return list
     }
 
     var arm64Installed: Bool { Settings.arm64Installed(root: root) }
     var arm64CrossArch: Bool { Settings.arm64CrossArchInstalled(root: root) }
 
-    var needsSetup: Bool { settings.wineArm64 ? !arm64Installed : checks.contains { !$0.1 } }
+    var needsSetup: Bool { !arm64Installed || checks.contains { !$0.1 } }
 
     func choose(_ kind: String) {
         let panel = NSOpenPanel()

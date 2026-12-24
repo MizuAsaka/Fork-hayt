@@ -1,11 +1,15 @@
 [package]
-name = "hayt"
-description = "Command-line front end: inspect, census, convert, run."
+name = "hayt-runtime"
+description = "ARM64EC / Windows guest runtime front end: inspect, census, translate, prebuild, run."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "hayt-rt"
+path = "src/main.rs"
 
 [dependencies]
 hayt-core.workspace = true

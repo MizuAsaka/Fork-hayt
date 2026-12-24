@@ -125,9 +125,9 @@ struct CommunityTests {
 
         // The line round-trips, and pasted text with export, double quotes and a script path still reads.
         let sample = ["RAYS": "1", "HAYT_OUTPUT": "1920x1080", "HAYT_UPSCALER_MODE": "55%", "HAYT_KEYS": ""]
-        precondition(SwitchLine.format(sample) == "RAYS='1' HAYT_KEYS='' HAYT_OUTPUT='1920x1080' HAYT_UPSCALER_MODE='55%'")
+        precondition(SwitchLine.format(sample) == "HAYT_KEYS='' HAYT_OUTPUT='1920x1080' HAYT_UPSCALER_MODE='55%' RAYS='1'")
         precondition(SwitchLine.parse(SwitchLine.format(sample)) == sample, "line does not round-trip")
-        let pasted = SwitchLine.parse("export RAYS=1 \\\n HAYT_OUTPUT=\"1280x720\"; FOO=bar tools/macos/repro-native.sh game.exe")
+        let pasted = SwitchLine.parse("export RAYS=1 \\\n HAYT_OUTPUT=\"1280x720\"; FOO=bar hayt run game.exe")
         precondition(pasted == ["RAYS": "1", "HAYT_OUTPUT": "1280x720"], "pasted line: \(pasted)")
         precondition(!SwitchLine.safeValue("$(id)") && !SwitchLine.safeValue("a b") && !SwitchLine.safeValue("x'y"))
         precondition(SwitchLine.safeValue("0.5") && SwitchLine.safeValue("55%") && SwitchLine.safeValue("1920x1080"))
@@ -170,7 +170,7 @@ struct CommunityTests {
         // FSR 4 off becomes MetalFX temporal; unknown switches become Advanced overrides; controls are ignored.
         let off = ConfigMapping.apply(any16.switches.merging(["HAYT_PROMPTS": "xbox"]) { $1 }, to: Settings())
         precondition(off.values[upscaler.id] == "temporal" && off.environment["HAYT_FSR4"] == nil)
-        precondition(off.values["HAYT_SET"] == "16gb" && off.extra["HAYT_SHADOW_26"] == "1")
+        precondition(off.extra["HAYT_SET"] == "16gb" && off.extra["HAYT_SHADOW_26"] == "1")
         precondition(off.values["HAYT_PROMPTS"] == nil, "a shared config must not change controls")
         let full = ConfigMapping.apply(["HAYT_FSR4": "1", "HAYT_FSR4_MODE": "full"], to: Settings())
         precondition(full.values[upscaler.id] == "fsr4-full")
@@ -225,6 +225,24 @@ struct CommunityTests {
         precondition(savedPaths.extra["HAYT_DATA_DIR"] == "/opt/local/data"
                      && savedPaths.extra["HAYT_SHADERS_DIR"] == "/opt/local/shaders",
                      "saved config apply must keep local _DIR/_PATH switches")
+
+        // Verify RunConfigBridge decodes live `hayt config --effective --format json` cleanly.
+        let repoRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let profiles = RunConfigBridge.availableProfiles(root: repoRoot)
+        precondition(profiles.contains("default") && profiles.contains("seriesx-1440p-rt"),
+                     "expected built-in profiles, got \(profiles)")
+        if RunConfigBridge.cliBinary(root: repoRoot) != nil {
+            let eff = RunConfigBridge.resolve(
+                root: repoRoot,
+                profile: "seriesx-1440p-rt",
+                hostOverride: "gpu=apple9,ram=64,macos=26,runtime=crossarch"
+            )
+            precondition(eff != nil, "RunConfigBridge.resolve returned nil")
+            precondition(eff!.profile == "seriesx-1440p-rt")
+            precondition(eff!.env["HAYT_METAL_MTL4_COMPILER"] == "0", "macOS 26 fallback must force MTL4_COMPILER=0")
+            precondition(!eff!.fallbacks.isEmpty, "macOS 26 fallback must be surfaced in UI banner")
+            precondition(eff!.manifest.hasPrefix("hayt-run: profile=seriesx-1440p-rt"))
+        }
 
         print("Community tests passed")
     }

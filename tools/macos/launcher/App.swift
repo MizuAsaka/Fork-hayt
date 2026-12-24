@@ -284,6 +284,30 @@ struct Launcher: View {
                     if !s.settings.exe.isEmpty { Button("Change game") { s.choose("exe") }.buttonStyle(.plain) }
                 }.padding(.top, 6)
             }.padding(26).frame(maxWidth: .infinity, alignment: .leading).background(Skyline()).clipShape(RoundedRectangle(cornerRadius: 18))
+            if let cfg = s.effectiveConfig {
+                if !cfg.fallbacks.isEmpty || !cfg.diagnostics.isEmpty {
+                    Panel {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Pre-flight hardware notes", systemImage: "exclamationmark.triangle.fill")
+                                .font(.headline)
+                            ForEach(cfg.fallbacks) { fb in
+                                Text("Fallback: \(fb.key)=\(fb.value) (\(fb.rule))").font(.callout).foregroundStyle(.secondary)
+                            }
+                            ForEach(cfg.diagnostics) { diag in
+                                Text("\(diag.severity.capitalized) [\(diag.key)]: \(diag.message)").font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    Text(cfg.manifest).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Copy Run Manifest") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(cfg.manifest, forType: .string)
+                    }.buttonStyle(.bordered)
+                }
+            }
             if s.settings.values["HAYT_SETTINGS_MENU"] != "0" {
                 Label("Press F10 (or fn + F10) in game to change quick settings.", systemImage: "keyboard")
                     .foregroundStyle(mint)

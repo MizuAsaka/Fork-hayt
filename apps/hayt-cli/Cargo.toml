@@ -1,0 +1,23 @@
+[package]
+name = "hayt-cli"
+description = "Native macOS host CLI for Hayt: run, config, prewarm, doctor, bench, test."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hayt"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hayt-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
