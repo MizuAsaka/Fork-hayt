@@ -6,10 +6,12 @@ Uses synthetic in-memory logs and fixture dicts only (zero game data or screensh
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -130,6 +132,158 @@ class BenchManifestAndAbTests(unittest.TestCase):
     def test_ab_pr_dry_run_exits_zero(self) -> None:
         rc = ab_pr.main(["--dry-run", "--pairs", "2", "--profile", "bench-seriesx-1440p-nofg"])
         self.assertEqual(rc, 0)
+
+    def _write_mock_runner(self, tmp: Path, mode: str) -> tuple[Path, Path]:
+        order_log = tmp / "order.jsonl"
+        runner = tmp / "mock_runner.py"
+        runner.write_text(
+            f"""#!/usr/bin/env python3
+import argparse, json
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--out-dir", type=Path, required=True)
+ap.add_argument("--env", action="append", default=[])
+args, _unknown = ap.parse_known_args()
+
+out = args.out_dir
+out.mkdir(parents=True, exist_ok=True)
+env_map = dict(item.split("=", 1) for item in args.env if "=" in item)
+arm = "B" if env_map.get("HAYT_TEST_ARM") == "B" else "A"
+
+with open({str(order_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{"arm": arm, "out_dir": str(out)}}) + "\\n")
+
+mode = {mode!r}
+if arm == "A":
+    manifest = {SAMPLE_MANIFEST_A!r}
+    fps, gpu_ms, gpu_errors = 33.0, 30.3, 0
+else:
+    if mode == "drift":
+        manifest = {SAMPLE_MANIFEST_B_DRIFT!r}
+        fps, gpu_ms, gpu_errors = 34.8, 28.7, 0
+    elif mode == "regress":
+        manifest = {SAMPLE_MANIFEST_B_MATCH!r}
+        fps, gpu_ms, gpu_errors = 28.0, 35.7, 1
+    else:
+        manifest = {SAMPLE_MANIFEST_B_MATCH!r}
+        fps, gpu_ms, gpu_errors = 34.8, 28.7, 0
+
+markers = [
+    {{"event": "pass", "name": "1", "qpc_ticks": 1000, "qpc_hz": 1000, "wall_utc": "2026-12-23T01:00:00Z"}},
+    {{"event": "phase", "name": "flight", "qpc_ticks": 2000, "qpc_hz": 1000, "wall_utc": "2026-12-23T01:00:00Z"}},
+    {{"event": "finish", "name": "flyover", "qpc_ticks": 22000, "qpc_hz": 1000, "wall_utc": "2026-12-23T01:00:20Z"}},
+]
+(out / "phase-markers.json").write_text(json.dumps(markers), encoding="utf-8")
+log_lines = [
+    f"2026-12-23T00:59:55Z INFO {{manifest}}",
+    "2026-12-23T00:59:56Z hayt_metal: shader cache /tmp/cache (compiler=metal3.2, 8 shards read)",
+    "2026-12-23T00:59:58Z INFO shaders from the cache and translated so far hits=1200 misses=2",
+    f"2026-12-23T01:00:08Z INFO metal frame summary frame=300 fps={{fps:.2f}} frame_ms={{1000.0/fps:.2f}} gpu_ms={{gpu_ms:.2f}} upload_ms=0.3 present_ms=0.2 worst_ms=33 hitches=0 gpu_errors={{gpu_errors}} skipped=0",
+    f"2026-12-23T01:00:14Z INFO metal frame summary frame=500 fps={{fps:.2f}} frame_ms={{1000.0/fps:.2f}} gpu_ms={{gpu_ms:.2f}} upload_ms=0.3 present_ms=0.2 worst_ms=32 hitches=0 gpu_errors={{gpu_errors}} skipped=0",
+]
+(out / "hayt.log").write_text("\\n".join(log_lines) + "\\n", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
+        return runner, order_log
+
+    def test_interleaved_ab_end_to_end_pass_and_report_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-ab-e2e-") as td:
+            tmp = Path(td)
+            runner, order_log = self._write_mock_runner(tmp, "pass")
+            baseline = tmp / "baseline.json"
+            baseline.write_text(
+                json.dumps({
+                    "max_gpu_errors": 0,
+                    "max_hitches": 0,
+                    "min_fps_med": 33.0,
+                    "min_fps_p5": 32.0,
+                    "require_warm_cache": True,
+                }),
+                encoding="utf-8",
+            )
+            out_dir = tmp / "out"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = ab_pr.main([
+                    "--repo", str(tmp),
+                    "--game", str(tmp / "title.exe"),
+                    "--bench-dir", str(tmp),
+                    "--out-dir", str(out_dir),
+                    "--single-checkout",
+                    "--pairs", "2",
+                    "--cooldown", "0",
+                    "--arm-a-env", "HAYT_TEST_ARM=A",
+                    "--arm-b-env", "HAYT_TEST_ARM=B",
+                    "--baseline-json", str(baseline),
+                    "--runner", str(runner),
+                ])
+            self.assertEqual(rc, 0, buf.getvalue())
+            order = [json.loads(line)["arm"] for line in order_log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(order, ["A", "B", "A", "B"])
+            report = (out_dir / "ab-report.md").read_text(encoding="utf-8")
+            self.assertIn("+1.80", report)
+            self.assertIn("intent=11223344", report)
+            summary = json.loads((out_dir / "ab-summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(summary["passed"])
+            self.assertEqual(summary["schedule"], ["A", "B", "A", "B"])
+            self.assertEqual(summary["integrity_errors"], [])
+            self.assertEqual(summary["baseline_failures"], [])
+
+    def test_interleaved_ab_fails_on_manifest_intent_drift(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-ab-drift-") as td:
+            tmp = Path(td)
+            runner, _ = self._write_mock_runner(tmp, "drift")
+            out_dir = tmp / "out"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = ab_pr.main([
+                    "--repo", str(tmp),
+                    "--game", str(tmp / "title.exe"),
+                    "--bench-dir", str(tmp),
+                    "--out-dir", str(out_dir),
+                    "--single-checkout",
+                    "--pairs", "1",
+                    "--cooldown", "0",
+                    "--arm-a-env", "HAYT_TEST_ARM=A",
+                    "--arm-b-env", "HAYT_TEST_ARM=B",
+                    "--runner", str(runner),
+                ])
+            self.assertEqual(rc, 3)
+            summary = json.loads((out_dir / "ab-summary.json").read_text(encoding="utf-8"))
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("intent hash mismatch" in e for e in summary["integrity_errors"]))
+
+    def test_interleaved_ab_fails_on_baseline_regression(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-ab-reg-") as td:
+            tmp = Path(td)
+            runner, _ = self._write_mock_runner(tmp, "regress")
+            baseline = tmp / "baseline.json"
+            baseline.write_text(
+                json.dumps({"max_gpu_errors": 0, "min_fps_med": 33.0, "require_warm_cache": True}),
+                encoding="utf-8",
+            )
+            out_dir = tmp / "out"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = ab_pr.main([
+                    "--repo", str(tmp),
+                    "--game", str(tmp / "title.exe"),
+                    "--bench-dir", str(tmp),
+                    "--out-dir", str(out_dir),
+                    "--single-checkout",
+                    "--pairs", "1",
+                    "--cooldown", "0",
+                    "--arm-a-env", "HAYT_TEST_ARM=A",
+                    "--arm-b-env", "HAYT_TEST_ARM=B",
+                    "--baseline-json", str(baseline),
+                    "--runner", str(runner),
+                ])
+            self.assertEqual(rc, 3)
+            summary = json.loads((out_dir / "ab-summary.json").read_text(encoding="utf-8"))
+            self.assertFalse(summary["passed"])
+            self.assertEqual(len(summary["baseline_failures"]), 2, summary["baseline_failures"])
 
 
 if __name__ == "__main__":

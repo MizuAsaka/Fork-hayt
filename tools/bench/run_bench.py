@@ -1404,7 +1404,7 @@ def main() -> int:
     extra_env["HAYT_PREWARM"] = "0"
     extra_env["HAYT_PREWARM_WINDOW"] = "0"
     if args.rays is not None:
-        extra_env["RAYS"] = args.rays
+        extra_env["HAYT_RAYS"] = args.rays
     if args.cache_dir is not None:
         extra_env["HAYT_CACHE_DIR"] = str(args.cache_dir.resolve())
     if args.fps_cap is not None:
@@ -1442,7 +1442,7 @@ def main() -> int:
     hayt_cmd = resolve_hayt_cli(repo)
 
     repo_sha = git_short_head(repo)
-    rays_eff = str(combined_overrides.get("RAYS", os.environ.get("RAYS", "default")))
+    rays_eff = str(combined_overrides.get("HAYT_RAYS", os.environ.get("HAYT_RAYS", "default")))
     metal4_eff = str(
         combined_overrides.get("HAYT_METAL4_CMD", os.environ.get("HAYT_METAL4_CMD", "default"))
     )
