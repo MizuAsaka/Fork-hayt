@@ -148,8 +148,15 @@ static int mtl4_fx_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAYT_MTL4_FX");
-        on = (e && !strcmp(e, "0")) ? 0 : 1;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.mtl4_fx != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_MTL4_FX");
+            on = (e && !strcmp(e, "0")) ? 0 : 1;
+        }
     }
     return on && mtl4_fx_is_ready;
 }
@@ -165,8 +172,15 @@ static void mtl4_detach_disp_residency(void)
 static void mtl4_fx_init(void)
 {
     if (!device) return;
-    const char *e = getenv("HAYT_MTL4_FX");
-    if (e && !strcmp(e, "0")) return;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+    if (g_bridge_cfg_set) {
+        if (!g_bridge_cfg.mtl4_fx) return;
+    } else
+#endif
+    {
+        const char *e = getenv("HAYT_MTL4_FX");
+        if (e && !strcmp(e, "0")) return;
+    }
     if (@available(macOS 26.0, *)) {
         NSError *err = nil;
         MTL4CompilerDescriptor *cd = [MTL4CompilerDescriptor new];

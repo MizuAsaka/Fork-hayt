@@ -152,7 +152,12 @@ static struct seen behind(float on, float noise, int turns, float *far)
 }
 int main(void)
 {
-    device = MTLCreateSystemDefaultDevice(); q = [device newCommandQueue];
+    device = MTLCreateSystemDefaultDevice();
+    if (!device || ![device supportsFamily:MTLGPUFamilyApple7]) {
+        puts("mfx-calm: no Apple Silicon Metal device (paravirtual/headless); skipping GPU check");
+        return 0;
+    }
+    q = [device newCommandQueue];
     for (int y = 0; y < IH; y++) for (int x = 0; x < IW; x++) z[y][x] = 0.01f;
     float weak = swing(0.5f, 0.45f, 0.55f, 0);
     printf("blinks by 0.10: shown %.3f\n", weak); assert(weak < 0.06f);

@@ -198,8 +198,15 @@ static int mtl4_compiler_explicit(void)
 {
     static int set = -1;
     if (set < 0) {
-        const char *e = getenv("HAYT_METAL_MTL4_COMPILER");
-        set = (e && e[0]) ? 1 : 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            set = 1;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_MTL4_COMPILER");
+            set = (e && e[0]) ? 1 : 0;
+        }
     }
     return set;
 }
@@ -208,11 +215,18 @@ static int mtl4_compiler_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAYT_METAL_MTL4_COMPILER");
-        if (e && (strcmp(e, "0") == 0 || strcasecmp(e, "off") == 0 || strcasecmp(e, "false") == 0)) {
-            on = 0;
-        } else {
-            on = 0;
+        int disable = 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            disable = (g_bridge_cfg.mtl4_compiler == 0);
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_MTL4_COMPILER");
+            disable = (e && (strcmp(e, "0") == 0 || strcasecmp(e, "off") == 0 || strcasecmp(e, "false") == 0));
+        }
+        on = 0;
+        if (!disable) {
 #if HAYT_HAVE_MTL4
             if (@available(macOS 26.0, *)) {
                 // MTLGPUFamilyMetal4 = 5002

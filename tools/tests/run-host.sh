@@ -23,6 +23,7 @@ step "Build ARM64 Metal bridge"
 sh tools/macos/build-metal-bridge.sh "$TMP/metal-arm64" none
 test -f "$TMP/metal-arm64/aarch64-unix/hayt_metal.so"
 test -f "$TMP/metal-arm64/arm64-unix/hayt_metal.dylib"
+export BRIDGE_DYLIB="$TMP/metal-arm64/arm64-unix/hayt_metal.dylib"
 
 step "Rust <-> Obj-C BridgeConfig ABI 41 parity"
 sh tools/tests/bridge-abi-parity.sh
@@ -66,6 +67,7 @@ else
 fi
 
 for test_script in \
+    tools/tests/bridge-config-apply.sh \
     tools/tests/fg-scene-latch.sh \
     tools/tests/residency-teardown.sh \
     tools/tests/visual-shot-roundtrip.sh \
@@ -79,7 +81,23 @@ for test_script in \
     tools/macos/tests/msc-pool.sh \
     tools/macos/tests/placed-atomic.sh \
     tools/macos/tests/matmul-dispatch.sh \
-    tools/macos/tests/game-app.sh
+    tools/macos/tests/game-app.sh \
+    tools/macos/tests/picture-viewport.sh \
+    tools/macos/tests/indirect-scratch.sh \
+    tools/macos/tests/rt-overlap.sh \
+    tools/macos/tests/fg-drawable.sh \
+    tools/macos/tests/fg-ui-bindings.sh \
+    tools/macos/tests/fg-guard-ui-split.sh \
+    tools/macos/tests/fg-ui-split.sh \
+    tools/macos/tests/hdr-shadows.sh \
+    tools/macos/tests/hud-thermal.sh \
+    tools/macos/tests/shadow-backoff.sh \
+    tools/macos/tests/tex-census.sh \
+    tools/macos/tests/frame-pace.sh \
+    tools/macos/tests/saves-folder.sh \
+    tools/macos/tests/ambient-smooth.sh \
+    tools/macos/tests/mfx-calm.sh \
+    tools/macos/tests/single-clamp.sh
 do
     step "$test_script"
     sh "$test_script"

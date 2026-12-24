@@ -31,8 +31,15 @@ static int res_partition_on(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("HAYT_METAL_RESIDENCY_PARTITION");
-        v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            v = g_bridge_cfg.residency_part != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_RESIDENCY_PARTITION");
+            v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        }
     }
     return v;
 }

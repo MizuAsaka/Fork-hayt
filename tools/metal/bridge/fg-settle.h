@@ -17,8 +17,15 @@ static NSUInteger fg_flow_div(void)
 {
     static NSUInteger div;
     if (!div) {
-        const char *e = getenv("HAYT_METALFX_FG_FLOW_DIV");
-        div = e && !strcmp(e, "4") ? 4 : 2;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            div = g_bridge_cfg.fg_flow_div == 4 ? 4 : 2;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METALFX_FG_FLOW_DIV");
+            div = e && !strcmp(e, "4") ? 4 : 2;
+        }
         if (div == 4) fprintf(stderr, "hayt_metal: FG settle: the flow in quarter size pictures (HAYT_METALFX_FG_FLOW_DIV=4)\n");
     }
     return div;

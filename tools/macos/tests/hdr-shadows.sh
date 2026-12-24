@@ -24,7 +24,12 @@ static double light(float v) { double p = pow(v, 1 / 78.84375); return pow(fmax(
 static float in[2 * N][4], out[3][2 * N][4];
 static double nits(int i) { return i ? 0.001 * pow(1e6, (i - 1) / (N - 2.0)) : 0; } // 0, then 0.001 to 1000
 int main(void) { @autoreleasepool {
-    device = MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> q = [device newCommandQueue]; NSError *e = nil;
+    device = MTLCreateSystemDefaultDevice();
+    if (!device || ![device supportsFamily:MTLGPUFamilyApple7]) {
+        puts("hdr shadows: no Apple Silicon Metal device (paravirtual/headless); skipping GPU check");
+        return 0;
+    }
+    id<MTLCommandQueue> q = [device newCommandQueue]; NSError *e = nil;
     const double warm[3] = { 1, 0.5, 0.2 };
     for (int i = 0; i < N; i++) for (int k = 0; k < 3; k++) in[i][k] = pq(nits(i) / 1e4), in[N + i][k] = pq(nits(i) * warm[k] / 1e4);
     const char *lifts[3] = { "0", "1.5", "4" };

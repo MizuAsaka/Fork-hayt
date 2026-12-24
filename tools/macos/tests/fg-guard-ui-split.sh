@@ -11,11 +11,11 @@ trap 'rm -rf "$TMP"' EXIT
 # 1. Static wiring checks (Metal 3 + Metal 4).
 grep -q 'fg_guard_split_fragment' "$ROOT/tools/metal/bridge/layer-hud.h"
 grep -q 'fg_edge_split_fragment' "$ROOT/tools/metal/bridge/layer-hud.h"
-grep -q 'fg_guard_split_pipeline' "$ROOT/tools/macos/build-metal-bridge.sh"
-grep -q 'fg_edge_split_pipeline' "$ROOT/tools/macos/build-metal-bridge.sh"
+grep -q 'fg_guard_split_pipeline' "$ROOT/tools/metal/bridge/bridge-present.h"
+grep -q 'fg_edge_split_pipeline' "$ROOT/tools/metal/bridge/bridge-present.h"
 grep -q 'fg_guard_split_pipeline' "$ROOT/tools/metal/bridge/mtl4-fx.h"
 grep -q 'fg_edge_split_pipeline' "$ROOT/tools/metal/bridge/mtl4-fx.h"
-! grep -q 'fg_guard_pipeline && !reset_fg && !split' "$ROOT/tools/macos/build-metal-bridge.sh"
+! grep -q 'fg_guard_pipeline && !reset_fg && !split' "$ROOT/tools/metal/bridge/bridge-present.h"
 ! grep -q 'fg_guard_pipeline && !disp_reset_fg && !split' "$ROOT/tools/metal/bridge/mtl4-fx.h"
 
 # 2. Extract PRESENT_SOURCE from tools/metal/bridge/layer-hud.h and run GPU tests.
@@ -56,16 +56,22 @@ static void check(int cond, const char *msg) {
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        check(dev != nil, "no Metal device");
-        id<MTLCommandQueue> q = [dev newCommandQueue];
-        check(q != nil, "no command queue");
-
+        if (!dev) {
+            puts("fg-guard-ui-split: no Metal device; static checks passed, skipping GPU test");
+            return 0;
+        }
         NSError *err = nil;
         id<MTLLibrary> lib = [dev newLibraryWithSource:PRESENT_SOURCE options:nil error:&err];
         if (!lib) {
             fprintf(stderr, "fg-guard-ui-split: shader compile error: %s\n", err.localizedDescription.UTF8String);
             return 1;
         }
+        if (![dev supportsFamily:MTLGPUFamilyApple7]) {
+            puts("fg-guard-ui-split: no Apple Silicon Metal device (paravirtual/headless); shader compiled, skipping GPU dispatch");
+            return 0;
+        }
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        check(q != nil, "no command queue");
 
         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
         pd.vertexFunction = [lib newFunctionWithName:@"present_vertex"];

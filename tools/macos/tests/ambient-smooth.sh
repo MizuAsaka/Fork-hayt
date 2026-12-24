@@ -27,7 +27,12 @@ static void grain(float (*v)[W], double *g, double *mean, int *n)
     *g /= *n; *mean /= *n;
 }
 int main(void) { @autoreleasepool {
-    id<MTLDevice> d = MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> q = [d newCommandQueue]; NSError *e = nil;
+    id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+    if (!d) {
+        puts("ambient-smooth: no Metal device; skipping");
+        return 0;
+    }
+    NSError *e = nil;
     id<MTLComputePipelineState> raise[2], open = nil, small = nil;
     for (int k = 0; k < 2; k++) {
         MTLCompileOptions *co = [MTLCompileOptions new]; co.mathMode = MTLMathModeSafe;
@@ -38,6 +43,11 @@ int main(void) { @autoreleasepool {
         if (k) { open = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"ambient_open"] error:&e]; small = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"ambient_small"] error:&e]; }
     }
     assert(raise[0] && raise[1] && open && small);
+    if (![d supportsFamily:MTLGPUFamilyApple7]) {
+        puts("ambient-smooth: no Apple Silicon Metal device (paravirtual/headless); shaders compiled, skipping GPU dispatch");
+        return 0;
+    }
+    id<MTLCommandQueue> q = [d newCommandQueue];
     const float near = 0.1f, tan_y = 0.45f;
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
         float dx = ((x + 0.5f) / W * 2 - 1) * tan_y * W / H, dy = -((y + 0.5f) / H * 2 - 1) * tan_y, far = dy < 0 ? 1.5f / -dy : 1000;

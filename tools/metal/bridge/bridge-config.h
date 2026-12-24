@@ -1,5 +1,5 @@
 // Typed resolved Metal bridge configuration matching crates/hayt-metal-proto/src/config.rs.
-// Passed once after Call::Init via Call::Configure (entry 31, ABI 41).
+// Passed once before Call::Init via Call::Configure (entry 31, ABI 41).
 // Verified byte-for-byte by tools/tests/bridge-abi-parity.sh.
 #pragma once
 

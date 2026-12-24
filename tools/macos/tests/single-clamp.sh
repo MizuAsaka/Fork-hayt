@@ -10,9 +10,13 @@ cat > "$tmp/check.swift" <<'SWIFT'
 import Foundation
 import Metal
 
-let device = MTLCreateSystemDefaultDevice()!
-let queue = device.makeCommandQueue()!
 let source = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
+precondition(!source.isEmpty, "clamp.metal extraction failed")
+guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple7) else {
+    print("single-clamp: no Apple Silicon Metal device (paravirtual/headless); skipping GPU dispatch")
+    exit(0)
+}
+let queue = device.makeCommandQueue()!
 func pipeline(fast: Bool, mesh: Bool) throws -> MTLComputePipelineState {
     let options = MTLCompileOptions()
     var flags = [String: NSNumber]()

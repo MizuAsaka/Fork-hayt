@@ -6,10 +6,14 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 for name in fg fg4; do
-    file="$ROOT/tools/macos/build-metal-bridge.sh"
-    if [ "$name" = fg4 ]; then file="$ROOT/tools/metal/bridge/mtl4-fx.h"; fi
+    cache_file="$ROOT/tools/metal/bridge/bridge-init.h"
+    file="$ROOT/tools/metal/bridge/bridge-present.h"
+    if [ "$name" = fg4 ]; then
+        cache_file="$ROOT/tools/metal/bridge/mtl4-fx.h"
+        file="$ROOT/tools/metal/bridge/mtl4-fx.h"
+    fi
     # A non-split interpolator must never inherit a split texture.
-    grep -q 'e->ui_fmt == (u64)ui_fmt' "$file"
+    grep -q 'e->ui_fmt == (u64)ui_fmt' "$cache_file"
     grep -q 'split ? src.pixelFormat : MTLPixelFormatInvalid' "$file"
     {
         cat <<'OBJC'

@@ -22,7 +22,7 @@ trap 'rm -f "$work/check"; rmdir "$work"' EXIT
 typedef unsigned long long u64;
 static uint64_t now_ns(void) { return 42; }
 OBJC
-    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/macos/build-metal-bridge.sh
+    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/metal/bridge/bridge-present.h
     cat <<'OBJC'
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
 OBJC
     sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable) {$/ {
         /^        if (!drawable) {$/!p
-    }' tools/macos/build-metal-bridge.sh
+    }' tools/metal/bridge/bridge-present.h
     cat <<'OBJC'
             BOOL rescue = enabled && want_fg && layer.first && !layer.second;
             assert(layer.calls == (want_fg ? 2 : 1));
@@ -50,7 +50,7 @@ OBJC
     }
 }
 OBJC
-} | /usr/bin/clang -arch x86_64 -fobjc-arc -framework Foundation -framework QuartzCore \
+} | /usr/bin/clang -arch arm64 -fobjc-arc -framework Foundation -framework QuartzCore \
     -x objective-c - -o "$work/check"
 unset HAYT_METALFX_FG_FALLBACK
 "$work/check" 0

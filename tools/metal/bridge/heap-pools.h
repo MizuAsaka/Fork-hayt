@@ -13,10 +13,18 @@ static NSUInteger tex_heap_bytes(void)
 {
     static NSUInteger v;
     if (!v) {
-        const char *e = getenv("HAYT_METAL_TEX_HEAP_MB");
         u64 ws = device ? (u64)device.recommendedMaxWorkingSetSize : 0;
         int def_mb = ws >= (36ull << 30) ? 64 : 16;
-        int mb = (e && e[0]) ? atoi(e) : def_mb;
+        int mb = def_mb;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set && g_bridge_cfg.tex_heap_mb > 0) {
+            mb = (int)g_bridge_cfg.tex_heap_mb;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_TEX_HEAP_MB");
+            mb = (e && e[0]) ? atoi(e) : def_mb;
+        }
         v = (NSUInteger)(mb < 4 ? 4 : mb > 64 ? 64 : mb) << 20;
     }
     return v;

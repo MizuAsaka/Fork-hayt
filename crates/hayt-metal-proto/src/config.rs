@@ -20,7 +20,7 @@ pub const PRESENT_FILTER_LINEAR: u64 = 1;
 pub const PRESENT_FILTER_METALFX: u64 = 2;
 
 /// Typed resolved Metal bridge configuration transferred across the Wine Unix
-/// call boundary once right after `Call::Init`.
+/// call boundary once right before `Call::Init`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BridgeConfig {

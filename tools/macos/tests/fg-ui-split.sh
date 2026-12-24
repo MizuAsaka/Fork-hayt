@@ -9,6 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/fg_ui_split_test.m" <<'OBJC'
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,12 +38,17 @@ enum {
     K_RT_SIZE = 20,
     K_BUILD_BOTTOM = 21,
     K_BUILD_TOP = 22,
+    K_PASS = 24,
+    K_DRAW_INDEXED = 25,
     K_DRAIN = 42,
     K_RESOLVE = 43,
     K_CLEAR_RECT = 44,
 };
 
 static id g_objs[8];
+static BOOL fg_ui_split_enabled;
+static char fg_composite_tag;
+static char fg_ui_blend_key;
 #define OBJ(h) ((h) < 8 ? g_objs[(h)] : nil)
 
 #include "fg-ui-split.h"
@@ -58,7 +64,10 @@ static void make_copy_tex(u64 out[16], u64 src_h, u64 dst_h, u64 dst_slice) {
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) { fprintf(stderr, "no Metal device\n"); return 1; }
+        if (!dev || ![dev supportsFamily:MTLGPUFamilyApple7]) {
+            puts("fg-ui-split: no Apple Silicon Metal device (paravirtual/headless); skipping");
+            return 0;
+        }
 
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                      width:64 height:64 mipmapped:NO];

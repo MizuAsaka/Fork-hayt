@@ -46,9 +46,18 @@ static double hdr_headroom(void)
     static double found = -1.0;
     pthread_mutex_lock(&lock);
     if (found < 0.0) {
-        const char *e = getenv("HAYT_HDR");
+        int want_hdr = 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            want_hdr = g_bridge_cfg.hdr_enabled != 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_HDR");
+            want_hdr = e && strcmp(e, "0") != 0;
+        }
         found = 0.0;
-        if (e && strcmp(e, "0")) {
+        if (want_hdr) {
             __block double most = 0.0, now = 0.0;
             dispatch_block_t look = ^{
                 for (NSScreen *s in NSScreen.screens) {

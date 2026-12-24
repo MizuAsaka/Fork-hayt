@@ -68,8 +68,15 @@ static int mtl4_cmd_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAYT_METAL4_CMD");
-        on = (e && !strcmp(e, "1")) ? 1 : 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.metal4_cmd != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL4_CMD");
+            on = (e && !strcmp(e, "1")) ? 1 : 0;
+        }
     }
     return on;
 }
@@ -110,11 +117,19 @@ static int mtl4_blit_coalesce_mode(void)
 {
     static int mode = -1;
     if (mode < 0) {
-        const char *e = getenv("HAYT_MTL4_BLIT_COALESCE");
-        if (!e || !e[0]) mode = 1;
-        else {
-            int v = atoi(e);
-            mode = (v <= 0) ? 0 : (v >= 2 ? 2 : 1);
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            u64 v = g_bridge_cfg.mtl4_blit_coalesce;
+            mode = (v == 0) ? 0 : (v >= 2 ? 2 : 1);
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_MTL4_BLIT_COALESCE");
+            if (!e || !e[0]) mode = 1;
+            else {
+                int v = atoi(e);
+                mode = (v <= 0) ? 0 : (v >= 2 ? 2 : 1);
+            }
         }
     }
     return mode;

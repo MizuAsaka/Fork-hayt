@@ -13,7 +13,17 @@ static NTSTATUS init(void *p)
         // setting): macOS logs "Set AppNap state ... cpu:Y" for wine in the runs that fall into the slow state
         // (docs/SLOW-RUNS.md). The activity lives as long as the process. play-main-mac.sh sets it for the native backend.
         static id nap_activity;
-        if (!nap_activity && getenv("HAYT_METAL_NO_APP_NAP") && strcmp(getenv("HAYT_METAL_NO_APP_NAP"), "0")) {
+        int want_no_nap = 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            want_no_nap = g_bridge_cfg.no_app_nap != 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_NO_APP_NAP");
+            want_no_nap = e && strcmp(e, "0") != 0;
+        }
+        if (!nap_activity && want_no_nap) {
             nap_activity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical reason:@"Hayt frame loop"];
             fprintf(stderr, "hayt_metal: App Nap off for this process (HAYT_METAL_NO_APP_NAP)\n");
         }
@@ -36,7 +46,11 @@ static NTSTATUS init(void *p)
                 const char *budget = getenv("HAYT_FRAME_BUDGET");
                 fg_project_adaptive = budget && !strcmp(budget, "adaptive");
                 fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family == 1010;
-                fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, getenv("HAYT_METALFX_FG_UI_SPLIT"));
+                const char *ui_split_raw = getenv("HAYT_METALFX_FG_UI_SPLIT");
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+                if (g_bridge_cfg_set) ui_split_raw = g_bridge_cfg.fg_ui_split ? "1" : "0";
+#endif
+                fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, ui_split_raw);
             }
 #endif
         }
@@ -627,7 +641,13 @@ static void mfx_fg_init_once(void)
     // needs its kernel before it can release the initial six-frame hold.
     if (mfx_fg_ok && fg_project_enabled) fg_project_compile(device);
     const char *fg = getenv("HAYT_METALFX_FG");
-    if (fg && fg[0] && strcmp(fg, "0") != 0 && strcasecmp(fg, "false") != 0 && strcasecmp(fg, "off") != 0) {
+    int fg_requested = (fg && fg[0] && strcmp(fg, "0") != 0 && strcasecmp(fg, "false") != 0 && strcasecmp(fg, "off") != 0);
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+    if (g_bridge_cfg_set) {
+        fg_requested = g_bridge_cfg.fg_enabled != 0;
+    }
+#endif
+    if (fg_requested) {
         mfx_fg_env = 1;
         if (mfx_fg_ok) {
             mfx_fg_enabled = 1;
@@ -646,8 +666,8 @@ static void mfx_fg_init_once(void)
             fprintf(stderr, "hayt_metal: HAYT_METALFX_FG=1 requested but MTLFXFrameInterpolator is unavailable on this OS/GPU; falling back\n");
         }
     } else {
-        fprintf(stderr, "hayt_metal: frame generation not asked for (HAYT_METALFX_FG is %s; tools/macos/repro-native.sh and play-logged.sh set it to 1)\n",
-                fg && fg[0] ? fg : "unset");
+        fprintf(stderr, "hayt_metal: frame generation not asked for (HAYT_METALFX_FG is %s; use `hayt run --fg on` to enable)\n",
+                fg && fg[0] ? fg : "off/unset");
     }
 }
 
@@ -690,8 +710,15 @@ static int fg_hitch_skip_on(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("HAYT_METALFX_FG_HITCH_SKIP");
-        v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            v = g_bridge_cfg.fg_hitch_skip != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METALFX_FG_HITCH_SKIP");
+            v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        }
     }
     return v;
 }

@@ -269,8 +269,15 @@ static BOOL spacing_enabled(void)
     static dispatch_once_t once;
     static BOOL on;
     dispatch_once(&once, ^{
-        const char *v = getenv("HAYT_METALFX_FG_SPACING");
-        on = v && !strcmp(v, "1");
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.fg_spacing != 0;
+        } else
+#endif
+        {
+            const char *v = getenv("HAYT_METALFX_FG_SPACING");
+            on = v && !strcmp(v, "1");
+        }
     });
     return on;
 }
@@ -343,7 +350,17 @@ static int keep_ms(void)
 static int detach_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("HAYT_METAL_RESIDENCY_DETACH"); on = e && strcmp(e, "0") != 0; }
+    if (on < 0) {
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.residency_detach != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_RESIDENCY_DETACH");
+            on = e && strcmp(e, "0") != 0;
+        }
+    }
     return on;
 }
 static _Atomic u64 keep_ns, keep_n, keep_worst;

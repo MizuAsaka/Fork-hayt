@@ -288,8 +288,16 @@ static NSUInteger buf_heap_bytes(void)
 {
     static NSUInteger v;
     if (!v) {
-        const char *e = getenv("HAYT_METAL_BUF_HEAP_MB");
-        int mb = e ? atoi(e) : 256;
+        int mb = 256;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set && g_bridge_cfg.buf_heap_mb > 0) {
+            mb = (int)g_bridge_cfg.buf_heap_mb;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_METAL_BUF_HEAP_MB");
+            mb = e ? atoi(e) : 256;
+        }
         if (mb <= 0) mb = 256;
         v = (NSUInteger)(mb < 32 ? 32 : mb > 256 ? 256 : mb) << 20;
     }
