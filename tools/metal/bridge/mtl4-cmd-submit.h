@@ -1359,6 +1359,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             ce4_stages_dirty |= MTLStageDispatch;
                             compute_dirty = 1;
                             [cb_retain addObjectsFromArray:@[ scene, layer, cur_c, cover ]];
+                            cb_wrote_fg_snap = 1;
                             fg_scene_taken = YES;
                         }
                     }
