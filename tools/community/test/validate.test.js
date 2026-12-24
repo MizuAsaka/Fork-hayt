@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { validateConfig, normalizeSwitches, familyOf, switchLine, checkText, blockedTerms } from "../src/validate.js";
 
 const base = { name: "1080p Balanced", hardware: { chip: "Apple M5 Pro", ramGB: 24, macos: "27.2" },
-  switches: { WINMAC_OUTPUT: "1920x1080", RAYS: "1" } };
+  switches: { HAYT_OUTPUT: "1920x1080", RAYS: "1" } };
 
 test("families follow the Apple GPU families", () => {
   assert.equal(familyOf("M1"), 7);
@@ -19,8 +19,8 @@ test("a normal config is normalized", () => {
   const c = validateConfig(base);
   assert.equal(c.chip, "M5 Pro");
   assert.equal(c.family, 10);
-  assert.deepEqual(Object.keys(c.switches), ["RAYS", "WINMAC_OUTPUT"]);
-  assert.equal(switchLine(c.switches), "RAYS='1' WINMAC_OUTPUT='1920x1080'");
+  assert.deepEqual(Object.keys(c.switches), ["RAYS", "HAYT_OUTPUT"]);
+  assert.equal(switchLine(c.switches), "RAYS='1' HAYT_OUTPUT='1920x1080'");
 });
 
 test("any-Mac configs have no chip", () => {
@@ -30,17 +30,17 @@ test("any-Mac configs have no chip", () => {
 });
 
 test("paths and machine-only switches are dropped", () => {
-  const { switches, dropped } = normalizeSwitches({ RAYS: "1", WINMAC_GAME_DIR: "Z:", WINMAC_SHADERS_DIR: "x", RAYS_PLUS: "1" });
+  const { switches, dropped } = normalizeSwitches({ RAYS: "1", HAYT_GAME_DIR: "Z:", HAYT_SHADERS_DIR: "x", RAYS_PLUS: "1" });
   assert.deepEqual(switches, { RAYS: "1" });
-  assert.deepEqual(dropped.sort(), ["RAYS_PLUS", "WINMAC_GAME_DIR", "WINMAC_SHADERS_DIR"]);
+  assert.deepEqual(dropped.sort(), ["RAYS_PLUS", "HAYT_GAME_DIR", "HAYT_SHADERS_DIR"]);
 });
 
 test("values that are unsafe in a shell are refused", () => {
   for (const v of ["$(rm -rf ~)", "a b", "x'y", "`id`", "a;b", "a\"b", "a\\b"]) {
-    assert.throws(() => normalizeSwitches({ WINMAC_OUTPUT: v }), /not allowed/, v);
+    assert.throws(() => normalizeSwitches({ HAYT_OUTPUT: v }), /not allowed/, v);
   }
   assert.throws(() => normalizeSwitches({ "PATH": "1" }), /unknown switch/);
-  assert.throws(() => normalizeSwitches({ "winmac_x": "1" }), /unknown switch/);
+  assert.throws(() => normalizeSwitches({ "hayt_x": "1" }), /unknown switch/);
 });
 
 test("links, hashes and build numbers are refused anywhere", () => {

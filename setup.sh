@@ -1,203 +1,476 @@
 #!/bin/zsh
-# One-step setup of WinMac for macOS on an Apple Silicon Mac.
+# Guided, one-command setup for optional Native ARM64 Wine 12 + ARM64EC on
+# Apple Silicon Macs (see docs/macos-arm64.md).
 #
-#   ./setup.sh
+#   tools/macos/setup-arm64.sh
 #
-# It installs the tools it needs with Homebrew, builds an x86_64 Wine from
-# CodeWeavers' CrossOver source, adds Apple's D3DMetal from the Game Porting
-# Toolkit in your Downloads folder, and builds WinMac. Run it again at any
-# time: finished steps are skipped. The first run takes about an hour.
+# Safe to run again at any time: finished steps are skipped, and whenever Apple
+# requires a manual sign-in download (Metal Shader Converter, provisioning
+# profile, or optional GPTK 4.0 beta 4 .dmg) this script prints exact numbered
+# instructions and picks up where it left off on the next run.
+#
+# Existing Rosetta setups (./setup.sh) are left untouched.
 set -eu
 ROOT="${0:A:h}"
 cd "$ROOT"
-[[ -f $ROOT/tools/macos/host-banner.sh ]] && sh "$ROOT/tools/macos/host-banner.sh" "$ROOT" >&2 || true
 say() { print -P "%F{cyan}==>%f $*"; }
+warn() { print -P "%F{yellow}note:%f $*" >&2; }
 die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
 
-# 1. The Mac itself.
+
+
+[[ ${HAYT_SETUP_ARM64_SOURCE_ONLY:-0} != 1 ]] || return 0
+
+# 1. Machine and OS checks.
 [[ $(uname -m) == arm64 ]] || die "this needs an Apple Silicon Mac (M1 or newer)"
-(( ${$(sw_vers -productVersion)%%.*} >= 15 )) || die "this needs macOS 15 Sequoia or newer"
-arch -x86_64 /usr/bin/true 2> /dev/null || die "Rosetta 2 is missing. Install it with: softwareupdate --install-rosetta"
-xcode-select -p > /dev/null 2>&1 || die "the Xcode command line tools are missing. Install them with: xcode-select --install"
-command -v brew > /dev/null || die "Homebrew is missing. Install it from https://brew.sh and run ./setup.sh again"
-# The first run builds Wine and needs about 15 GB. Later runs reuse that build,
-# so only check the space before Wine exists.
-if [[ ! -x $ROOT/target/wine-cx/bin/wine ]]; then
+macos_major="${$(sw_vers -productVersion)%%.*}"
+if (( macos_major < 27 )); then
+  die "native ARM64 Wine requires macOS 27 or newer (for Apple's cross-architecture-support entitlement). On macOS ${macos_major}, use ./setup.sh (Rosetta 2) instead."
+fi
+xcode-select -p > /dev/null 2>&1 || die "Xcode Command Line Tools are missing. Install them with: xcode-select --install"
+command -v brew > /dev/null || die "Homebrew is missing. Install it from https://brew.sh and run tools/macos/setup-arm64.sh again"
+
+ALIAS="$HOME/Library/Caches/hayt-macos-arm64"
+mkdir -p "$ALIAS" "$ROOT/target"
+ln -sfn "$ROOT/target" "$ALIAS/target"
+WINE_DIR="$ALIAS/target/wine-arm64"
+
+if [[ ! -x $WINE_DIR/bin/wine ]]; then
   free_gb=$(( $(df -Pk "$ROOT" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
-  (( free_gb >= 15 )) || die "the first setup needs about 15 GB free and this disk has ${free_gb} GB. Free some space and run ./setup.sh again"
+  (( free_gb >= 20 )) || die "first-time ARM64 Wine + FEX setup needs about 20 GB free and this disk has ${free_gb} GB. Free some space and run tools/macos/setup-arm64.sh again"
 fi
 
-# 2. Tools from Homebrew.
+# 2. Homebrew tools and Rust arm64ec target.
 BREW="$(brew --prefix)"
-wanted=(rustup llvm lld mingw-w64 bison flex pkgconf)
+wanted=(rustup cmake ninja bison flex msitools llvm lld pkgconf sdl2 gnutls freetype)
 missing=()
 for f in $wanted; do brew list --formula "$f" > /dev/null 2>&1 || missing+=("$f"); done
 if (( ${#missing} )); then
   say "installing ${missing[*]} with Homebrew"
-  # brew exits with an error when a post-install step fails, even if the
-  # formula itself installed (rustup's can fail on a completion link it may
-  # not write). Ask Homebrew what is installed instead of trusting the exit.
   brew install "${missing[@]}" || true
   failed=()
   for f in $missing; do brew list --formula "$f" > /dev/null 2>&1 || failed+=("$f"); done
-  (( ${#failed} == 0 )) || die "Homebrew could not install ${failed[*]}. See its output above, fix that and run ./setup.sh again"
+  (( ${#failed} == 0 )) || die "Homebrew could not install ${failed[*]}. Fix the error above and run tools/macos/setup-arm64.sh again"
 fi
 export PATH="$BREW/opt/rustup/bin:$PATH"
 
-# 3. Rust with the Windows target WinMac is built for on a Mac.
-say "setting up Rust"
+say "setting up Rust (arm64ec-pc-windows-msvc)"
 rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-rustup target add x86_64-pc-windows-gnullvm > /dev/null
+rustup target add arm64ec-pc-windows-msvc > /dev/null
 
-# Wine's build breaks on paths with spaces, so the large build folders live
-# under a space-free link in the cache folder. There is one link for every
-# checkout, so it names whichever checkout ran setup last: the build goes
-# through it, and tools/macos/winmac.sh and
-# test-wine.sh take this checkout's own target/wine-cx first.
-ALIAS="$HOME/Library/Caches/winmac-macos"
-mkdir -p "$ALIAS" "$ROOT/target"
-ln -sfn "$ROOT/target" "$ALIAS/target"
-WINE_DIR="$ALIAS/target/wine-cx"
+# 3. llvm-mingw (arm64ec-w64-mingw32-clang), downloaded and checksum-verified automatically.
+LLVM_MINGW_VER="20261202"
+LLVM_MINGW_TAR="llvm-mingw-${LLVM_MINGW_VER}-ucrt-macos-universal.tar.xz"
+LLVM_MINGW_URL="https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VER}/${LLVM_MINGW_TAR}"
+LLVM_MINGW_SHA="cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa"
 
-# 4. x86_64 libraries for Wine.
-say "building the x86_64 libraries Wine needs (about 10 minutes the first time)"
-tools/macos/build-deps.sh "$ALIAS/target/deps-x86"
-
-# 5. CrossOver Wine with the patches in tools/macos/patches and SDL2 for
-# controllers. Older installs get their server, ntdll and HID bus rebuilt.
-if [[ -x $WINE_DIR/bin/wine && "$(cat "$WINE_DIR/.winmac-patches" 2> /dev/null)" == "$(tools/macos/build-crossover-wine.sh --stamp)" ]]; then
-  say "Wine already built"
-elif [[ -x $WINE_DIR/bin/wine ]]; then
-  say "rebuilding Wine's server, ntdll and HID bus (a few minutes)"
-  DEPS="$ALIAS/target/deps-x86" tools/macos/build-crossover-wine.sh
+LLVM_MINGW="${HAYT_LLVM_MINGW:-}"
+if [[ -z $LLVM_MINGW ]]; then
+  for cand in "$ROOT/target/llvm-mingw" "$ALIAS/target/llvm-mingw"; do
+    [[ -x $cand/bin/arm64ec-w64-mingw32-clang ]] && { LLVM_MINGW="$cand"; break; }
+  done
+fi
+if [[ -z $LLVM_MINGW || ! -x $LLVM_MINGW/bin/arm64ec-w64-mingw32-clang ]]; then
+  LLVM_MINGW="$ROOT/target/llvm-mingw"
+  tar_path="$ROOT/target/$LLVM_MINGW_TAR"
+  say "downloading llvm-mingw ${LLVM_MINGW_VER} (~120 MB)"
+  if [[ ! -f $tar_path ]] || [[ "$(shasum -a 256 "$tar_path" | awk '{print $1}')" != "$LLVM_MINGW_SHA" ]]; then
+    curl -fL --retry 3 -o "$tar_path.part" "$LLVM_MINGW_URL" \
+      || die "could not download $LLVM_MINGW_URL. Check your internet connection and run tools/macos/setup-arm64.sh again"
+    got_sha="$(shasum -a 256 "$tar_path.part" | awk '{print $1}')"
+    [[ "$got_sha" == "$LLVM_MINGW_SHA" ]] \
+      || { rm -f "$tar_path.part"; die "llvm-mingw download checksum mismatch (got $got_sha)"; }
+    mv -f "$tar_path.part" "$tar_path"
+  fi
+  say "extracting llvm-mingw into target/llvm-mingw"
+  rm -rf "$LLVM_MINGW.tmp"
+  mkdir -p "$LLVM_MINGW.tmp"
+  tar -xf "$tar_path" --strip-components=1 -C "$LLVM_MINGW.tmp" \
+    || die "failed to extract $tar_path"
+  rm -rf "$LLVM_MINGW"
+  mv "$LLVM_MINGW.tmp" "$LLVM_MINGW"
 else
-  say "building CrossOver Wine (about 30 minutes the first time)"
-  DEPS="$ALIAS/target/deps-x86" tools/macos/build-crossover-wine.sh
+  say "llvm-mingw already installed at $LLVM_MINGW"
+fi
+export LLVM_MINGW HAYT_LLVM_MINGW="$LLVM_MINGW"
+
+# 4. Microsoft ARM64EC CRT + Windows 11 SDK import libraries.
+say "checking Microsoft ARM64EC SDK import libraries"
+"$ROOT/tools/macos/fetch-arm64ec-sdk.sh"
+
+# 5. Standalone Apple Metal Shader Converter (arm64/universal), or local CrossOver Preview's fat copy.
+MSC_LIB="${HAYT_MSC_LIB:-/usr/local/lib/libmetalirconverter.dylib}"
+if [[ -z ${HAYT_MSC_LIB:-} ]] && { [[ ! -f $MSC_LIB ]] || ! file -bL "$MSC_LIB" 2>/dev/null | head -n 1 | grep -q 'arm64'; }; then
+  for cx_app in "/Applications/CrossOver Preview.app" "$HOME/Applications/CrossOver Preview.app"; do
+    cx_msc="$cx_app/Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+    if [[ -f $cx_msc ]] && file -bL "$cx_msc" 2>/dev/null | head -n 1 | grep -q 'arm64'; then
+      MSC_LIB="$cx_msc"
+      break
+    fi
+  done
+fi
+if [[ ! -f $MSC_LIB ]] || ! file -bL "$MSC_LIB" 2>/dev/null | head -n 1 | grep -q 'arm64'; then
+  print
+  print -P "%F{yellow}Manual step required (Apple sign-in):%f Standalone Apple Metal Shader Converter (arm64)"
+  print "  D3DMetal's x86_64 copy of libmetalirconverter.dylib cannot load in an arm64 Wine process."
+  pkg_cands=("$HOME"/Downloads/*[Mm]etal*[Ss]hader*[Cc]onverter*.(pkg|dmg)(Nom))
+  if (( ${#pkg_cands} )); then
+    print "  Found a downloaded package in ~/Downloads: ${pkg_cands[1]}"
+    print "  1. Double-click it in Finder to run Apple's installer (installs /usr/local/lib/libmetalirconverter.dylib)"
+    print "  2. Run tools/macos/setup-arm64.sh again"
+  else
+    print "  1. Open https://developer.apple.com/metal/shader-converter/ (sign in with any Apple account)"
+    print "  2. Download the macOS Metal Shader Converter installer and double-click it to install"
+    print "  3. Run tools/macos/setup-arm64.sh again"
+  fi
+  exit 1
+fi
+say "Metal Shader Converter (arm64) ready at $MSC_LIB"
+
+# 6. Build and sign native ARM64 Wine 12 + FEX (using a drop-in signed wine.app loader if
+# available, else auto-detecting your Apple Development identity & provisioning profile).
+WINE_APP="$WINE_DIR/lib/wine/aarch64-unix/wine.app"
+if [[ ${HAYT_REBUILD_WINE:-0} != 1 && -x $WINE_DIR/bin/wine && -x $WINE_APP/Contents/MacOS/wine ]] &&
+   codesign --verify --deep "$WINE_APP" > /dev/null 2>&1 &&
+   WINEDEBUG=-all "$WINE_APP/Contents/MacOS/wine" --version > /dev/null 2>&1; then
+  say "native ARM64 Wine 12 already built and signed at $WINE_DIR"
+else
+  # 6a. Check for a drop-in pre-signed/notarized wine.app loader (no Apple Developer account needed).
+  signed_loader="${WINE_SIGNED_LOADER:-}"
+  if [[ -z $signed_loader ]]; then
+    if [[ -d "$HOME/.config/hayt-macos/wine.app" ]]; then
+      signed_loader="$HOME/.config/hayt-macos/wine.app"
+    else
+      loader_zips=("$HOME"/Downloads/wine-arm64-loader*.zip(Nom))
+      if (( ${#loader_zips} )); then
+        signed_loader="${loader_zips[1]}"
+      else
+        for cx_app in "/Applications/CrossOver Preview.app" "$HOME/Applications/CrossOver Preview.app"; do
+          cx_loader="$cx_app/Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix/wine.app"
+          if [[ -d $cx_loader ]]; then
+            signed_loader="$cx_loader"
+            break
+          fi
+        done
+      fi
+    fi
+  fi
+
+  # No loader of the user's own: fetch the signed one (tools/macos/fetch-arm64-loader.sh), so that nobody
+  # has to sign anything. HAYT_ARM64_LOADER_FETCH=0, or a profile given
+  # in WINE_PROVISIONING_PROFILE, skips this and goes on to self-signing.
+  if [[ -z $signed_loader && -z ${WINE_PROVISIONING_PROFILE:-} && ${HAYT_ARM64_LOADER_FETCH:-1} != 0 ]]; then
+    say "fetching a signed ARM64 Wine loader"
+    if fetched="$(bash "$ROOT/tools/macos/fetch-arm64-loader.sh")"; then
+      signed_loader="${fetched##*$'\n'}"
+    else
+      print -r -- "    could not fetch the signed loader; trying a signature of your own" >&2
+    fi
+  fi
+
+  if [[ -n $signed_loader ]]; then
+    if "$ROOT/tools/macos/build-wine-arm64.sh" --check-loader "$signed_loader"; then
+      say "using pre-signed wine.app loader: $signed_loader"
+      say "building native ARM64 Wine 12 + FEX (about 20 minutes the first time)"
+      WINE_SIGNED_LOADER="$signed_loader" \
+      LLVM_MINGW="$LLVM_MINGW" \
+        "$ROOT/tools/macos/build-wine-arm64.sh"
+    else
+      die "pre-signed loader check failed for $signed_loader (fix it or unset WINE_SIGNED_LOADER to self-sign)"
+    fi
+  else
+    UDID="$(system_profiler SPHardwareDataType 2>/dev/null | awk '/Provisioning UDID/{print $3; exit}')"
+
+    # 6b. Jointly match a valid code-signing identity (Apple Development or Developer ID
+    # Application) with a non-expired cross-architecture-support provisioning profile whose
+    # DeveloperCertificates actually contain that identity's certificate SHA-1.
+    match_profile() {
+    python3 - "$UDID" "${WINE_SIGNING_IDENTITY:-}" "${WINE_PROVISIONING_PROFILE:-}" <<'PY'
+import datetime, glob, hashlib, os, plistlib, re, subprocess, sys
+
+udid, explicit_id, explicit_prof = (a.strip() for a in sys.argv[1:4])
+
+try:
+    id_out = subprocess.check_output(
+        ["security", "find-identity", "-v", "-p", "codesigning"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+except Exception:
+    id_out = ""
+
+identities = []
+for line in id_out.splitlines():
+    m = re.match(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"', line)
+    if not m:
+        continue
+    sha1, name = m.group(1).upper(), m.group(2)
+    if not (name.startswith("Apple Development:") or name.startswith("Developer ID Application:")):
+        continue
+    if explicit_id and explicit_id not in (name, sha1) and explicit_id.upper() != sha1:
+        continue
+    identities.append((sha1, name))
+
+if not identities:
+    print("NO_IDENTITIES")
+    sys.exit(0)
+
+cands = []
+if explicit_prof:
+    cands.append(explicit_prof)
+else:
+    for pat in (
+        os.path.expanduser("~/.config/hayt-macos/*.provisionprofile"),
+        os.path.expanduser("~/Downloads/*.provisionprofile"),
+        os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles/*.provisionprofile"),
+        os.path.expanduser("~/Library/Developer/Xcode/UserData/Provisioning Profiles/*.provisionprofile"),
+    ):
+        cands.extend(sorted(glob.glob(pat), key=os.path.getmtime, reverse=True))
+
+now = datetime.datetime.now(datetime.timezone.utc)
+wrong_udid = []
+cert_mismatch = []
+for path in cands:
+    if not os.path.isfile(path):
+        continue
+    try:
+        raw = subprocess.check_output(["security", "cms", "-D", "-i", path], stderr=subprocess.DEVNULL)
+        pl = plistlib.loads(raw)
+    except Exception:
+        continue
+    ent = pl.get("Entitlements", {})
+    if not ent.get("com.apple.developer.cross-architecture-support"):
+        continue
+    exp = pl.get("ExpirationDate")
+    if exp is not None:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=datetime.timezone.utc)
+        if exp < now:
+            continue
+    app_id = ent.get("com.apple.application-identifier", "")
+    bundle_id = app_id.split(".", 1)[1] if "." in app_id else app_id
+    if not bundle_id or "*" in bundle_id:
+        continue
+    devices = pl.get("ProvisionedDevices", [])
+    if udid and devices and udid not in devices:
+        wrong_udid.append(path)
+        continue
+    profile_sha1s = {hashlib.sha1(c).hexdigest().upper() for c in pl.get("DeveloperCertificates", [])}
+    matched = next((name for sha1, name in identities if sha1 in profile_sha1s), None)
+    if matched is None:
+        cert_mismatch.append(path)
+        continue
+    print(f"OK\t{path}\t{bundle_id}\t{matched}")
+    sys.exit(0)
+
+if cert_mismatch:
+    print(f"CERT_MISMATCH\t{cert_mismatch[0]}")
+elif wrong_udid:
+    print(f"WRONG_UDID\t{wrong_udid[0]}")
+else:
+    print("MISSING")
+PY
+    }
+    match_info="$(match_profile)"
+
+    # 6c. No usable profile: let Xcode make one with the paid team signed in to it
+    # (tools/macos/provision-arm64-loader.sh; App ID dev.hayt.wine.<team id>), then
+    # look again. Only with HAYT_AUTO_PROVISION=1 (it registers an App ID and this Mac on the team); a profile given explicitly is never replaced.
+    if [[ $match_info != OK$'\t'* && -z ${WINE_PROVISIONING_PROFILE:-} && ${HAYT_AUTO_PROVISION:-0} == 1 ]] &&
+       "$ROOT/tools/macos/provision-arm64-loader.sh"; then
+      match_info="$(match_profile)"
+    fi
+
+    case "$match_info" in
+      OK$'\t'*)
+        rest="${match_info#OK	}"
+        WINE_PROVISIONING_PROFILE="${rest%%	*}"
+        rest="${rest#*	}"
+        detected_bundle="${rest%%	*}"
+        WINE_SIGNING_IDENTITY="${rest#*	}"
+        WINE_BUNDLE_ID="${WINE_BUNDLE_ID:-$detected_bundle}"
+        say "using signing identity: $WINE_SIGNING_IDENTITY"
+        say "using provisioning profile: ${WINE_PROVISIONING_PROFILE:t} (bundle ID: $WINE_BUNDLE_ID)"
+        ;;
+      *)
+        print
+        print -P "%F{yellow}Manual step required:%f Signed ARM64 wine.app loader or macOS Provisioning Profile"
+        case "$match_info" in
+          NO_IDENTITIES)
+            if [[ -n ${WINE_SIGNING_IDENTITY:-} ]]; then
+              print "  Signing identity not found in Keychain: $WINE_SIGNING_IDENTITY"
+            else
+              print "  No Apple Development or Developer ID Application signing certificate found in Keychain."
+            fi
+            ;;
+          CERT_MISMATCH$'\t'*)
+            print "  Found ${match_info#CERT_MISMATCH	}, but its embedded certificate does NOT match your Keychain signing identity."
+            print "  (Make sure the provisioning profile was created with your Apple Development or Developer ID Application cert.)"
+            ;;
+          WRONG_UDID$'\t'*)
+            print "  Found ${match_info#WRONG_UDID	}, but it does NOT include this Mac's Provisioning UDID."
+            print "  (Make sure you register the Provisioning UDID below, not the Hardware UUID.)"
+            ;;
+        esac
+        print
+        print -P "  %F{cyan}Option 1 (no Apple Developer account needed):%f Drop-in pre-signed/notarized wine.app"
+        print "    Place a notarized ARM64 wine.app at ~/.config/hayt-macos/wine.app (or wine-arm64-loader.zip in ~/Downloads),"
+        print "    or re-run with:  WINE_SIGNED_LOADER=/path/to/wine.app tools/macos/setup-arm64.sh"
+        print
+        print -P "  %F{cyan}Option 2 (self-sign with your own Apple Developer account):%f"
+        print "    Easiest: sign in to Xcode -> Settings -> Accounts with a paid Apple Developer team, make an"
+        print "    Apple Development certificate there and run tools/macos/setup-arm64.sh again: setup has Xcode"
+        print "    register this Mac, the App ID and the profile by itself. Or by hand on the website:"
+        print "    1. In Xcode -> Settings -> Accounts -> Manage Certificates, ensure an 'Apple Development' cert is installed"
+        print "    2. Open https://developer.apple.com/account/resources/devices/list -> '+' -> register this Mac:"
+        print "         Provisioning UDID: ${UDID:-<run: system_profiler SPHardwareDataType | grep 'Provisioning UDID'>}"
+        print "    3. Open Identifiers -> '+' -> App IDs -> App -> enter an Explicit Bundle ID (e.g. com.yourname.hayt.wine)"
+        print "       and tick 'Cross-Architecture Support' under Additional Capabilities -> Continue -> Register"
+        print "    4. Open Profiles -> '+' -> macOS App Development -> pick that App ID, your Apple Development cert, and this Mac"
+        print "    5. Download the .provisionprofile into ~/Downloads (or ~/.config/hayt-macos/) and run tools/macos/setup-arm64.sh again"
+        exit 1
+        ;;
+    esac
+
+    say "building native ARM64 Wine 12 + FEX (about 20 minutes the first time)"
+    WINE_SIGNING_IDENTITY="$WINE_SIGNING_IDENTITY" \
+    WINE_BUNDLE_ID="$WINE_BUNDLE_ID" \
+    WINE_PROVISIONING_PROFILE="$WINE_PROVISIONING_PROFILE" \
+    LLVM_MINGW="$LLVM_MINGW" \
+      "$ROOT/tools/macos/build-wine-arm64.sh"
+  fi
 fi
 
-# 6. D3DMetal from Apple's Game Porting Toolkit.
-if [[ -d $WINE_DIR/lib/external/D3DMetal.framework ]]; then
-  say "D3DMetal already added"
+# 7. Optional: auto-stage Apple CrossArchitecture.framework from GPTK 4.0 beta 4+ .dmg in ~/Downloads.
+has_crossarch=0
+if [[ -f $WINE_DIR/lib/wine/aarch64-windows/libcrossarchitecture.dll &&
+      -f $WINE_DIR/lib/wine/aarch64-unix/libcrossarchitecture.so &&
+      -d $WINE_DIR/lib/external/CrossArchitecture.framework ]]; then
+  has_crossarch=1
+  say "Apple CrossArchitecture.framework already staged"
 else
-  # (N) keeps zsh quiet when nothing matches, (om) puts the newest first.
   downloads=("$HOME"/Downloads/Game_Porting_Toolkit*.dmg(Nom))
   dmg="${GPTK_DMG:-${downloads[1]:-}}"
-  if [[ -z $dmg || ! -f $dmg ]]; then
-    print
-    print -P "%F{yellow}One manual step is left.%f Apple only gives D3DMetal to people who sign in, so you have to download it yourself:"
-    print "  1. Open https://developer.apple.com/download/all/?q=game%20porting%20toolkit"
-    print "  2. Sign in with any Apple account (a free one works) and download the newest Game Porting Toolkit .dmg"
-    print "  3. Leave it in your Downloads folder and run ./setup.sh again"
-    exit 1
-  fi
-  say "adding D3DMetal from ${dmg:t}"
-  outer="$(mktemp -d)"; inner="$(mktemp -d)"
-  # Detach both images however this step ends, so a failed run does not leave
-  # the toolkit mounted for the next one.
-  unmount() {
-    hdiutil detach -quiet "$inner" 2> /dev/null || true
-    hdiutil detach -quiet "$outer" 2> /dev/null || true
-    rmdir "$inner" "$outer" 2> /dev/null || true
-  }
-  trap unmount EXIT
-  if ! hdiutil attach -quiet -nobrowse -readonly -mountpoint "$outer" "$dmg"; then
-    # An intact download that macOS would not mount is not fixed by
-    # downloading it again: a sandboxed shell, such as an AI agent's, failed
-    # with "Device not configured" while the disk-image service was not running.
-    if hdiutil verify -quiet "$dmg" 2> /dev/null; then
-      die "macOS could not mount ${dmg:t}, though the file is intact. Run ./setup.sh again; if an AI agent or another sandboxed shell runs it and it fails again, run it from your own Terminal"
+  if [[ -n $dmg && -f $dmg ]]; then
+    say "checking ${dmg:t} for Apple CrossArchitecture.framework (GPTK 4.0 beta 4+)"
+    outer="$(mktemp -d)"; inner="$(mktemp -d)"
+    unmount_gptk() {
+      hdiutil detach -quiet "$inner" 2> /dev/null || true
+      hdiutil detach -quiet "$outer" 2> /dev/null || true
+      rmdir "$inner" "$outer" 2> /dev/null || true
+    }
+    trap unmount_gptk EXIT
+    if hdiutil attach -quiet -nobrowse -readonly -mountpoint "$outer" "$dmg"; then
+      eval_dmg=("$outer"/Evaluation*.dmg(N))
+      if (( ${#eval_dmg} )) && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$inner" "$eval_dmg[1]"; then
+        ca_fw="$(find "$inner/redist/lib" -maxdepth 3 -name 'CrossArchitecture.framework' -type d 2>/dev/null | head -1 || true)"
+        ca_so="$(find "$inner/redist/lib" -maxdepth 4 -name 'libcrossarchitecture.so' -type f 2>/dev/null | head -1 || true)"
+        ca_dll="$(find "$inner/redist/lib" -maxdepth 4 -name 'libcrossarchitecture.dll' -type f 2>/dev/null | head -1 || true)"
+        if [[ -n $ca_fw && -n $ca_so && -n $ca_dll ]]; then
+          say "staging Apple CrossArchitecture.framework into $WINE_DIR"
+          mkdir -p "$WINE_DIR/lib/external" "$WINE_DIR/lib/wine/aarch64-unix" "$WINE_DIR/lib/wine/aarch64-windows"
+          ditto "$ca_fw" "$WINE_DIR/lib/external/CrossArchitecture.framework"
+          ditto "$ca_so" "$WINE_DIR/lib/wine/aarch64-unix/libcrossarchitecture.so"
+          ditto "$ca_dll" "$WINE_DIR/lib/wine/aarch64-windows/libcrossarchitecture.dll"
+          has_crossarch=1
+        else
+          warn "${dmg:t} does not include CrossArchitecture.framework (GPTK 4.0 beta 4+ required); continuing with FEX"
+        fi
+      fi
+    else
+      warn "could not mount ${dmg:t}; continuing with FEX (re-run from Terminal if needed)"
     fi
-    die "could not open ${dmg:t}. It may be an incomplete download: delete it, download it again and run ./setup.sh again"
+    unmount_gptk
+    trap - EXIT
   fi
-  eval_dmg=("$outer"/Evaluation*.dmg(N))
-  (( ${#eval_dmg} )) || die "${dmg:t} has no Evaluation .dmg inside. Check that it is Apple's Game Porting Toolkit"
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$inner" "$eval_dmg[1]" \
-    || die "could not open ${eval_dmg[1]:t} inside ${dmg:t}"
-  [[ -d $inner/redist/lib/external/D3DMetal.framework ]] \
-    || die "${dmg:t} has no D3DMetal.framework where setup expects it (redist/lib/external). Download the newest Game Porting Toolkit and run ./setup.sh again"
-  # A half-copied framework would make the next run skip this step, so remove
-  # it if the copy fails.
-  ditto "$inner/redist/lib/" "$WINE_DIR/lib/" || {
-    rm -rf "$WINE_DIR/lib/external/D3DMetal.framework"
-    die "copying D3DMetal into Wine failed. Check the free space on this disk and run ./setup.sh again"
-  }
-  unmount
-  trap - EXIT
+  if (( ! has_crossarch )); then
+    for cx_app in "/Applications/CrossOver Preview.app" "$HOME/Applications/CrossOver Preview.app"; do
+      cx_lib="$cx_app/Contents/SharedSupport/CrossOver/lib"
+      [[ -d $cx_lib ]] || continue
+      ca_fw="$(find "$cx_lib" -maxdepth 4 -name 'CrossArchitecture.framework' -type d 2>/dev/null | head -1 || true)"
+      ca_so="$(find "$cx_lib" -maxdepth 4 -name 'libcrossarchitecture.so' -type f 2>/dev/null | head -1 || true)"
+      ca_dll="$(find "$cx_lib" -maxdepth 4 -name 'libcrossarchitecture.dll' -type f 2>/dev/null | head -1 || true)"
+      if [[ -n $ca_fw && -n $ca_so && -n $ca_dll ]]; then
+        say "staging Apple CrossArchitecture.framework from ${cx_app:t} into $WINE_DIR"
+        mkdir -p "$WINE_DIR/lib/external" "$WINE_DIR/lib/wine/aarch64-unix" "$WINE_DIR/lib/wine/aarch64-windows"
+        ditto "$ca_fw" "$WINE_DIR/lib/external/CrossArchitecture.framework"
+        ditto "$ca_so" "$WINE_DIR/lib/wine/aarch64-unix/libcrossarchitecture.so"
+        ditto "$ca_dll" "$WINE_DIR/lib/wine/aarch64-windows/libcrossarchitecture.dll"
+        has_crossarch=1
+        break
+      fi
+    done
+  fi
 fi
 
-# 7. WinMac itself.
-say "building WinMac"
-[[ -f winmac.toml ]] || cp winmac.example.toml winmac.toml
-# winmac.sh owns the single release build: it sets WINMAC_HELPER_DXC when
-# D3DMetal's DXC is there, and a separate build here without it would make
-# winmac-gpu's build.rs see the variable appear and rebuild and relink
-# winmac a second time. --version starts WinMac under Wine without reading
-# winmac.toml, whose example game_dir does not exist yet, so a fresh setup
-# does not fail here. Stderr stays visible, and captured stdout is printed on
-# failure so diagnostics from either Cargo or a custom Wine wrapper are kept.
-version_out=$(tools/macos/winmac.sh --version) || {
+# 8. Initialize ARM64 Wine prefix (CrossArch if staged, else FEX) + enable SDL controller input.
+configure_prefix() {
+  local pfx="$1" emulator="$2"
+  WINEDEBUG=-all "$WINE_APP/Contents/MacOS/wine" --version > /dev/null 2>&1 \
+    || die "native ARM64 wine.app failed to start (macOS AMFI rejects mismatched signing cert/provisioning profile; re-run with HAYT_REBUILD_WINE=1)"
+  mkdir -p "$pfx"
+  local wine_env=(
+    WINEPREFIX="$pfx"
+    WINEDEBUG=-all
+    WINEMSYNC=1
+    LMISXH_AKMOCL_EFLAGS=0
+    WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
+  )
+  if [[ -n $emulator ]]; then
+    env "${wine_env[@]}" \
+      "$WINE_DIR/bin/wine" reg add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /t REG_SZ /d "$emulator" /f > /dev/null 2>&1 \
+      || die "failed to configure ARM64EC emulator ($emulator) in $pfx"
+  fi
+  env "${wine_env[@]}" \
+    "$WINE_DIR/bin/wine" reg add 'HKLM\System\CurrentControlSet\Services\winebus' /v DisableHidraw /t REG_DWORD /d 1 /f > /dev/null 2>&1 || true
+}
+
+if (( has_crossarch )); then
+  say "configuring CrossArchitecture Wine prefix (target/wineprefix-arm64-play-crossarch)"
+  configure_prefix "$ROOT/target/wineprefix-arm64-play-crossarch" "libcrossarchitecture.dll"
+else
+  say "configuring FEX Wine prefix (target/wineprefix-arm64-play)"
+  configure_prefix "$ROOT/target/wineprefix-arm64-play" "xtajit64.dll"
+  warn "FEX is ready now. To upgrade to Apple CrossArchitecture.framework later, download Game Porting Toolkit 4.0 beta 4+ from https://developer.apple.com/download/all/?q=game%20porting%20toolkit into ~/Downloads and re-run tools/macos/setup-arm64.sh."
+fi
+
+# 9. Build native ARM64 Metal bridge and verify arm64ec hayt.exe starts under ARM64 Wine.
+bridge_dll="$ROOT/target/metal-arm64/aarch64-windows/hayt_metal.dll"
+bridge_so="$ROOT/target/metal-arm64/aarch64-unix/hayt_metal.so"
+if [[ ! -f $bridge_dll || ! -f $bridge_so || tools/macos/build-build-metal-bridge.sh -nt $bridge_so || tools/metal/bridge/arm64-wine.h -nt $bridge_so ]]; then
+  say "building the native ARM64 Metal bridge"
+  HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-build-metal-bridge.sh "$ROOT/target/metal-arm64" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \
+    || die "the ARM64 Metal bridge failed to build"
+else
+  say "native ARM64 Metal bridge already up to date"
+fi
+fsr_noted="$(cat "$ROOT/target/metal-fsr4/fsr4-root" 2>/dev/null || true)"
+fsr_root="${HAYT_FSR4_ROOT:-${fsr_noted:-$HOME/Library/Application Support/fsr4-native-macos}}"
+fsr_arm64_dll="$ROOT/target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll"
+if [[ -d $fsr_root/src && -d $fsr_root/build/fsr412_native_1080 ]] &&
+   [[ ! -f $fsr_arm64_dll || tools/macos/build-build-metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ||
+      tools/macos/fsr4/simd_kernels.py -nt $fsr_arm64_dll || tools/metal/fsr4/simd_kernels.metal -nt $fsr_arm64_dll ||
+      tools/metal/fsr4/simd_epilogue.h -nt $fsr_arm64_dll ]]; then
+  say "building the native ARM64 FSR 4 Metal bridge"
+  HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$fsr_root" HAYT_BUILD_FSR4=1 \
+    sh tools/macos/build-build-metal-bridge.sh "$ROOT/target/metal-arm64-fsr4" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \
+    && printf '%s\n' "$fsr_root" > "$ROOT/target/metal-arm64-fsr4/fsr4-root" \
+    || warn "the ARM64 FSR 4 bridge failed to build; MetalFX temporal upscales until sh tools/macos/fsr4/install.sh succeeds"
+fi
+
+say "building and smoke-testing Hayt (arm64ec-pc-windows-msvc)"
+[[ -f hayt.toml ]] || cp hayt.example.toml hayt.toml
+version_out=$(HAYT_WINE_ARM64=1 HAYT_GPU=metal HAYT_MSC_LIB="$MSC_LIB" HAYT_LLVM_MINGW="$LLVM_MINGW" tools/macos/hayt.sh --version) || {
   [[ -n "$version_out" ]] && print -r -- "$version_out" >&2
-  die "WinMac failed to build or start under Wine. Run tools/macos/winmac.sh --version to see why"
+  die "Hayt failed to build or start under native ARM64 Wine. Run: HAYT_WINE_ARM64=1 HAYT_GPU=metal tools/macos/hayt.sh --version"
 }
-# Native ARM64 CLI for zero-Wine offline shader warming and pipeline prebuilding.
-cargo build --quiet --release -p winmac || echo "Native ARM64 prebuilder build failed; offline prebuild will fall back to Wine." >&2
-
-# 8. The native Metal bridge includes the controller implementation.
-# Track both halves of the bridge and exclude the separate test fixtures.
-bridge_needs_build() {
-  local dll=$1/x86_64-windows/winmac_metal.dll
-  local so=$1/x86_64-unix/winmac_metal.so
-  local arm64=$1/arm64-unix/winmac_metal.dylib
-  local dir=$1
-  shift
-  local input
-  [[ -s $dll && -s $so ]] || return 0
-  [[ $dir != target/metal || -s $arm64 ]] || return 0
-  for input in tools/macos/metal-bridge.sh tools/metal/bridge/dualsense*.m \
-               tools/metal/bridge/*.h tools/metal/bridge/msc-worker.c \
-               tools/metal/fg-projection/projected.h tools/metal/frame-replay/*capture.h "$@"; do
-    [[ $input -nt $so || $input -nt $dll || ( $dir == target/metal && $input -nt $arm64 ) ]] && return 0
-  done
-  return 1
-}
-for bridge in target/metal target/metal-speaker-trial; do
-  bridge_needs_build "$bridge" || continue
-  say "building $bridge"
-  mingw_cc="$BREW/bin/x86_64-w64-mingw32-gcc"
-  if [[ $bridge == target/metal ]]; then
-    [[ -x $mingw_cc ]] || die "no $mingw_cc: brew install mingw-w64 and run ./setup.sh again"
-    sh tools/macos/metal-bridge.sh "$bridge" "$mingw_cc" || die "$bridge failed to build"
-  elif ! sh tools/macos/metal-bridge.sh "$bridge" "$mingw_cc" --speaker-trial; then
-    # Keep the launcher from picking up a partially rebuilt optional bridge.
-    rm -f "$bridge/x86_64-windows/winmac_metal.dll"
-    print -u2 "The optional DualSense speaker bridge failed to build. Continuing without controller audio."
-  fi
-done
-# The optional FSR 4 bridge (tools/macos/fsr4/install.sh), where it is installed: built again with the same rule.
-fsr_bridge=target/metal-fsr4/x86_64-windows/winmac_metal.dll
-if [[ -f $fsr_bridge ]] && bridge_needs_build target/metal-fsr4 tools/macos/fsr4/build.sh \
-    tools/macos/fsr4/simd_kernels.py tools/metal/fsr4/*; then
-  say "building the FSR 4 Metal bridge"
-  sh tools/macos/fsr4/install.sh || echo "the FSR 4 bridge failed to build; MetalFX temporal upscales until sh tools/macos/fsr4/install.sh succeeds" >&2
-fi
-
-# Leave the running app intact when the player starts setup from its System page.
-if [[ ${WINMAC_SKIP_LAUNCHER_BUILD:-0} != 1 ]]; then
-  say "building the macOS launcher"
-  if bash "./Build Launcher.command"; then
-    print "Open WinMac.app in this folder and choose your own game executable."
-  else
-    print -u2 "The launcher build failed. Retry with Build Launcher.command or use the command line below."
-  fi
-fi
 
 print
-print -P "%F{green}Setup finished.%f"
-print "For command-line play:"
-print "Put your own copy of the game in a folder outside this repository, set game_dir in winmac.toml,"
-print "check it with"
-print "  tools/macos/winmac.sh config"
-print "and start it on the native Metal backend with:"
-print "  tools/macos/repro-native.sh \"/path/to/<the game's executable>.exe\""
-print "The first start translates every shader (10 minutes or more, slow, some things missing such as water)."
-print "Quit once the counter's 'Shaders N left' reaches 0 and start again: later starts use the cache."
+print -P "%F{green}ARM64 setup finished.%f ($version_out)"
+if (( has_crossarch )); then
+  print "Translator: Apple CrossArchitecture.framework (set HAYT_ARM64_TRANSLATOR=fex to use FEX instead)."
+else
+  print "Translator: FEX-darwin (drop GPTK 4.0 beta 4+ .dmg in ~/Downloads and re-run setup-arm64.sh for CrossArchitecture)."
+fi
+print "Start the title on Native ARM64 Wine + Native Metal with:"
+print "  HAYT_WINE_ARM64=1 tools/macos/repro-native.sh \"/path/to/<the game's executable>.exe\""

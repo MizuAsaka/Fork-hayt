@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Rank compute pipelines by total GPU time in the last N reports of each launch.
 
-Use WINMAC_METAL_GPU_TIMES=2 WINMAC_METAL_GPU_TIMES_ROWS=600 WINMAC_PROGRAM_NAMES=1.
+Use HAYT_METAL_GPU_TIMES=2 HAYT_METAL_GPU_TIMES_ROWS=600 HAYT_PROGRAM_NAMES=1.
 Only logged rows count. By default mixed encoders charge their work to the first pipeline.
-Use --unmixed-only with WINMAC_METAL_GPU_TIMES=1 to keep only single-pipeline rows.
+Use --unmixed-only with HAYT_METAL_GPU_TIMES=1 to keep only single-pipeline rows.
 Use --by-dispatches to find high-frequency kernels independently of total time.
 Use --frame-marker with the exact name of a program dispatched once per rendered frame.
 Use --skip-last to inspect an earlier slowdown after the game has recovered.
@@ -19,7 +19,7 @@ def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed
     shaders = {}
     binaries = {}
     groups = {}
-    # Synthetic pipeline IDs from metal-bridge.sh. GT_ACCEL covers all
+    # Synthetic pipeline IDs from build-metal-bridge.sh. GT_ACCEL covers all
     # acceleration structure commands in the encoder, including refits.
     names = {
         "0xa8b103": "ambient_gather", "0xa8b104": "ambient_raise",
@@ -28,7 +28,7 @@ def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed
         "0xc0b1e0": "metal_copy_positions", "0x51e3e0": "metal_structure_view",
     }
     for line in lines:
-        if "winmac_metal: gpu times (" in line:
+        if "hayt_metal: gpu times (" in line:
             reports.append([])
         elif "by pipeline " in line and reports:
             row = re.search(r"by pipeline (0x\w+): ([\d.]+) ms in \d+ encoders "

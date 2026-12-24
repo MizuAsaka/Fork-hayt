@@ -7,7 +7,7 @@
 
 export const LIMITS = { name: 60, author: 40, note: 600, switches: 120, value: 64 };
 
-const KEY = /^(RAYS|RAYS_PLUS|WINEMSYNC|WINMAC_[A-Z0-9_]{1,48})$/;
+const KEY = /^(RAYS|RAYS_PLUS|WINEMSYNC|HAYT_[A-Z0-9_]{1,48})$/;
 const VALUE = /^[A-Za-z0-9._%:,+-]*$/;
 const CHIP = /^M([1-9][0-9]?)( Pro| Max| Ultra)?$/;
 const MACOS = /^[1-9][0-9](\.[0-9]{1,2}){0,2}$/;
@@ -15,8 +15,8 @@ const MACOS = /^[1-9][0-9](\.[0-9]{1,2}){0,2}$/;
 // Paths, the player's own game folder and switches that only describe this machine's install: never shared.
 const PRIVATE_KEY = /_(DIR|PATH|FILE|ROOT|LOG|URL|EXE)$/;
 const MACHINE_KEYS = new Set([
-  "WINMAC_TITLE_PROFILE", "WINMAC_GAME_DIR", "WINMAC_WINE_ARM64", "WINMAC_ARM64_TRANSLATOR",
-  "WINMAC_METAL_HITCH_MS", "RAYS_PLUS",
+  "HAYT_TITLE_PROFILE", "HAYT_GAME_DIR", "HAYT_WINE_ARM64", "HAYT_ARM64_TRANSLATOR",
+  "HAYT_METAL_HITCH_MS", "RAYS_PLUS",
 ]);
 
 // What must never be published, whatever field it is in: links, long hex strings (hashes) and four-part

@@ -1,0 +1,30 @@
+# Copy to `hayt.toml` (git-ignored) and point it at YOUR files.
+# Every path must be OUTSIDE the repository; the tools refuse otherwise.
+# Environment variables (shown below) take precedence over this file.
+# HAYT_CONFIG selects a different config file.
+
+[paths]
+# Your own dump of the title.     env: HAYT_GAME_DIR
+game_dir = 'D:\hayt-data\game'
+
+# Derived data. Default: %LOCALAPPDATA%\hayt\cache.   env: HAYT_CACHE_DIR
+# cache_dir = 'D:\hayt-data\cache'
+
+# What titles save (persistent local storage), kept apart from the cache.
+# Default: %LOCALAPPDATA%\hayt\data.   env: HAYT_DATA_DIR
+# data_dir = 'D:\hayt-data\data'
+
+# AMD FidelityFX for PC: the folder with amd_fidelityfx_upscaler_dx12.dll
+# (FidelityFX SDK, Kits/FidelityFX/signedbin). It upscales in place of a
+# title's console build. Unset: the title's own.   env: HAYT_FIDELITYFX_DIR
+# fidelityfx_dir = 'D:\hayt-data\fidelityfx'
+
+# Your title profile: the offsets in the title's executable the hooks need
+# (docs/asset-policy.md). Hayt ships none. Unset: the file in
+# <data_dir>\profiles\ whose [image] blake3 is the executable's.
+# env: HAYT_TITLE_PROFILE (0 turns profiles off)
+# title_profile = 'D:\hayt-data\profile.toml'
+
+# Other Xbox Series titles used to test platform-level code.
+# env: HAYT_TEST_TITLES (separated by ';')
+test_titles = []

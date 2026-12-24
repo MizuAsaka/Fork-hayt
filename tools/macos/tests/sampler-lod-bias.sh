@@ -1,13 +1,13 @@
 #!/bin/sh
-# Live host test for native MTLSamplerDescriptor.lodBias (WINMAC_METAL_NATIVE_LOD_BIAS=1)
+# Live host test for native MTLSamplerDescriptor.lodBias (HAYT_METAL_NATIVE_LOD_BIAS=1)
 # and host_flags bit 2 (HOST_NATIVE_LOD_BIAS) reporting.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-lod-bias.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-lod-bias.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-WINMAC_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" none >/dev/null
+HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" none >/dev/null
 
 {
     cat <<'HDR'
@@ -21,7 +21,7 @@ WINMAC_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" none 
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct sampler_args /p' "$ROOT/tools/macos/metal-bridge.sh"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct sampler_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh"
     cat <<'OBJC'
 static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u; }
 
@@ -133,7 +133,7 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/test.m" -o "$TMP/test"
 
-MTL_DEBUG_LAYER=1 WINMAC_METAL_NATIVE_LOD_BIAS=1 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/test" "$TMP/out/arm64-unix/winmac_metal.dylib" 1
-MTL_DEBUG_LAYER=1 WINMAC_METAL_NATIVE_LOD_BIAS=0 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/test" "$TMP/out/arm64-unix/winmac_metal.dylib" 0
+MTL_DEBUG_LAYER=1 HAYT_METAL_NATIVE_LOD_BIAS=1 HAYT_METAL_NO_CACHE=1 \
+    "$TMP/test" "$TMP/out/arm64-unix/hayt_metal.dylib" 1
+MTL_DEBUG_LAYER=1 HAYT_METAL_NATIVE_LOD_BIAS=0 HAYT_METAL_NO_CACHE=1 \
+    "$TMP/test" "$TMP/out/arm64-unix/hayt_metal.dylib" 0

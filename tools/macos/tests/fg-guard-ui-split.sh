@@ -5,17 +5,17 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-fg-guard-split.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-fg-guard-split.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 # 1. Static wiring checks (Metal 3 + Metal 4).
 grep -q 'fg_guard_split_fragment' "$ROOT/tools/metal/bridge/layer-hud.h"
 grep -q 'fg_edge_split_fragment' "$ROOT/tools/metal/bridge/layer-hud.h"
-grep -q 'fg_guard_split_pipeline' "$ROOT/tools/macos/metal-bridge.sh"
-grep -q 'fg_edge_split_pipeline' "$ROOT/tools/macos/metal-bridge.sh"
+grep -q 'fg_guard_split_pipeline' "$ROOT/tools/macos/build-build-metal-bridge.sh"
+grep -q 'fg_edge_split_pipeline' "$ROOT/tools/macos/build-build-metal-bridge.sh"
 grep -q 'fg_guard_split_pipeline' "$ROOT/tools/metal/bridge/mtl4-fx.h"
 grep -q 'fg_edge_split_pipeline' "$ROOT/tools/metal/bridge/mtl4-fx.h"
-! grep -q 'fg_guard_pipeline && !reset_fg && !split' "$ROOT/tools/macos/metal-bridge.sh"
+! grep -q 'fg_guard_pipeline && !reset_fg && !split' "$ROOT/tools/macos/build-build-metal-bridge.sh"
 ! grep -q 'fg_guard_pipeline && !disp_reset_fg && !split' "$ROOT/tools/metal/bridge/mtl4-fx.h"
 
 # 2. Extract PRESENT_SOURCE from tools/metal/bridge/layer-hud.h and run GPU tests.

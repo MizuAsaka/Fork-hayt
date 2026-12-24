@@ -1,6 +1,6 @@
 # Notes for AI agents
 
-You are helping someone set up and run WinMac, a compatibility layer that runs an Xbox Series title they own on
+You are helping someone set up and run Hayt, a compatibility layer that runs an Xbox Series title they own on
 an Apple Silicon Mac (CrossOver Wine + Rosetta + a native Metal backend). This file is what you need to do that
 well. The README and `docs/tuning.md` have the details.
 
@@ -13,8 +13,8 @@ well. The README and `docs/tuning.md` have the details.
   ID. `setup.sh` finds the `.dmg` there (or `GPTK_DMG=<path>`).
 - Their go-ahead for Homebrew installs, about 15 GB of disk, and an hour of building.
 - **Their title profile**, only if they have one (optional): a TOML file of the offsets in their executable
-  (`crates/winmac-core/src/profile.rs`), kept outside this repository and named by `title_profile` in `winmac.toml`
-  or `WINMAC_TITLE_PROFILE`. Without it every patch of the title's code uses its built-in table (`built in` on its
+  (`crates/hayt-core/src/profile.rs`), kept outside this repository and named by `title_profile` in `hayt.toml`
+  or `HAYT_TITLE_PROFILE`. Without it every patch of the title's code uses its built-in table (`built in` on its
   start-up line); a profile replaces a table where it has the section.
 
 Requirements: Apple Silicon Mac, macOS 15 or newer (frame generation needs macOS 26), Rosetta
@@ -28,17 +28,17 @@ memory or more (24 GB is the measured size).
 ```
 
 One command, safe to run again (finished steps are skipped). It installs Homebrew tools and Rust, builds Wine from
-CodeWeavers' CrossOver source (the long part, about an hour), adds D3DMetal from the `.dmg`, builds WinMac and
+CodeWeavers' CrossOver source (the long part, about an hour), adds D3DMetal from the `.dmg`, builds Hayt and
 builds the Metal bridge. Run it in the background and tell the user it takes about an hour the first time.
 
 If mounting the `.dmg` fails inside your sandbox, setup says so: ask the user to run `./setup.sh` once from their
 own Terminal, then carry on.
 
-Then point WinMac at the game: `setup.sh` copies `winmac.example.toml` to `winmac.toml`; set `game_dir` to the
+Then point Hayt at the game: `setup.sh` copies `hayt.example.toml` to `hayt.toml`; set `game_dir` to the
 user's game folder and check it:
 
 ```bash
-tools/macos/winmac.sh config
+tools/macos/hayt.sh config
 ```
 
 ## Known issues and fixes: tell the user what applies to their Mac
@@ -71,13 +71,13 @@ RAYS=compute tools/macos/repro-native.sh "/path/to/<the game's executable>.exe"
 Its first two or three starts translate the shaders again (its own cache entries; slow, things missing meanwhile),
 as on the very first start: tell the user before launching it, as below. The README's "Lighting modes" lists every
 mode with its command and which to choose.
-`RAYS=compute WINMAC_OUTPUT=1280x720` is the fastest ray-traced setup (`docs/tuning.md`, "Output size"); a new
+`RAYS=compute HAYT_OUTPUT=1280x720` is the fastest ray-traced setup (`docs/tuning.md`, "Output size"); a new
 output size translates shaders again too.
 
 To keep a log of the session in `bench-logs/<name>.log`:
 
 ```bash
-WINMAC_GAME_EXE="/path/to/<the game's executable>.exe" tools/macos/play-logged.sh <name>
+HAYT_GAME_EXE="/path/to/<the game's executable>.exe" tools/macos/play-logged.sh <name>
 ```
 
 The launchers press Enter on the first screens by themselves (20, 30 and 40 s after start).
@@ -102,38 +102,38 @@ To quit: the game's own menu, or close the window. If it hangs:
 
 | What | Default |
 |---|---|
-| Backend | Native Metal (`WINMAC_GPU=metal`), Series S console profile |
-| Output size | The game's own (1920x1080 on Series S); the window fits the screen. `WINMAC_OUTPUT=1280x720` (or `1664x936`) sets another (`docs/tuning.md`); `RAYS=compute` at 1280x720 is the fastest ray-traced setup |
-| Render size | Balanced (58%, 1120×624 at 1080p on the supported build), scaled up by MetalFX temporal. `WINMAC_UPSCALER_MODE=quality` restores the game's own render size |
-| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or WinMac.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `WINMAC_FSR4=1`; WinMac.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
+| Backend | Native Metal (`HAYT_GPU=metal`), Series S console profile |
+| Output size | The game's own (1920x1080 on Series S); the window fits the screen. `HAYT_OUTPUT=1280x720` (or `1664x936`) sets another (`docs/tuning.md`); `RAYS=compute` at 1280x720 is the fastest ray-traced setup |
+| Render size | Balanced (58%, 1120×624 at 1080p on the supported build), scaled up by MetalFX temporal. `HAYT_UPSCALER_MODE=quality` restores the game's own render size |
+| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or Hayt.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `HAYT_FSR4=1`; Hayt.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
 | Frame generation | On (macOS 26 or newer): MetalFX makes a frame between every two, with motion clean-up |
-| Lighting | The stand-in lighting: the game's translated shaders with an even fill light. `RAYS=compute` gives the game's own ray-traced lighting as translated compute. Use `RAYS=1` for hardware ray tracing: the game's ray programs translated as Metal ray queries. The repository ships no title shaders; `WINMAC_SHADERS_DIR=<folder>` takes a user's own. |
+| Lighting | The stand-in lighting: the game's translated shaders with an even fill light. `RAYS=compute` gives the game's own ray-traced lighting as translated compute. Use `RAYS=1` for hardware ray tracing: the game's ray programs translated as Metal ray queries. The repository ships no title shaders; `HAYT_SHADERS_DIR=<folder>` takes a user's own. |
 | Quality levels | The game's own for every setting |
 | Frame-rate counter | On |
 | Controls | PC keyboard and mouse; click the window to capture the mouse, F6 or Option+Esc releases it; left / right click are the triggers; game pads work |
-| Memory | On Macs with 32 GB or less, empty Metal heaps are given back at once past 45 % of memory (not a cap); use `WINMAC_SET=16gb` on a 16 GB Mac, which also gives unused textures up near the device's working set (`WINMAC_METAL_GOVERNOR=1`) |
+| Memory | On Macs with 32 GB or less, empty Metal heaps are given back at once past 45 % of memory (not a cap); use `HAYT_SET=16gb` on a 16 GB Mac, which also gives unused textures up near the device's working set (`HAYT_METAL_GOVERNOR=1`) |
 
 ## Tuning
 
 - **F10** (fn+F10) opens the settings menu over the game. Every change is saved at once to `settings.ini`, in the
-  saves folder that every Wine prefix shares: `~/Library/Application Support/WinMac/Saves/<title id>/settings.ini`
-  (`tools/macos/saves-folder.sh path` prints it; `WINMAC_SAVES_FOLDER=0` keeps the old place inside the Wine prefix).
+  saves folder that every Wine prefix shares: `~/Library/Application Support/Hayt/Saves/<title id>/settings.ini`
+  (`tools/macos/saves-folder.sh path` prints it; `HAYT_SAVES_FOLDER=0` keeps the old place inside the Wine prefix).
   You can also edit that file before a start; `docs/tuning.md` lists every key.
-- Any `WINMAC_*` variable put in front of a launcher wins over the launcher's default and over `settings.ini`.
+- Any `HAYT_*` variable put in front of a launcher wins over the launcher's default and over `settings.ini`.
 - Crashes are noted in `<saves folder>/<title id>/crashes.log`; a `play-logged.sh` log has the rest.
-- Sound that stutters or crackles: run with `WINMAC_AUDIO_DIAG=1` and a kept log, then read it with the table in
+- Sound that stutters or crackles: run with `HAYT_AUDIO_DIAG=1` and a kept log, then read it with the table in
   `docs/macos.md` ("Reading a stuttering run"). `mixer_hz` under 187 is the mixer held back; `ran dry` lines that keep
-  coming are the output buffer, for which `WINMAC_AUDIO_CUSHION_MS=20` is the switch to try (it adds 20 ms of latency).
+  coming are the output buffer, for which `HAYT_AUDIO_CUSHION_MS=20` is the switch to try (it adds 20 ms of latency).
 - Frame generation that is on and shows no doubled rate: the log has one line starting
-  `winmac_metal: frame generation makes no frame:` with the cause.
+  `hayt_metal: frame generation makes no frame:` with the cause.
 - After an update that adds or changes a Wine patch (`tools/macos/patches`), run `./setup.sh` again: it rebuilds only
   the changed parts of Wine (a few minutes).
 
 ## If you change the code
 
-- Build: `tools/macos/winmac.sh --version` (it sets the compiler variables the build needs). After any change to
-  `tools/macos/metal-bridge.sh`, build the bridge again:
-  `sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
+- Build: `tools/macos/hayt.sh --version` (it sets the compiler variables the build needs). After any change to
+  `tools/macos/build-build-metal-bridge.sh`, build the bridge again:
+  `sh tools/macos/build-build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
 - Do not run `cargo fmt` on whole crates: the tree is not rustfmt-clean and it would rewrite hundreds of files.
   Format only the lines you touch.
 - **Strict, in everything you write for this repository** (code, comments, docs, tests, commit messages, pull
@@ -150,4 +150,4 @@ To quit: the game's own menu, or close the window. If it hangs:
   for those families only, and gets an entry under **Known issues and fixes** in the README when a user would have
   to turn it on or off themselves. One measured on a single chip says "measured on <chip> only".
 - Nothing from the game is ever committed: no executables, game shader bytecode, textures, saves or logs. `cargo xtask policy`
-  checks the tree; `bench-logs/` and `winmac.toml` are git-ignored.
+  checks the tree; `bench-logs/` and `hayt.toml` are git-ignored.

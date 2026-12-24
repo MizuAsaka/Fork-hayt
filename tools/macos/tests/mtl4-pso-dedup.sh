@@ -5,7 +5,7 @@
 set -eu
 
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-mtl4-pso-dedup.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-mtl4-pso-dedup.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 cat > "$TMP/test.m" <<'OBJC'
@@ -24,7 +24,7 @@ cat > "$TMP/test.m" <<'OBJC'
 #include <unistd.h>
 
 typedef uint64_t u64;
-#define WINMAC_HAVE_MTL4 1
+#define HAYT_HAVE_MTL4 1
 
 static id<MTLDevice> device;
 static void say_memory(const char *when) { (void)when; }

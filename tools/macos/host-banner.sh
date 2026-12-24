@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints a one-line WinMac, macOS, and Mac hardware summary for session logs.
+# Prints a one-line Hayt, macOS, and Mac hardware summary for session logs.
 # Callers redirect stdout to stderr (>&2) before prewarm or Wine starts so early
 # failures still identify the build and host. No paths, usernames, or serials.
 set -u
@@ -54,4 +54,4 @@ if [ -n "$mem_gb" ]; then
 fi
 host="${host:-unknown host}"
 
-printf 'winmac: %s | %s | %s\n' "$ver" "$os" "$host"
+printf 'hayt: %s | %s | %s\n' "$ver" "$os" "$host"

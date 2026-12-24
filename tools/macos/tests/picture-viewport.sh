@@ -2,13 +2,13 @@
 # Check the Metal bridge's presentation rectangle without launching a game.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/winmac-viewport.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/hayt-viewport.XXXXXX")"
 trap 'rm -f "$tmp/check.m" "$tmp/check"; rmdir "$tmp"' EXIT
 
 {
     printf '%s\n' '#import <Metal/Metal.h>' '#include <assert.h>' '#include <math.h>'
     # The Objective-C source is embedded in the bridge's build script.
-    sed -n '/^static BOOL picture_fit_enabled(/,/^}/p; /^static MTLViewport picture_viewport(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
+    sed -n '/^static BOOL picture_fit_enabled(/,/^}/p; /^static MTLViewport picture_viewport(/,/^}/p' "$root/tools/macos/build-build-metal-bridge.sh"
     cat <<'OBJC'
 static void check_shape(NSUInteger width, NSUInteger height, BOOL fit, NSUInteger pw, NSUInteger ph, MTLViewport expected)
 {
@@ -27,7 +27,7 @@ static void check(NSUInteger width, NSUInteger height, BOOL fit, MTLViewport exp
 
 int main(void)
 {
-    const char *key = "WINMAC_METAL_ASPECT_16_9";
+    const char *key = "HAYT_METAL_ASPECT_16_9";
     unsetenv(key);
     check(3024, 1898, picture_fit_enabled(), (MTLViewport){0, 98, 3024, 1701, 0, 1});
     setenv(key, "0", 1);

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Verifies the opt-in Metal 4 live command path (WINMAC_METAL4_CMD=1):
+# Verifies the opt-in Metal 4 live command path (HAYT_METAL4_CMD=1):
 # 1. Builds the full dual-arch bridge (x86_64 .so + arm64 .dylib).
-# 2. Compiles the bridge with -DWINMAC_HAVE_MTL4=0 at macOS 15.0 on both arches.
-# 3. On macOS 26+ Apple Silicon, loads arm64-unix/winmac_metal.dylib with
-#    WINMAC_METAL4_CMD=1 and WINMAC_METAL_GPU_TIMES=1 and runs live GPU
+# 2. Compiles the bridge with -DHAYT_HAVE_MTL4=0 at macOS 15.0 on both arches.
+# 3. On macOS 26+ Apple Silicon, loads arm64-unix/hayt_metal.dylib with
+#    HAYT_METAL4_CMD=1 and HAYT_METAL_GPU_TIMES=1 and runs live GPU
 #    command streams exercising K_FILL, K_COPY, K_BARRIER, K_CLEAR_UAV,
 #    K_UPLOAD, K_COPY_TEXTURE, K_CLEAR_RECT, K_PASS/K_END_PASS, K_RESOLVE,
 #    K_DOWNLOAD, K_DRAIN, and wait_serial().
@@ -20,17 +20,17 @@ if [ -z "$MINGW_CC" ]; then
 fi
 
 # 1. Full dual-arch bridge build.
-sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" "$MINGW_CC"
-test -f "$TMP/out/x86_64-unix/winmac_metal.so"
-test -f "$TMP/out/arm64-unix/winmac_metal.dylib"
-nm -gU "$TMP/out/x86_64-unix/winmac_metal.so" | grep -q ___wine_unix_call_funcs
-nm -gU "$TMP/out/arm64-unix/winmac_metal.dylib" | grep -q ___wine_unix_call_funcs
+sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" "$MINGW_CC"
+test -f "$TMP/out/x86_64-unix/hayt_metal.so"
+test -f "$TMP/out/arm64-unix/hayt_metal.dylib"
+nm -gU "$TMP/out/x86_64-unix/hayt_metal.so" | grep -q ___wine_unix_call_funcs
+nm -gU "$TMP/out/arm64-unix/hayt_metal.dylib" | grep -q ___wine_unix_call_funcs
 
-# 2. Verify -DWINMAC_HAVE_MTL4=0 compiles cleanly on both x86_64 and arm64 at macOS 15.0.
-sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/p' "$ROOT/tools/macos/metal-bridge.sh" | sed '$d' > "$TMP/bridge.m"
+# 2. Verify -DHAYT_HAVE_MTL4=0 compiles cleanly on both x86_64 and arm64 at macOS 15.0.
+sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/p' "$ROOT/tools/macos/build-build-metal-bridge.sh" | sed '$d' > "$TMP/bridge.m"
 for arch in x86_64 arm64; do
-    /usr/bin/clang -include "$TMP/out/winmac-family.h" -arch "$arch" \
-        -mmacosx-version-min=15.0 -DWINMAC_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
+    /usr/bin/clang -include "$TMP/out/hayt-family.h" -arch "$arch" \
+        -mmacosx-version-min=15.0 -DHAYT_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
         -Werror=unguarded-availability-new \
         -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
         -I"$ROOT" -c -x objective-c "$TMP/bridge.m" -o "$TMP/bridge-$arch.o"
@@ -48,7 +48,7 @@ done
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p; /^struct memory_args /p; /^struct view_args /p; /^struct buffer_view_args /p' "$ROOT/tools/macos/metal-bridge.sh" "$ROOT/tools/metal/bridge/heap-pools.h"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p; /^struct memory_args /p; /^struct view_args /p; /^struct buffer_view_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh" "$ROOT/tools/metal/bridge/heap-pools.h"
     cat <<'OBJC'
 static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u; }
 
@@ -214,13 +214,13 @@ int main(int argc, char **argv) {
         // Verify MTLCaptureScope is bound to mtl4_queue on init.
         id<MTLCaptureScope> sc0 = [MTLCaptureManager sharedCaptureManager].defaultCaptureScope;
         if (@available(macOS 26.0, *)) {
-            if (!sc0 || !sc0.mtl4CommandQueue || ![sc0.label isEqualToString:@"WinMac Metal 4"]) {
+            if (!sc0 || !sc0.mtl4CommandQueue || ![sc0.label isEqualToString:@"Hayt Metal 4"]) {
                 fprintf(stderr, "mtl4 capture scope not bound on init\n");
                 return 22;
             }
         }
 
-        // Stream 2: exercises post-queue-replacement execution when WINMAC_MTL4_TEST_QUEUE_REPLACE=1.
+        // Stream 2: exercises post-queue-replacement execution when HAYT_MTL4_TEST_QUEUE_REPLACE=1.
         u64 s2[32];
         u64 n2 = 0;
         // K_FILL(A, 0xA5, 512 bytes) + K_BARRIER + K_COPY(A -> B, 512 bytes)
@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "mtl4 capture scope missing after stream 2\n");
                 return 23;
             }
-            if (getenv("WINMAC_MTL4_TEST_QUEUE_REPLACE") && sc1.mtl4CommandQueue == sc0.mtl4CommandQueue) {
+            if (getenv("HAYT_MTL4_TEST_QUEUE_REPLACE") && sc1.mtl4CommandQueue == sc0.mtl4CommandQueue) {
                 fprintf(stderr, "mtl4 capture scope did not rebind after queue replacement\n");
                 return 24;
             }
@@ -342,8 +342,8 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/smoke.m" -o "$TMP/smoke"
 
-WINMAC_METAL4_CMD=1 WINMAC_METAL_GPU_TIMES=1 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/smoke.log" 2>&1 || {
+HAYT_METAL4_CMD=1 HAYT_METAL_GPU_TIMES=1 HAYT_METAL_NO_CACHE=1 \
+    "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/smoke.log" 2>&1 || {
     cat "$TMP/smoke.log"
     exit 1
 }
@@ -355,9 +355,9 @@ if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/smoke.log"; then
     exit 1
 fi
 
-# 4. Live Metal 4 queue-replacement test (WINMAC_MTL4_TEST_QUEUE_REPLACE=1).
-WINMAC_METAL4_CMD=1 WINMAC_MTL4_TEST_QUEUE_REPLACE=1 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/recover.log" 2>&1 || {
+# 4. Live Metal 4 queue-replacement test (HAYT_MTL4_TEST_QUEUE_REPLACE=1).
+HAYT_METAL4_CMD=1 HAYT_MTL4_TEST_QUEUE_REPLACE=1 HAYT_METAL_NO_CACHE=1 \
+    "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/recover.log" 2>&1 || {
     cat "$TMP/recover.log"
     exit 1
 }
@@ -382,7 +382,7 @@ cat <<'OBJC'
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t u64;
-#define WINMAC_HAVE_MTL4 1
+#define HAYT_HAVE_MTL4 1
 static id<MTLDevice> device;
 static id<MTLSharedEvent> event;
 static id<MTLResidencySet> residency;
@@ -452,9 +452,9 @@ int main(void) {
             atomic_store(&mtl4_queue_gen, 3);
             assert(mtl4_note_fault_gen("submit", 104, 3, iogpu14) == 0);
             assert(mtl4_take_recover(&mtl4_recover_pending, 3) == 2);
-            // WINMAC_MTL4_RESET_AFTER_STALL: 3.5 s on the GPU without an error makes both queues new; less, an unknown
+            // HAYT_MTL4_RESET_AFTER_STALL: 3.5 s on the GPU without an error makes both queues new; less, an unknown
             // start, a retired queue or the switch off does nothing.
-            int resets = getenv("WINMAC_MTL4_RESET_AFTER_STALL") != NULL;
+            int resets = getenv("HAYT_MTL4_RESET_AFTER_STALL") != NULL;
             mtl4_note_stall("submit", 104, 3, 10.0, 13.4);
             mtl4_note_stall("submit", 104, 3, 0.0, 13.9);
             mtl4_note_stall("submit", 104, 2, 10.0, 14.0);
@@ -477,6 +477,6 @@ OBJC
     -iquote "$ROOT/tools/metal/bridge" -framework Foundation -framework Metal \
     -x objective-c "$TMP/gen_test.m" -o "$TMP/gen_test"
 "$TMP/gen_test"
-WINMAC_MTL4_RESET_AFTER_STALL=1 "$TMP/gen_test"
+HAYT_MTL4_RESET_AFTER_STALL=1 "$TMP/gen_test"
 
-echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke, and queue-recovery test passed"
+echo "mtl4-cmd.sh: dual-arch build, HAYT_HAVE_MTL4=0 check, live Metal 4 GPU smoke, and queue-recovery test passed"

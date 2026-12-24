@@ -1,7 +1,7 @@
 // Metal 4 live command queue recovery and per-submission GPU breadcrumb trail.
 // Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 //
-// Included by tools/metal/bridge/mtl4-cmd-state.h inside `#if WINMAC_HAVE_MTL4`.
+// Included by tools/metal/bridge/mtl4-cmd-state.h inside `#if HAYT_HAVE_MTL4`.
 // All macOS 26+ APIs are guarded by API_AVAILABLE(macos(26.0)) so macOS 15.0
 // dual-arch builds compile cleanly with -Werror=unguarded-availability-new.
 
@@ -89,13 +89,13 @@ static int mtl4_queue_recovery_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("WINMAC_MTL4_QUEUE_RECOVERY");
+        const char *e = getenv("HAYT_MTL4_QUEUE_RECOVERY");
         on = (e && !strcmp(e, "0")) ? 0 : 1;
     }
     return on;
 }
 
-// `WINMAC_MTL4_RESET_AFTER_STALL=1` (off unless set): a submission that was on the GPU for 3.5 s or more counts as a
+// `HAYT_MTL4_RESET_AFTER_STALL=1` (off unless set): a submission that was on the GPU for 3.5 s or more counts as a
 // fault though it ended without an error, and both queues are made new before the next one. The first 4 s freeze of a
 // series ends like that; nothing reacted, and the next two frames froze as well. The second one is committed 31 ms to
 // 3.9 s after the first has ended (four series), so this comes before it.
@@ -103,7 +103,7 @@ static int mtl4_reset_after_stall(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("WINMAC_MTL4_RESET_AFTER_STALL");
+        const char *e = getenv("HAYT_MTL4_RESET_AFTER_STALL");
         on = e && strcmp(e, "1") == 0;
     }
     return on;
@@ -114,7 +114,7 @@ enum { MTL4_STALLED = 3 }; // the reason beside 1, a timeout, and 2, a queue tha
 static void mtl4_note_stall(const char *where, u64 serial, uint32_t gen, double start, double end)
 {
     if (!mtl4_reset_after_stall() || !mtl4_queue_recovery_on() || !(start > 0) || end - start < 3.5) return;
-    fprintf(stderr, "winmac_metal: mtl4 %s serial %llu stood %.0f ms on the GPU: both queues are made new (WINMAC_MTL4_RESET_AFTER_STALL)\n",
+    fprintf(stderr, "hayt_metal: mtl4 %s serial %llu stood %.0f ms on the GPU: both queues are made new (HAYT_MTL4_RESET_AFTER_STALL)\n",
             where, (unsigned long long)serial, (end - start) * 1e3);
     mtl4_arm_recover(&mtl4_recover_pending, gen, MTL4_STALLED);
     mtl4_arm_recover(&mtl4_disp_recover_pending, atomic_load_explicit(&mtl4_disp_gen, memory_order_acquire), 1u);
@@ -129,7 +129,7 @@ static int mtl4_test_queue_replace_at(void)
 {
     static int n = -1;
     if (n < 0) {
-        const char *e = getenv("WINMAC_MTL4_TEST_QUEUE_REPLACE");
+        const char *e = getenv("HAYT_MTL4_TEST_QUEUE_REPLACE");
         int v = (e && e[0]) ? atoi(e) : 0;
         n = v > 0 ? v : 0;
     }
@@ -192,7 +192,7 @@ static void mtl4_trail_print_entry(const char *tag, const struct mtl4_trail_entr
         snprintf(pbuf + pos, sizeof(pbuf) - pos, ",+%u", e->total_pipes - e->pipe_n);
     }
     fprintf(stderr,
-            "winmac_metal: mtl4 trail (%s): serial=%llu gpu_mark=%llu ev=%llu draws=%u dispatches=%u rt=%u pipes=[%s]\n",
+            "hayt_metal: mtl4 trail (%s): serial=%llu gpu_mark=%llu ev=%llu draws=%u dispatches=%u rt=%u pipes=[%s]\n",
             tag ?: "?", e->serial, gpu_mark, ev_val, e->draws, e->dispatches, e->rt_ops, pbuf);
 }
 
@@ -319,7 +319,7 @@ static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fata
     if (!forced && mtl4_queue_replaces >= MTL4_MAX_QUEUE_REPLACES) {
         if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
             fprintf(stderr,
-                    "winmac_metal: mtl4 queue recovery limit (%u) reached (%s); halting submissions\n",
+                    "hayt_metal: mtl4 queue recovery limit (%u) reached (%s); halting submissions\n",
                     (unsigned)MTL4_MAX_QUEUE_REPLACES, reason ?: "?");
         }
         mtl4_wake_all_waiters();
@@ -330,7 +330,7 @@ static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fata
     id<MTLFence> nrf = [device newFence];
     if (!new_q || !nf || !nrf) {
         mtl4_probe_quiet_until_ns = now_ns() + 10000000000ull;
-        fprintf(stderr, "winmac_metal: mtl4 failed to create replacement command queue (%s)\n", reason ?: "?");
+        fprintf(stderr, "hayt_metal: mtl4 failed to create replacement command queue (%s)\n", reason ?: "?");
         return 0;
     }
     residency_attach_m4_queue(new_q);
@@ -370,7 +370,7 @@ static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fata
     struct mtl4_probe_diag pd = {0};
     enum mtl4_probe_result pr = mtl4_probe_queue_locked(new_q, 8, &pd);
     fprintf(stderr,
-            "winmac_metal: mtl4 replaced command queue #%u (reason=%s, at_serial=%llu, probe=%s) gen=%u probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu\n",
+            "hayt_metal: mtl4 replaced command queue #%u (reason=%s, at_serial=%llu, probe=%s) gen=%u probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu\n",
             rep_num, reason ?: "?", at_serial, mtl4_probe_name(pr),
             new_gen, pd.probe_ms, pd.ev_before, pd.ev_after, pd.ev_target,
             pd.xev_before, pd.xev_after, pd.xev_target);
@@ -400,7 +400,7 @@ static void mtl4_check_queue_health_locked(void) API_AVAILABLE(macos(26.0))
         } else {
             enum mtl4_probe_result pr = mtl4_probe_queue_locked((id<MTL4CommandQueue>)mtl4_queue, 8, NULL);
             if (pr == MTL4_PROBE_RAN) {
-                fprintf(stderr, "winmac_metal: mtl4 timeout recovery probe ran cleanly; keeping active queue\n");
+                fprintf(stderr, "hayt_metal: mtl4 timeout recovery probe ran cleanly; keeping active queue\n");
                 os_unfair_lock_lock(&mtl4_fault_lock);
                 mtl4_fault_count = 0;
                 os_unfair_lock_unlock(&mtl4_fault_lock);
@@ -427,12 +427,12 @@ static void mtl4_check_queue_health_locked(void) API_AVAILABLE(macos(26.0))
         enum mtl4_probe_result pr = mtl4_probe_queue_locked((id<MTL4CommandQueue>)mtl4_queue, 8, &pd);
         if (pr == MTL4_PROBE_RAN) {
             fprintf(stderr,
-                    "winmac_metal: mtl4 transient skipped submission detected (expected=%llu gpu_mark=%llu done=%llu); queue still alive\n",
+                    "hayt_metal: mtl4 transient skipped submission detected (expected=%llu gpu_mark=%llu done=%llu); queue still alive\n",
                     mtl4_mark_expected, gpu_mark, done);
             mtl4_mark_floor = last_serial;
         } else if (pr == MTL4_PROBE_LATE) {
             fprintf(stderr,
-                    "winmac_metal: mtl4 queue probe timed out (expected=%llu gpu_mark=%llu done=%llu) probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu; backing off 10s\n",
+                    "hayt_metal: mtl4 queue probe timed out (expected=%llu gpu_mark=%llu done=%llu) probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu; backing off 10s\n",
                     mtl4_mark_expected, gpu_mark, done, pd.probe_ms,
                     pd.ev_before, pd.ev_after, pd.ev_target,
                     pd.xev_before, pd.xev_after, pd.xev_target);
@@ -453,7 +453,7 @@ static void mtl4_check_disp_queue_health_locked(
     if (mtl4_disp_replaces >= MTL4_MAX_QUEUE_REPLACES) {
         if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
             fprintf(stderr,
-                    "winmac_metal: mtl4 display queue recovery limit (%u) reached; halting submissions\n",
+                    "hayt_metal: mtl4 display queue recovery limit (%u) reached; halting submissions\n",
                     (unsigned)MTL4_MAX_QUEUE_REPLACES);
         }
         mtl4_wake_all_waiters();
@@ -462,7 +462,7 @@ static void mtl4_check_disp_queue_health_locked(
     id<MTL4CommandQueue> new_dq = [device newMTL4CommandQueue];
     id<MTLFence> new_df = [device newFence];
     if (!new_dq || !new_df) {
-        fprintf(stderr, "winmac_metal: mtl4 failed to create replacement display queue\n");
+        fprintf(stderr, "hayt_metal: mtl4 failed to create replacement display queue\n");
         return;
     }
     residency_attach_m4_queue(new_dq);
@@ -488,7 +488,7 @@ static void mtl4_check_disp_queue_health_locked(
     struct mtl4_probe_diag pd = {0};
     enum mtl4_probe_result pr = mtl4_probe_queue_locked(new_dq, 16, &pd);
     fprintf(stderr,
-            "winmac_metal: mtl4 replaced display queue #%u (reason=%s, probe=%s) gen=%u probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu\n",
+            "hayt_metal: mtl4 replaced display queue #%u (reason=%s, probe=%s) gen=%u probe_ms=%llu ev=%llu->%llu/%llu xev=%llu->%llu/%llu\n",
             rep_num, dp >= 2 ? "access-revoked" : "timeout-recovery", mtl4_probe_name(pr),
             new_dgen, pd.probe_ms, pd.ev_before, pd.ev_after, pd.ev_target,
             pd.xev_before, pd.xev_after, pd.xev_target);

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Check per-stage converter flags for WINMAC_METAL_BOUNDS=graphics / nobounds_compute,
+# Check per-stage converter flags for HAYT_METAL_BOUNDS=graphics / nobounds_compute,
 # and verify configure_mode(), msc_pool_convert(), and ir_cache_key() share ir_stage_flags().
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-bridge="$root/metal-bridge.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/winmac-ir-stage-flags.XXXXXX")
+bridge="$root/build-metal-bridge.sh"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/hayt-ir-stage-flags.XXXXXX")
 trap 'rm -f "$tmp/check" "$tmp/check.c"; rmdir "$tmp"' EXIT
 
 for fn in configure_mode ir_cache_key; do
@@ -49,13 +49,13 @@ int main(void)
         }
     }
 
-    setenv("WINMAC_METAL_BOUNDS", "graphics", 1);
+    setenv("HAYT_METAL_BOUNDS", "graphics", 1);
     static int seen[64];
     dispatch_apply(64, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
         seen[i] = ir_compute_nobounds();
     });
     for (int i = 0; i < 64; i++) assert(seen[i] == 1);
-    setenv("WINMAC_METAL_BOUNDS", "1", 1);
+    setenv("HAYT_METAL_BOUNDS", "1", 1);
     assert(ir_compute_nobounds() == 1);
     return 0;
 }

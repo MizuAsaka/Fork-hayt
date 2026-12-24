@@ -303,7 +303,7 @@ struct CommunityPresets: View {
                 Divider()
                 Text("Or paste a line of switches").font(.headline)
                 HStack(alignment: .top) {
-                    TextField("RAYS='1' WINMAC_OUTPUT='1920x1080' …", text: $importText, axis: .vertical)
+                    TextField("RAYS='1' HAYT_OUTPUT='1920x1080' …", text: $importText, axis: .vertical)
                         .lineLimit(1...4).textFieldStyle(.roundedBorder).font(.system(.caption, design: .monospaced))
                     Button("Import") {
                         let switches = SwitchLine.parse(importText)
@@ -454,7 +454,7 @@ private struct ConfigFiles: View {
         exported = false
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "WinMac.json"
+        panel.nameFieldStringValue = "Hayt.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try ConfigFile.export(s.settings, to: url)
@@ -473,14 +473,14 @@ private struct ConfigFiles: View {
     }
 
     private static let names = [
-        "WINMAC_CONSOLE": "主机型号", "WINMAC_OUTPUT": "输出分辨率", "RAYS": "光照",
-        "WINMAC_UPSCALER_MODE": "渲染质量", "WINMAC_FIDELITYFX_METALFX": "超分辨率",
-        "WINMAC_METALFX_FG": "帧生成", "WINMAC_METALFX_FG_CLEAN": "运动修正", "WINMAC_METAL_ASPECT_16_9": "宽高比",
-        "WINMAC_METAL_PRESENT_FILTER": "缩放滤镜", "WINMAC_METAL_RETINA": "视网膜分辨率",
-        "WINMAC_METAL_INIT_PROBE_RAYS": "反射噪点修复", "WINMAC_WAIT_FOR_CULL": "场景闪烁修复",
-        "WINMAC_CROWD_DENSITY": "人群密度", "WINMAC_TRAFFIC_DENSITY": "车流密度", "WINMAC_DRAW_SCALE": "绘制距离",
-        "WINMAC_DEPTH_OF_FIELD": "景深", "WINMAC_DARK_EDGES": "屏幕暗边", "WINMAC_VIGNETTE": "暗角",
-        "WINMAC_HEAT_HAZE": "热浪", "WINMAC_METAL_TEX_MIP_DROP": "跳过的纹理层级"
+        "HAYT_CONSOLE": "主机型号", "HAYT_OUTPUT": "输出分辨率", "RAYS": "光照",
+        "HAYT_UPSCALER_MODE": "渲染质量", "HAYT_FIDELITYFX_METALFX": "超分辨率",
+        "HAYT_METALFX_FG": "帧生成", "HAYT_METALFX_FG_CLEAN": "运动修正", "HAYT_METAL_ASPECT_16_9": "宽高比",
+        "HAYT_METAL_PRESENT_FILTER": "缩放滤镜", "HAYT_METAL_RETINA": "视网膜分辨率",
+        "HAYT_METAL_INIT_PROBE_RAYS": "反射噪点修复", "HAYT_WAIT_FOR_CULL": "场景闪烁修复",
+        "HAYT_CROWD_DENSITY": "人群密度", "HAYT_TRAFFIC_DENSITY": "车流密度", "HAYT_DRAW_SCALE": "绘制距离",
+        "HAYT_DEPTH_OF_FIELD": "景深", "HAYT_DARK_EDGES": "屏幕暗边", "HAYT_VIGNETTE": "暗角",
+        "HAYT_HEAT_HAZE": "热浪", "HAYT_METAL_TEX_MIP_DROP": "跳过的纹理层级"
     ]
 
     private func label(_ option: Option, _ settings: Settings) -> String {
@@ -492,7 +492,7 @@ private struct ConfigFiles: View {
             return configText(name, defaults[name] ?? "默认")
         }
         let name = option.choices.first { $0.0 == value }?.1 ?? value
-        if option.id == "WINMAC_OUTPUT" {
+        if option.id == "HAYT_OUTPUT" {
             return configText(name, name.replacingOccurrences(of: "(16:10, fills a MacBook screen)", with: "（16:10，铺满 MacBook 屏幕）"))
         }
         return configText(name, ["FSR 4 Lite + pixel fix": "FSR 4 Lite + 像素修正", "FSR 4.1.1 full model": "FSR 4.1.1 完整模型",

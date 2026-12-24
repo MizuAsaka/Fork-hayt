@@ -15,7 +15,7 @@ struct Release: Decodable {
     /// mirror-update.sh installs it from its SSH-signed tag.
     var mirror: String? = nil
 
-    var archive: String { "WinMac-\(tag_name)-macOS-arm64.zip" }
+    var archive: String { "Hayt-\(tag_name)-macOS-arm64.zip" }
     var digest: String? { assets.first { $0.name == archive }?.digest }
 
     func newer(than current: String) -> Bool {
@@ -33,7 +33,7 @@ struct Release: Decodable {
         guard let digest, digest.hasPrefix("sha256:") else {
             throw UpdateError("GitHub has no SHA-256 checksum for this release.")
         }
-        let url = URL(string: "https://github.com/sahib453/WinMac/releases/download/\(tag_name)/\(archive)")!
+        let url = URL(string: "https://github.com/sahib453/Hayt/releases/download/\(tag_name)/\(archive)")!
         let (file, response) = try await URLSession.shared.download(from: url)
         defer { try? FileManager.default.removeItem(at: file) }
         try Self.validate(response)
@@ -133,13 +133,13 @@ final class Updater: ObservableObject {
                 return
             }
             do {
-                let url = URL(string: "https://api.github.com/repos/sahib453/WinMac/releases/latest")!
+                let url = URL(string: "https://api.github.com/repos/sahib453/Hayt/releases/latest")!
                 let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
                 let (data, response) = try await URLSession.shared.data(for: request)
                 try Release.validate(response)
                 let release = try JSONDecoder().decode(Release.self, from: data)
                 available = release.newer(than: version) ? release : nil
-                if manual && available == nil { notice = "WinMac v\(version) is up to date." }
+                if manual && available == nil { notice = "Hayt v\(version) is up to date." }
             } catch {
                 // GitHub did not answer: ask the mirrors, in order, for a newer signed release tag.
                 for mirror in Self.mirrors {
@@ -147,7 +147,7 @@ final class Updater: ObservableObject {
                     let release = Release.newest(lsRemote: output, mirror: mirror)
                     available = release.flatMap { $0.newer(than: version) ? $0 : nil }
                     if manual && available == nil {
-                        notice = "WinMac v\(version) is up to date. GitHub didn’t answer, so a mirror was checked."
+                        notice = "Hayt v\(version) is up to date. GitHub didn’t answer, so a mirror was checked."
                     }
                     return
                 }
@@ -170,7 +170,7 @@ final class Updater: ObservableObject {
                     _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
                     NSApp.terminate(nil)
                 } catch {
-                    notice = "Update installed. Quit and reopen WinMac.app to finish."
+                    notice = "Update installed. Quit and reopen Hayt.app to finish."
                 }
             } catch {
                 notice = "Update failed. \(error.localizedDescription)"

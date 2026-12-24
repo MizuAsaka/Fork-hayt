@@ -1,6 +1,6 @@
 #!/bin/sh
 # Verifies Metal 3 render-pass depth/MV capture for MetalFX Frame Generation
-# (WINMAC_METALFX_FG_PASS_CAPTURE=1): full bridge build + live Metal 3 pass-tracking
+# (HAYT_METALFX_FG_PASS_CAPTURE=1): full bridge build + live Metal 3 pass-tracking
 # and pre-overwrite detection test without title files.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 WINCC="${WINDOWS_CC:-$(command -v x86_64-w64-mingw32-gcc 2>/dev/null || echo /opt/homebrew/bin/x86_64-w64-mingw32-gcc)}"
 if [ -x "$WINCC" ]; then
-    sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" "$WINCC"
+    sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" "$WINCC"
 fi
 
 cat > "$TMP/fg_pass_test.m" <<'OBJC'
@@ -22,8 +22,8 @@ cat > "$TMP/fg_pass_test.m" <<'OBJC'
 #include <string.h>
 
 typedef uint64_t u64;
-#ifndef WINMAC_HAVE_MTL4
-#define WINMAC_HAVE_MTL4 0
+#ifndef HAYT_HAVE_MTL4
+#define HAYT_HAVE_MTL4 0
 #endif
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -281,7 +281,7 @@ int main(void) {
         memset(kp, 0, sizeof(kp));
         kp[0] = 1; // motion handle
         kp[2] = 1; // load=Clear, store=Store
-#if WINMAC_HAVE_MTL4
+#if HAYT_HAVE_MTL4
         if (@available(macOS 26.0, *)) {
             MTL4RenderPassDescriptor *p4 = [MTL4RenderPassDescriptor new];
             p4.colorAttachments[0].texture = mtex;
@@ -319,14 +319,14 @@ OBJC
     -Werror=unguarded-availability-new -iquote "$ROOT/tools/metal/bridge" \
     -framework Foundation -framework Metal -x objective-c "$TMP/fg_pass_test.m" -o "$TMP/fg_pass_test"
 
-WINMAC_METALFX_FG_PASS_CAPTURE=1 WINMAC_METALFX_FG_PRESERVE=1 EXPECT_CLEAN=2 "$TMP/fg_pass_test"
-WINMAC_METALFX_FG_PASS_CAPTURE=1 WINMAC_METALFX_FG_PRESERVE=0 EXPECT_CLEAN=1 "$TMP/fg_pass_test"
-WINMAC_METALFX_FG_PASS_CAPTURE=1 EXPECT_CLEAN=1 "$TMP/fg_pass_test"
+HAYT_METALFX_FG_PASS_CAPTURE=1 HAYT_METALFX_FG_PRESERVE=1 EXPECT_CLEAN=2 "$TMP/fg_pass_test"
+HAYT_METALFX_FG_PASS_CAPTURE=1 HAYT_METALFX_FG_PRESERVE=0 EXPECT_CLEAN=1 "$TMP/fg_pass_test"
+HAYT_METALFX_FG_PASS_CAPTURE=1 EXPECT_CLEAN=1 "$TMP/fg_pass_test"
 
-/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -DWINMAC_HAVE_MTL4=1 -O2 -fobjc-arc -Wall -Wno-unused-function \
+/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -DHAYT_HAVE_MTL4=1 -O2 -fobjc-arc -Wall -Wno-unused-function \
     -Werror=unguarded-availability-new -iquote "$ROOT/tools/metal/bridge" \
     -framework Foundation -framework Metal -x objective-c "$TMP/fg_pass_test.m" -o "$TMP/fg_pass_test_m4"
-WINMAC_METALFX_FG_PASS_CAPTURE=1 WINMAC_METALFX_FG_PRESERVE=1 EXPECT_CLEAN=2 "$TMP/fg_pass_test_m4"
-WINMAC_METALFX_FG_PASS_CAPTURE=1 WINMAC_METALFX_FG_PRESERVE=0 EXPECT_CLEAN=1 "$TMP/fg_pass_test_m4"
-WINMAC_METALFX_FG_PASS_CAPTURE=1 EXPECT_CLEAN=1 "$TMP/fg_pass_test_m4"
+HAYT_METALFX_FG_PASS_CAPTURE=1 HAYT_METALFX_FG_PRESERVE=1 EXPECT_CLEAN=2 "$TMP/fg_pass_test_m4"
+HAYT_METALFX_FG_PASS_CAPTURE=1 HAYT_METALFX_FG_PRESERVE=0 EXPECT_CLEAN=1 "$TMP/fg_pass_test_m4"
+HAYT_METALFX_FG_PASS_CAPTURE=1 EXPECT_CLEAN=1 "$TMP/fg_pass_test_m4"
 echo "FG render-pass capture checks passed"

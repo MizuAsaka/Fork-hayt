@@ -1,9 +1,9 @@
-# Used by build.sh: the port's runtime with WinMac's version of its simdgroup kernels (tools/metal/fsr4).
+# Used by build.sh: the port's runtime with Hayt's version of its simdgroup kernels (tools/metal/fsr4).
 from pathlib import Path
 
 
 def patch(source, sources, out):
-    """`source`: the port's fsr411_runtime.h; writes what it now includes to `out`. Apple family 9 runs it; WINMAC_FSR4_KERNELS=winmac or =port names one on any family."""
+    """`source`: the port's fsr411_runtime.h; writes what it now includes to `out`. Apple family 9 runs it; HAYT_FSR4_KERNELS=hayt or =port names one on any family."""
     sources, out = Path(sources), Path(out)
     kernels = (sources / "simd_kernels.metal").read_text()
     if ')KERNELS"' in kernels:
@@ -11,17 +11,17 @@ def patch(source, sources, out):
     # Raw strings have a length limit in some compilers: one literal per 200 lines.
     lines = kernels.splitlines(keepends=True)
     parts = ['R"KERNELS(' + "".join(lines[i:i + 200]) + ')KERNELS"' for i in range(0, len(lines), 200)]
-    (out / "winmac_simd_kernels.h").write_text("static const char kWinMacSimdKernels[] =\n" + "\n".join(parts) + ";\n")
+    (out / "hayt_simd_kernels.h").write_text("static const char kHaytSimdKernels[] =\n" + "\n".join(parts) + ";\n")
     (out / "simd_epilogue.h").write_text((sources / "simd_epilogue.h").read_text())
     for old, new in [
         ('#include "fsr411_simd_weights.h"\n',
-         '#include "fsr411_simd_weights.h"\n#include "simd_epilogue.h"\n#include "winmac_simd_kernels.h"\n'),
+         '#include "fsr411_simd_weights.h"\n#include "simd_epilogue.h"\n#include "hayt_simd_kernels.h"\n'),
         ("        NSString *source=[NSString stringWithContentsOfFile:ns(sourcePath) encoding:NSUTF8StringEncoding error:nil];\n",
-         """        const char *whose=std::getenv("WINMAC_FSR4_KERNELS");
-        // Measured on an M4 Pro (Apple family 9) only: families 7 and 8 keep the port's until asked (`winmac`).
+         """        const char *whose=std::getenv("HAYT_FSR4_KERNELS");
+        // Measured on an M4 Pro (Apple family 9) only: families 7 and 8 keep the port's until asked (`hayt`).
         const bool ownKernels=useSimd && !s.neuralTileSize
-            && (whose && *whose ? !std::strcmp(whose,"winmac") : [device_ supportsFamily:MTLGPUFamilyApple9]);
-        NSString *source=ownKernels ? @(kWinMacSimdKernels)
+            && (whose && *whose ? !std::strcmp(whose,"hayt") : [device_ supportsFamily:MTLGPUFamilyApple9]);
+        NSString *source=ownKernels ? @(kHaytSimdKernels)
             : [NSString stringWithContentsOfFile:ns(sourcePath) encoding:NSUTF8StringEncoding error:nil];
 """),
         ("        if (useSimd && !verify_simd(lib,error)) return false;\n",
@@ -35,7 +35,7 @@ def patch(source, sources, out):
                                                            np.parameters,(_Float16 *)s.halfWeights.contents);
             if([key intValue]==13 && !s.modelLite && !post_cnb_tensors_match_layout("""),
         ("        // Legacy caches may omit a native pass and fall back to an imported\n",
-         """        if (ownKernels) fsr4_logf("FSR simd kernels: WinMac's, %u rounding steps in float",floatRounded);
+         """        if (ownKernels) fsr4_logf("FSR simd kernels: Hayt's, %u rounding steps in float",floatRounded);
         // Legacy caches may omit a native pass and fall back to an imported
 """),
         ("    bool verify_simd(id<MTLLibrary> lib, std::string &error) {\n",
@@ -68,6 +68,6 @@ def patch(source, sources, out):
 """),
     ]:
         if source.count(old) != 1:
-            raise SystemExit("WinMac FSR4 encountered an incompatible runtime layout (simd kernels): " + old.strip()[:60])
+            raise SystemExit("Hayt FSR4 encountered an incompatible runtime layout (simd kernels): " + old.strip()[:60])
         source = source.replace(old, new)
     return source

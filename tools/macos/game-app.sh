@@ -1,10 +1,10 @@
 #!/bin/sh
-# game-app.sh <wine> <name> [<game folder>]: makes (or refreshes) the app that WINMAC_APP=1 runs the title from, and prints the Wine
+# game-app.sh <wine> <name> [<game folder>]: makes (or refreshes) the app that HAYT_APP=1 runs the title from, and prints the Wine
 # loader to start. The title's process then belongs to an app of its own name, marked as a game. macOS turns Game
 # Mode on for it in full screen, which it does not do for the bare `wine` binary, and the app switcher and permission
 # lists (screen recording, assistive control) treat it as an application.
 #
-# Rosetta Wine: target/<name>.app, with its own bundle identifier (local.winmac.game) and Dock icon. The loader opens
+# Rosetta Wine: target/<name>.app, with its own bundle identifier (local.hayt.game) and Dock icon. The loader opens
 # ntdll.so beside its own path (loader/main.c), and ntdll takes every other path from the folder ntdll.so is in
 # (dlls/ntdll/unix/loader.c, init_paths). So Contents/MacOS holds hard links to everything in lib/wine/x86_64-unix
 # (hard links, not symbolic ones: ntdll resolves its own path, and new processes run the loader beside ntdll),
@@ -21,14 +21,14 @@
 # build-wine-arm64.sh) cannot be given another: it is started as it is if it names a games category, else refused.
 #
 # The icon is the game's own: the logo its MicrosoftGame.Config names, read from the player's folder at each start, or
-# the image WINMAC_APP_ICON names. It is set as Finder's Get Info window sets one, beside the bundle's Contents, which
+# the image HAYT_APP_ICON names. It is set as Finder's Get Info window sets one, beside the bundle's Contents, which
 # leaves the signature valid (codesign --verify; only --strict objects to it).
 #
 # LSUIElement keeps Wine's helper processes (explorer.exe /desktop) out of the Dock; Wine makes a process a regular
 # app when it shows its first window. Nothing here deletes a folder: files that differ from Wine's are replaced.
 set -e
 wine=$1
-name=${2:-WinMac Game}
+name=${2:-Hayt Game}
 game=${3:-}
 case "$name" in
     */*|.*|'') echo "game-app.sh: not a bundle name: $name" >&2; exit 1 ;;
@@ -86,7 +86,7 @@ PLIST
 
 # set_icon <app>: without an image, or if it cannot be read, the app keeps the icon it has.
 set_icon() {
-    image=${WINMAC_APP_ICON:-}
+    image=${HAYT_APP_ICON:-}
     if [ -z "$image" ] && [ -f "$game/MicrosoftGame.Config" ]; then
         image=$(sed -n 's/.*Square480x480Logo="\([^"]*\)".*/\1/p' "$game/MicrosoftGame.Config" | head -n 1 | tr '\\' '/')
         [ -z "$image" ] || image="$game/$image"
@@ -151,10 +151,10 @@ link_entries "$prefix/lib" "$app" ''
 link "$prefix/bin" "$app/bin"
 link "$prefix/share" "$app/share"
 icon=
-if [ -f "$root/WinMac.app/Contents/Resources/WinMac.icns" ]; then
-    cp "$root/WinMac.app/Contents/Resources/WinMac.icns" "$app/Contents/Resources/game.icns"
+if [ -f "$root/Hayt.app/Contents/Resources/Hayt.icns" ]; then
+    cp "$root/Hayt.app/Contents/Resources/Hayt.icns" "$app/Contents/Resources/game.icns"
     icon='<key>CFBundleIconFile</key><string>game</string>'
 fi
-write_plist "$app/Contents" local.winmac.game "$icon"
+write_plist "$app/Contents" local.hayt.game "$icon"
 set_icon "$app"
 printf '%s\n' "$macos/wine"

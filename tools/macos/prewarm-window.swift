@@ -34,7 +34,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.file = file
         self.parent = parent
         super.init()
-        panel.title = "WinMac • Shader pack"
+        panel.title = "Hayt • Shader pack"
         panel.delegate = self
         panel.isReleasedWhenClosed = false
         let content = panel.contentView!
@@ -75,7 +75,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         isPipelines = true
         stageStart = Date()
         hasDeterminateProgress = false
-        panel.title = "WinMac • Metal pipelines"
+        panel.title = "Hayt • Metal pipelines"
         panel.level = .floating
         if totalSteps > 1 {
             stage.stringValue = "Building Metal pipelines (2/\(totalSteps))"
@@ -98,20 +98,20 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             range: NSRange(location: 0, length: rawText.length),
             withTemplate: ""
         )
-        if line.hasPrefix("WINMAC_STEPS ") {
-            if let n = Int(line.dropFirst("WINMAC_STEPS ".count).trimmingCharacters(in: .whitespaces)), n >= 1 {
+        if line.hasPrefix("HAYT_STEPS ") {
+            if let n = Int(line.dropFirst("HAYT_STEPS ".count).trimmingCharacters(in: .whitespaces)), n >= 1 {
                 totalSteps = n
             }
             return
         }
-        if line == "WINMAC_LAUNCH 1" {
+        if line == "HAYT_LAUNCH 1" {
             willLaunch = true
             return
         }
-        if line == "WINMAC_STAGE shaders" {
+        if line == "HAYT_STAGE shaders" {
             stageStart = Date()
             hasDeterminateProgress = false
-            panel.title = "WinMac • Shader pack"
+            panel.title = "Hayt • Shader pack"
             panel.level = .floating
             stage.stringValue = totalSteps > 1 ? "Translating shaders (1/\(totalSteps))" : "Processing shader pack"
             percent.stringValue = "0:00"
@@ -125,7 +125,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.orderFrontRegardless()
             return
         }
-        if line == "WINMAC_STAGE pipelines" {
+        if line == "HAYT_STAGE pipelines" {
             enterPipelinesStage(recent: totalSteps == 1)
             return
         }
@@ -137,10 +137,10 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             enterPipelinesStage(recent: false)
             return
         }
-        if line.hasPrefix("WINMAC_END ") {
+        if line.hasPrefix("HAYT_END ") {
             finished = true
             panel.level = .normal
-            let ok = line == "WINMAC_END 0"
+            let ok = line == "HAYT_END 0"
             if ok {
                 if willLaunch {
                     stage.stringValue = "Ready — launching game…"

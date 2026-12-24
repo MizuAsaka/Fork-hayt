@@ -1,11 +1,11 @@
 import SwiftUI
 
 @main
-struct WinMacApp: App {
+struct HaytApp: App {
     @StateObject private var session = Session()
     @StateObject private var updater = Updater()
     var body: some Scene {
-        Window("WinMac", id: "main") {
+        Window("Hayt", id: "main") {
             Launcher(s: session, updater: updater)
                 .onAppear { if !session.profile.isolated { updater.check() } }
                 .frame(minWidth: 870, minHeight: 640)
@@ -19,7 +19,7 @@ struct WinMacApp: App {
             CommandGroup(after: .appInfo) {
                 Button(updater.checking ? "Checking for Updates…" : "Check for Updates…") {
                     updater.check(manual: true)
-                    NSApp.windows.first { $0.title == "WinMac" }?.makeKeyAndOrderFront(nil)
+                    NSApp.windows.first { $0.title == "Hayt" }?.makeKeyAndOrderFront(nil)
                 }.disabled(updater.checking || updater.installing)
             }
         }
@@ -63,7 +63,7 @@ struct Launcher: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Image(systemName: "mountain.2.fill").foregroundStyle(mint)
-                    Text("WinMac").bold()
+                    Text("Hayt").bold()
                 }.font(.title).padding(.leading, 12).padding(.bottom, 26)
                 ForEach(Page.allCases, id: \.self) { item in
                     if item == .support { Spacer() }
@@ -129,17 +129,17 @@ struct Launcher: View {
                     HStack {
                         if updater.installing {
                             ProgressView().controlSize(.small)
-                            Text(release.mirror == nil ? "Installing \(release.tag_name)… Keep WinMac open."
-                                 : "Building \(release.tag_name) from the mirror (a few minutes)… Keep WinMac open.")
+                            Text(release.mirror == nil ? "Installing \(release.tag_name)… Keep Hayt open."
+                                 : "Building \(release.tag_name) from the mirror (a few minutes)… Keep Hayt open.")
                         } else {
-                            Text("WinMac \(release.tag_name) is available.").bold()
+                            Text("Hayt \(release.tag_name) is available.").bold()
                             if release.mirror != nil {
                                 Text("From the mirror, as GitHub didn’t answer.").foregroundStyle(.secondary)
                             }
                             Spacer()
                             if release.mirror == nil {
                                 Link("Release notes",
-                                     destination: URL(string: "https://github.com/sahib453/WinMac/releases/latest")!)
+                                     destination: URL(string: "https://github.com/sahib453/Hayt/releases/latest")!)
                             }
                             Button("Later") { updater.available = nil }
                             Button("Update & Restart") { updater.install() }
@@ -193,14 +193,14 @@ struct Launcher: View {
             firstVisit = false
         }
         .disabled(updater.installing)
-        .alert("WinMac Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
+        .alert("Hayt Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(updater.notice ?? "") }
         .alert("Shader warm-up", isPresented: $warn) {
             Button("Cancel", role: .cancel) {}
             Button("Start game") { s.start() }
         } message: { Text(shaderAdvice) }
-        .alert("WinMac", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
+        .alert("Hayt", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
             Button("View session") { page = .session }
             Button("OK", role: .cancel) {}
         } message: { Text(s.error ?? "") }
@@ -232,14 +232,14 @@ struct Launcher: View {
                     Picker(opt.name, selection: Binding<String?>(
                         get: { s.settings.values[opt.id] }, set: { selection in
                             s.settings.values[opt.id] = selection
-                            if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) {
-                                s.settings.values["WINMAC_OUTPUT"] = nil
+                            if let size = s.settings.values["HAYT_OUTPUT"], !s.settings.supportsOutput(size) {
+                                s.settings.values["HAYT_OUTPUT"] = nil
                             }
                         }
                     )) {
                         let fsr = opt.id != upscaler.id || s.fsrInstalled
                         let grid = opt.id != upscaler.id || s.fsrReducedGrid
-                        let label = opt.id == "WINMAC_PROMPTS" ? s.settings.padDefault(opt) : opt.defaultLabel
+                        let label = opt.id == "HAYT_PROMPTS" ? s.settings.padDefault(opt) : opt.defaultLabel
                         Text(opt.id == upscaler.id ? s.settings.upscalerDefault(fsrInstalled: fsr) : label).tag(nil as String?)
                         ForEach(opt.id == upscaler.id ? s.settings.upscalerChoices : opt.choices, id: \.0) { value, label in
                             let itemLabel = opt.id == wineRuntime.id
@@ -249,14 +249,14 @@ struct Launcher: View {
                                 (value == "arm64-crossarch" && (!s.arm64Installed || !s.arm64CrossArch))
                                 || (value == "arm64-fex" && !s.arm64Installed))
                             Text(itemLabel).tag(Optional(value))
-                                .disabled((opt.id == "WINMAC_OUTPUT" && !s.settings.supportsOutput(value))
+                                .disabled((opt.id == "HAYT_OUTPUT" && !s.settings.supportsOutput(value))
                                           || (!fsr && value.hasPrefix("fsr4-"))
                                           || (!grid && Settings.needsReducedGrid(value))
                                           || runtimeDisabled)
                         }
                     }.labelsHidden().frame(width: 175).disabled(!active.contains(opt.id))
                 }.help(opt.id)
-                if opt.id == "WINMAC_KEYMAP" {
+                if opt.id == "HAYT_KEYMAP" {
                     Divider()
                     DualSenseControls(settings: $s.settings, seed: s.profile.seed)
                 }
@@ -278,13 +278,13 @@ struct Launcher: View {
                         else if let issue = s.settings.problem(root: root) { s.error = issue }
                         else { warn = true }
                     } label: {
-                        Label(s.running ? "View session" : s.needsSetup ? "Set up WinMac" : s.settings.exe.isEmpty ? "Choose .exe" : "Play game",
+                        Label(s.running ? "View session" : s.needsSetup ? "Set up Hayt" : s.settings.exe.isEmpty ? "Choose .exe" : "Play game",
                               systemImage: s.running ? "waveform" : s.settings.exe.isEmpty ? "folder.fill" : "play.fill")
                     }.buttonStyle(Primary())
                     if !s.settings.exe.isEmpty { Button("Change game") { s.choose("exe") }.buttonStyle(.plain) }
                 }.padding(.top, 6)
             }.padding(26).frame(maxWidth: .infinity, alignment: .leading).background(Skyline()).clipShape(RoundedRectangle(cornerRadius: 18))
-            if s.settings.values["WINMAC_SETTINGS_MENU"] != "0" {
+            if s.settings.values["HAYT_SETTINGS_MENU"] != "0" {
                 Label("Press F10 (or fn + F10) in game to change quick settings.", systemImage: "keyboard")
                     .foregroundStyle(mint)
             }
@@ -302,7 +302,7 @@ struct Launcher: View {
             default: EmptyView()
             }
             Toggle("Keep session log in bench-logs", isOn: $s.settings.keepLog).toggleStyle(.switch)
-            Text("Changes save automatically for your next start. Default uses WinMac’s scripts and saved game settings.").foregroundStyle(.secondary)
+            Text("Changes save automatically for your next start. Default uses Hayt’s scripts and saved game settings.").foregroundStyle(.secondary)
         }
     }
 
@@ -345,7 +345,7 @@ struct Launcher: View {
                 }
                 Text(s.savesShared
                      ? "Saves, in-game settings and controls, shared by Rosetta 2 and Native ARM64 Wine. Changing the folder copies everything into the new one and leaves the old one as it is; when two copies differ, the newest saves are used and the other copy goes to Backups in the folder."
-                     : "WINMAC_DATA_DIR, WINMAC_SAVES_FOLDER=0 or data_dir in winmac.toml keeps saves elsewhere, so this folder is not used.")
+                     : "HAYT_DATA_DIR, HAYT_SAVES_FOLDER=0 or data_dir in hayt.toml keeps saves elsewhere, so this folder is not used.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -365,14 +365,14 @@ struct Launcher: View {
                         Button("Show log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
                     }
                 }
-                Text(s.settingUp ? "Keep WinMac open during setup. When setup completes, return to Play and choose your game." : "Quit from the game menu or close its window. The latest output appears below.").foregroundStyle(.secondary)
+                Text(s.settingUp ? "Keep Hayt open during setup. When setup completes, return to Play and choose your game." : "Quit from the game menu or close its window. The latest output appears below.").foregroundStyle(.secondary)
                 Text(s.output.isEmpty ? "Waiting for output…" : String(s.output.suffix(1600)))
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             if s.profile.isolated {
                 Panel { Text("Separate launch profile. Use Play here to keep the wrapper’s Wine environment and permissions.") }
             } else {
-                heading("Next launch from the WinMac folder")
+                heading("Next launch from the Hayt folder")
                 Panel {
                     Text(s.settings.command).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                     Button(copied ? "Copied" : "Copy command") {
@@ -387,7 +387,7 @@ struct Launcher: View {
     }
 
     var advanced: some View {
-        let managed = PadOptions.keys.union(allOptions.map(\.id) + ["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_GAME_EXE"])
+        let managed = PadOptions.keys.union(allOptions.map(\.id) + ["HAYT_GAME_DIR", "HAYT_TITLE_PROFILE", "HAYT_GPU", "HAYT_GAME_EXE"])
         let known = Set(Self.switches).union(s.settings.extra.keys).subtracting(managed)
         let filtered = known.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }.sorted()
         let custom = search.uppercased()
@@ -401,7 +401,7 @@ struct Launcher: View {
                 if Settings.validCustomKey(custom) && !managed.contains(custom) {
                     Button("Add " + custom) { s.settings.extra[custom] = "" }
                 } else {
-                    Text("No extra switches found. Use the regular controls for built-in options or type a full WINMAC_ name to add a custom switch.").foregroundStyle(.secondary)
+                    Text("No extra switches found. Use the regular controls for built-in options or type a full HAYT_ name to add a custom switch.").foregroundStyle(.secondary)
                 }
             }
             if s.settings.hardwareRays {
@@ -436,7 +436,7 @@ struct Launcher: View {
             }
             heading("Community")
             Panel {
-                Text("Ask questions, share results and follow development with other players on the WinMac community server on Fluxer.")
+                Text("Ask questions, share results and follow development with other players on the Hayt community server on Fluxer.")
                     .fixedSize(horizontal: false, vertical: true)
                 Link("Join the community on Fluxer ↗", destination: URL(string: "https://fluxer.gg/z1ZmC3sG")!)
             }

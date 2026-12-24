@@ -1,5 +1,5 @@
 #!/bin/sh
-# WINMAC_METALFX_FG_SETTLE_UNSPLIT: made frames when the HUD is already in the one HDR10 picture presented. A drawn background
+# HAYT_METALFX_FG_SETTLE_UNSPLIT: made frames when the HUD is already in the one HDR10 picture presented. A drawn background
 # slides behind drawn text; the whole Metal 4 presenter runs on it, and its made frame is compared with the right one.
 # Apple family 10 and macOS 26 or newer; elsewhere only the build is checked. No Wine, no title files, no window.
 # Then the same with the passes the title makes it from (fg-scene.h): the scene in nits, its HUD in a layer, the sum as PQ.
@@ -10,11 +10,11 @@ cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 {
-    sed -n "/^cat > .*winmac-family.h.*'HEADER'$/,/^HEADER$/ {/^cat >/d; /^HEADER$/!p; }" tools/macos/metal-bridge.sh
-    sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/metal-bridge.sh
+    sed -n "/^cat > .*hayt-family.h.*'HEADER'$/,/^HEADER$/ {/^cat >/d; /^HEADER$/!p; }" tools/macos/build-build-metal-bridge.sh
+    sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-build-metal-bridge.sh
     cat <<'TEST'
 #include <assert.h>
-#if WINMAC_HAVE_MTL4
+#if HAYT_HAVE_MTL4
 enum { FIRST = 20, W = 2560, H = 1440, IW = 1472, IH = 828 };
 static uint32_t hash(int x, int y) { uint32_t h = x * 374761393u + y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return h ^ (h >> 16); }
 static float noise(float x, float y, float s)
@@ -238,9 +238,9 @@ static void title_frame(float t, float vx, float vy, id<MTLTexture> src)
 int main(int argc, char **argv)
 {
     (void)argv;
-    const BOOL passes = getenv("WINMAC_TEST_PASSES") != NULL;
+    const BOOL passes = getenv("HAYT_TEST_PASSES") != NULL;
     if (@available(macOS 26.0, *)) @autoreleasepool {
-        BOOL on = strcmp(getenv("WINMAC_METALFX_FG_SETTLE_UNSPLIT") ?: "0", "0") != 0;
+        BOOL on = strcmp(getenv("HAYT_METALFX_FG_SETTLE_UNSPLIT") ?: "0", "0") != 0;
         static u64 words[3];
         struct init_args ia = {.abi = ABI, .completion = (u64)(uintptr_t)words, .errors = (u64)(uintptr_t)(words + 1), .gpu_ns = (u64)(uintptr_t)(words + 2), .flags = 1};
         init(&ia);
@@ -294,7 +294,7 @@ int main(int argc, char **argv)
                 fg_snap_depth_rev = 1;
                 fg_snap_reset = f == -FIRST;
                 atomic_store(&fg_snap_valid, 1);
-                // The test draws slowly; the game would not. One frame of 60 ms: WINMAC_METALFX_FG_HITCH_SKIP is on.
+                // The test draws slowly; the game would not. One frame of 60 ms: HAYT_METALFX_FG_HITCH_SKIP is on.
                 fg_prev_time_ns = f == -FIRST ? 0 : now_ns() - (f == -1 ? 60000000ull : 33000000ull);
                 show(layer, pipe, src);
                 // Neither the first frame after a gap nor the one after a slow frame is MetalFX's, and none is left out.
@@ -344,8 +344,8 @@ TEST
     tools/metal/bridge/dualsense.m -framework CoreAudio -framework GameController -framework CoreHaptics \
     -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -o "$tmp/t"
 run() {
-    env WINMAC_METALFX_FG_HITCH_SKIP=1 WINMAC_METALFX_FG=1 WINMAC_METALFX_FG_PROJECT=1 WINMAC_METALFX_FG_SETTLE=1 WINMAC_METAL4_CMD=1 WINMAC_METAL_CACHE=0 \
-        WINMAC_METALFX_FG_SETTLE_UNSPLIT="$1" "$tmp/t" $2 2> "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+    env HAYT_METALFX_FG_HITCH_SKIP=1 HAYT_METALFX_FG=1 HAYT_METALFX_FG_PROJECT=1 HAYT_METALFX_FG_SETTLE=1 HAYT_METAL4_CMD=1 HAYT_METAL_CACHE=0 \
+        HAYT_METALFX_FG_SETTLE_UNSPLIT="$1" "$tmp/t" $2 2> "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 }
 if [ "${1:-}" = --table ]; then run 0 --table; fi
 run 1 "${1:-}"
@@ -353,7 +353,7 @@ if grep -q 'Frame Generation active' "$tmp/log"; then
     grep -q 'FG settle active.*HUD kept still' "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
     grep -q 'FG HUD pass not found' "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
     ! grep -q 'FG scene: frames are made without the HUD' "$tmp/log"
-    WINMAC_TEST_PASSES=1 run 1 "${1:-}"
+    HAYT_TEST_PASSES=1 run 1 "${1:-}"
     grep -q 'FG scene: frames are made without the HUD' "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 fi
 echo 'FG settle with the HUD in the picture: checks passed'

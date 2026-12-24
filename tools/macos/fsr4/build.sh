@@ -19,14 +19,14 @@ out=$2
 tmp=--check
 if [ "$check" = 0 ]; then
     dest=$(dirname "$out")
-    tmp=$(mktemp -d "$dest/.winmac-fsr4.XXXXXXXX")
+    tmp=$(mktemp -d "$dest/.hayt-fsr4.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT
 fi
 
 # Supported sources are fsr4-native-macos at v3.2 (e9d12070) or v4.7, or the
 # pikandchute crossover-v4.8 tag. All run the 4.1.2 INT8 Lite model. v4.7 and
-# the tag also carry the reduced-grid path (WINMAC_FSR4_MODE=lite-rg, full-rg).
-# Copy only verified sources. Insert the upstream encoder into WinMac's
+# the tag also carry the reduced-grid path (HAYT_FSR4_MODE=lite-rg, full-rg).
+# Copy only verified sources. Insert the upstream encoder into Hayt's
 # existing fence chain and disallow running graph preparation subprocesses.
 python3 - "$root" "$tmp" "$here" <<'PY'
 import hashlib
@@ -108,15 +108,15 @@ for line in manifest.splitlines():
         data = b""
     if hashlib.sha256(data).hexdigest() != sha:
         # Another version of the port, for one: its own app keeps its files in the folder install.sh used before.
-        sys.exit(f"WinMac FSR4 needs a verified runtime source for {name}: {root} is not a release of the port this adapter"
-                 " supports (sh tools/macos/fsr4/install.sh sets up WinMac's own copy)")
+        sys.exit(f"Hayt FSR4 needs a verified runtime source for {name}: {root} is not a release of the port this adapter"
+                 " supports (sh tools/macos/fsr4/install.sh sets up Hayt's own copy)")
     if not check and name.endswith((".h", ".inc")):
         (out / Path(name).name).write_bytes(data)
 if check:
     sys.exit(0)
 # GRAPH_V5: the fsr41x layout, with the reduced-grid options. WIDE: the tag's wide POST fields in the view.
-(out / "winmac_version.h").write_text(f"#define WINMAC_FSR4_GRAPH_V5 {int(v5)}\n"
-                                      f"#define WINMAC_FSR4_WIDE {int(v5 and not v47)}\n")
+(out / "hayt_version.h").write_text(f"#define HAYT_FSR4_GRAPH_V5 {int(v5)}\n"
+                                      f"#define HAYT_FSR4_WIDE {int(v5 and not v47)}\n")
 
 path = out / "fsr411_runtime.h"
 source = path.read_text()
@@ -128,7 +128,7 @@ color_size = "p.rw,p.rh,metal4)" if v5 else "p.rw,p.rh)"
 # Reuse the runtime's region copy, tracked scratch textures and barrier. Only
 # scene color gets the finite check. A half source needs no wider staging.
 finite_color = """
-kernel void winmac_color(texture2d<float, access::read> src [[texture(0)]],
+kernel void hayt_color(texture2d<float, access::read> src [[texture(0)]],
                          texture2d<float, access::write> dst [[texture(1)]],
                          constant Region &r [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
     if (any(p >= r.source.zw)) return;
@@ -148,8 +148,8 @@ for old, new in [
      """fit(v.colorCopy,
             f.color.pixelFormat == MTLPixelFormatRGBA16Float ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA32Float,
             """ + color_size),
-    ('"fsr411_copy","fsr411_copy_depth",', '"fsr411_copy","winmac_color","fsr411_copy_depth",'),
-    ('depth?"fsr411_copy_depth":"fsr411_copy"', 'depth?"fsr411_copy_depth":tag=="copyColor"?"winmac_color":"fsr411_copy"'),
+    ('"fsr411_copy","fsr411_copy_depth",', '"fsr411_copy","hayt_color","fsr411_copy_depth",'),
+    ('depth?"fsr411_copy_depth":"fsr411_copy"', 'depth?"fsr411_copy_depth":tag=="copyColor"?"hayt_color":"fsr411_copy"'),
     ("MTLCompileOptions *co=[MTLCompileOptions new]; co.languageVersion=MTLLanguageVersion2_3;",
      'source = [source stringByAppendingString:[NSString stringWithUTF8String:R"msl(' + finite_color + ')msl"]];\n'
      '        MTLCompileOptions *co=[MTLCompileOptions new]; co.languageVersion=MTLLanguageVersion2_3;'),
@@ -160,10 +160,10 @@ for old, new in [
      "@try { if (frame.fence) [enc updateFence:frame.fence]; [enc endEncoding]; } @catch (NSException *) {}\n            return fail(")
 ]:
     if source.count(old) != 1:
-        sys.exit("WinMac FSR4 encountered an incompatible runtime layout")
+        sys.exit("Hayt FSR4 encountered an incompatible runtime layout")
     source = source.replace(old, new)
 if v5:
-    # WinMac's version of the simdgroup kernels (M1 to M4): the same output byte for byte in less time.
+    # Hayt's version of the simdgroup kernels (M1 to M4): the same output byte for byte in less time.
     sys.dont_write_bytecode = True
     sys.path.insert(0, sys.argv[3])
     from simd_kernels import patch
@@ -171,7 +171,7 @@ if v5:
 start = source.index("    bool run(NSArray<NSString *> *args,")
 end = source.index("\n    }", start)
 source = source[:start] + """    bool run(NSArray<NSString *> *, std::string &error) {
-        error = "WinMac FSR4 requires a prepared local graph";
+        error = "Hayt FSR4 requires a prepared local graph";
         return false;""" + source[end:]
 if "NSTask" in source or "executableURL" in source:
     sys.exit("Unexpected external task runner in native FSR runtime")
@@ -179,7 +179,7 @@ path.write_text(source)
 PY
 [ "$check" = 0 ] || exit 0
 
-cat > "$tmp/winmac_fsr4.h" <<'HEADER'
+cat > "$tmp/hayt_fsr4.h" <<'HEADER'
 #pragma once
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
@@ -194,44 +194,44 @@ extern "C" {
 // current in pixels after scaling, jitter in input pixels. Output is RGBA16F.
 // The caller owns a retained, uncommitted command buffer on one serial queue.
 // owner is a stable identity for one temporal stream, never dereferenced.
-typedef struct WinMacFSR4Frame {
+typedef struct HaytFSR4Frame {
     const void *owner;
     __unsafe_unretained id<MTLTexture> color, depth, motion, output, exposure;
     __unsafe_unretained id<MTLFence> fence;
     uint32_t inWidth, inHeight, outWidth, outHeight;
     float jitterX, jitterY, mvScaleX, mvScaleY, preExposure;
     int reset, depthReversed, jitteredMV, outputResMV, autoExposure;
-} WinMacFSR4Frame;
+} HaytFSR4Frame;
 
 // Returns 1 for an encoded neural frame, 0 to run the unchanged fallback.
 // Neither entry commits the buffer. Call invalidate on a skipped frame.
-int winmac_fsr4_encode_frame(id<MTLCommandBuffer> cb, const WinMacFSR4Frame *frame);
-int winmac_fsr4_encode(id<MTLCommandBuffer> cb, id<MTLFXTemporalScaler> scaler, uint64_t flags);
+int hayt_fsr4_encode_frame(id<MTLCommandBuffer> cb, const HaytFSR4Frame *frame);
+int hayt_fsr4_encode(id<MTLCommandBuffer> cb, id<MTLFXTemporalScaler> scaler, uint64_t flags);
 // The same frame on a Metal 4 command buffer that has no encoder open, in line with the caller's own work on its
 // queue (`key` is that queue: a change of queue starts the stream again). The frame's fence must be nil: the port
 // orders itself against the queue with barriers. The caller keeps the textures alive until the buffer completes.
-int winmac_fsr4_encode_mtl4(id cb4, id key, id<MTLDevice> device, const WinMacFSR4Frame *frame);
-void winmac_fsr4_invalidate(void);
+int hayt_fsr4_encode_mtl4(id cb4, id key, id<MTLDevice> device, const HaytFSR4Frame *frame);
+void hayt_fsr4_invalidate(void);
 // Classifies a failed Metal 3 command buffer error. Returns 0 when ignored as an
 // innocent victim of another queue's recovery (scheduling history reset), 1 when
 // FSR 4 is disabled for the session.
-int winmac_fsr4_note_cb_error(NSError *error);
+int hayt_fsr4_note_cb_error(NSError *error);
 
 #ifdef __cplusplus
 }
 #endif
 HEADER
 
-arch="${WINMAC_BRIDGE_ARCH:-x86_64}"
+arch="${HAYT_BRIDGE_ARCH:-x86_64}"
 case "$arch" in
     arm64|aarch64) arch=arm64 ;;
     x86_64) ;;
-    *) echo "unsupported WINMAC_BRIDGE_ARCH: $arch" >&2; exit 2 ;;
+    *) echo "unsupported HAYT_BRIDGE_ARCH: $arch" >&2; exit 2 ;;
 esac
 /usr/bin/clang++ -arch "$arch" -std=c++17 -fobjc-arc -mmacosx-version-min=26.0 \
     -O2 -fvisibility=hidden -I"$tmp" -c -x objective-c++ - -o "$tmp/adapter.o" <<'SOURCE'
-#include "winmac_fsr4.h"
-#include "winmac_version.h"
+#include "hayt_fsr4.h"
+#include "hayt_version.h"
 #include "fsr411_runtime.h"
 #include <atomic>
 #include <mutex>
@@ -252,12 +252,12 @@ struct State {
     State(id q, id<MTLDevice> device, const std::string &root, const std::string &mode)
         : queue(q), runtime(device, root, root + "/build") {
         options.allowCompile = false;
-#if WINMAC_FSR4_GRAPH_V5
+#if HAYT_FSR4_GRAPH_V5
         // The port's reduced grid: the same model and weights on a coarser grid every frame, with its own final
         // pass (cheaper, and lossy). Never a skipped frame: frame generation takes every picture.
         options.reducedGrid.enabled = mode == "lite-rg" || mode == "full-rg";
 #endif
-        // WINMAC_FSR4_MODE: which of the port's models upscales. Each needs its own prepared graphs.
+        // HAYT_FSR4_MODE: which of the port's models upscales. Each needs its own prepared graphs.
         options.modelLite = mode == "lite" || mode == "lite-pixfix" || mode == "lite-rg";
         options.pixelFix = mode == "lite-pixfix";
         options.profile = mode == "full" || mode == "full-rg" ? fsr411::Profile::ExactFast
@@ -274,10 +274,10 @@ struct State {
 // with fast pre and post math. full-exact: the same with exact math. full-lossy: the 4.1.1 model run on fewer frames.
 // lite-rg and full-rg: the Lite and the full model on the port's reduced grid, which its v4.7 release brought.
 const char *requested_mode() {
-    const char *mode = getenv("WINMAC_FSR4_MODE");
+    const char *mode = getenv("HAYT_FSR4_MODE");
     if (!mode || !*mode) return "lite";
     for (const char *known : {"lite", "lite-pixfix", "full", "full-exact", "full-lossy",
-#if WINMAC_FSR4_GRAPH_V5
+#if HAYT_FSR4_GRAPH_V5
                               "lite-rg", "full-rg",
 #endif
                               })
@@ -329,7 +329,7 @@ int skip(const char *reason) {
     static std::string last;
     static unsigned warnings = 0;
     if (warnings < 8 && last != reason) {
-        fprintf(stderr, "winmac_fsr4: fallback (%s)\n", reason);
+        fprintf(stderr, "hayt_fsr4: fallback (%s)\n", reason);
         last = reason;
         ++warnings;
     }
@@ -345,7 +345,7 @@ bool readable(id<MTLTexture> t) {
 }
 
 // `m4`: `anycb` is a Metal 4 command buffer of the queue `key`; otherwise a Metal 3 one, whose queue is the key.
-int encode(id anycb, id key, id<MTLDevice> device, bool m4, const WinMacFSR4Frame &f) {
+int encode(id anycb, id key, id<MTLDevice> device, bool m4, const HaytFSR4Frame &f) {
     if (gpuFailed.load(std::memory_order_acquire)) return skip("GPU command failed");
     if (resetHistory.exchange(false, std::memory_order_acq_rel) && active)
         active->view.invalidate();
@@ -394,10 +394,10 @@ int encode(id anycb, id key, id<MTLDevice> device, bool m4, const WinMacFSR4Fram
         !f.mvScaleX || !f.mvScaleY)
         return skip("invalid resolution or motion scale");
     if (!active || active->queue != key) {
-        const char *root = getenv("WINMAC_FSR4_ROOT");
-        if (!root || *root != '/') return skip("set WINMAC_FSR4_ROOT to the native runtime folder");
+        const char *root = getenv("HAYT_FSR4_ROOT");
+        if (!root || *root != '/') return skip("set HAYT_FSR4_ROOT to the native runtime folder");
         const char *model = requested_mode();
-        if (!model) return skip("unknown WINMAC_FSR4_MODE (lite-rg and full-rg need the port's v4.7 release:"
+        if (!model) return skip("unknown HAYT_FSR4_MODE (lite-rg and full-rg need the port's v4.7 release:"
                                 " sh tools/macos/fsr4/install.sh)");
         active = std::make_unique<State>(key, device, root, model);
     }
@@ -449,56 +449,56 @@ int encode(id anycb, id key, id<MTLDevice> device, bool m4, const WinMacFSR4Fram
     static std::string last;
     if (last != s.view.variantKey) {
         last = s.view.variantKey;
-#if WINMAC_FSR4_WIDE
-        fprintf(stderr, "winmac_fsr4: encoded %s (%s) inline=%d wide=%d tensor=%d tuned=%u features=%x rg=%d\n",
+#if HAYT_FSR4_WIDE
+        fprintf(stderr, "hayt_fsr4: encoded %s (%s) inline=%d wide=%d tensor=%d tuned=%u features=%x rg=%d\n",
                 last.c_str(), s.view.backendLabel.c_str(), (int)s.view.inlineTileColor, (int)s.view.widePost,
                 (int)s.view.preTensorProjection, s.view.mppFastPasses, s.view.mppFeatures, s.view.rgActive);
-#elif WINMAC_FSR4_GRAPH_V5
-        fprintf(stderr, "winmac_fsr4: encoded %s (%s) tuned=%u features=%x rg=%d\n",
+#elif HAYT_FSR4_GRAPH_V5
+        fprintf(stderr, "hayt_fsr4: encoded %s (%s) tuned=%u features=%x rg=%d\n",
                 last.c_str(), s.view.backendLabel.c_str(), s.view.mppFastPasses, s.view.mppFeatures, s.view.rgActive);
 #else
-        fprintf(stderr, "winmac_fsr4: encoded %s (%s)\n", last.c_str(), s.view.backendLabel.c_str());
+        fprintf(stderr, "hayt_fsr4: encoded %s (%s)\n", last.c_str(), s.view.backendLabel.c_str());
 #endif
     }
     // A Metal 4 buffer reports through its commit's feedback, which is the caller's.
     if (!m4) [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status == MTLCommandBufferStatusError)
-            winmac_fsr4_note_cb_error(done.error);
+            hayt_fsr4_note_cb_error(done.error);
     }];
     return 1;
 }
 } // namespace
 
-void winmac_fsr4_invalidate(void) {
+void hayt_fsr4_invalidate(void) {
     std::lock_guard<std::mutex> lock(gate);
     if (active) active->view.invalidate();
 }
 
-int winmac_fsr4_note_cb_error(NSError *error) {
+int hayt_fsr4_note_cb_error(NSError *error) {
     if (gpuFailed.load(std::memory_order_acquire)) return 1;
     if (is_innocent_victim(error)) {
         resetHistory.store(true, std::memory_order_release);
         static std::atomic<unsigned> victimLogs{0};
         if (victimLogs.fetch_add(1) < 8)
-            fprintf(stderr, "winmac_fsr4: ignoring innocent-victim GPU error (%s); resetting history\n",
+            fprintf(stderr, "hayt_fsr4: ignoring innocent-victim GPU error (%s); resetting history\n",
                     error.localizedDescription.UTF8String ?: "unknown");
         return 0;
     }
     if (!gpuFailed.exchange(true, std::memory_order_acq_rel))
-        fprintf(stderr, "winmac_fsr4: disabling after GPU error %s\n",
+        fprintf(stderr, "hayt_fsr4: disabling after GPU error %s\n",
                 error ? (error.localizedDescription.UTF8String ?: "unknown") : "unknown");
     return 1;
 }
 
-static int encode_guarded(id cb, id key, id<MTLDevice> device, bool m4, const WinMacFSR4Frame *f) {
+static int encode_guarded(id cb, id key, id<MTLDevice> device, bool m4, const HaytFSR4Frame *f) {
     std::lock_guard<std::mutex> lock(gate);
-    const char *mode = getenv("WINMAC_FSR4");
+    const char *mode = getenv("HAYT_FSR4");
     if (!mode || !strcmp(mode, "0") || !*mode) {
         if (active) active->view.invalidate();
         return 0;
     }
     if (!f) return skip("missing frame");
-    if (strcmp(mode, "1") && strcmp(mode, "412")) return skip("unknown WINMAC_FSR4 mode");
+    if (strcmp(mode, "1") && strcmp(mode, "412")) return skip("unknown HAYT_FSR4 mode");
     @try {
         try {
             return encode(cb, key, device, m4, *f);
@@ -510,21 +510,21 @@ static int encode_guarded(id cb, id key, id<MTLDevice> device, bool m4, const Wi
     }
 }
 
-int winmac_fsr4_encode_frame(id<MTLCommandBuffer> cb, const WinMacFSR4Frame *f) {
+int hayt_fsr4_encode_frame(id<MTLCommandBuffer> cb, const HaytFSR4Frame *f) {
     return encode_guarded(cb, cb.commandQueue, cb.device, false, f);
 }
 
-int winmac_fsr4_encode_mtl4(id cb4, id key, id<MTLDevice> device, const WinMacFSR4Frame *f) {
+int hayt_fsr4_encode_mtl4(id cb4, id key, id<MTLDevice> device, const HaytFSR4Frame *f) {
     return encode_guarded(cb4, key, device, true, f);
 }
 
-int winmac_fsr4_encode(id<MTLCommandBuffer> cb, id<MTLFXTemporalScaler> scaler, uint64_t flags) {
-    if (!scaler) return winmac_fsr4_encode_frame(cb, nullptr);
+int hayt_fsr4_encode(id<MTLCommandBuffer> cb, id<MTLFXTemporalScaler> scaler, uint64_t flags) {
+    if (!scaler) return hayt_fsr4_encode_frame(cb, nullptr);
     if (scaler.reactiveMaskTexture) {
         std::lock_guard<std::mutex> lock(gate);
         return skip("reactive mask requires the original scaler");
     }
-    WinMacFSR4Frame f = {};
+    HaytFSR4Frame f = {};
     f.owner = (__bridge const void *)scaler;
     f.color = scaler.colorTexture;
     f.depth = scaler.depthTexture;
@@ -557,9 +557,9 @@ int winmac_fsr4_encode(id<MTLCommandBuffer> cb, id<MTLFXTemporalScaler> scaler, 
     f.outputResMV = !!(flags & 2);
     f.jitteredMV = !!(flags & 4);
     f.autoExposure = f.exposure == nil;
-    return winmac_fsr4_encode_frame(cb, &f);
+    return hayt_fsr4_encode_frame(cb, &f);
 }
 SOURCE
 
-mv -f "$tmp/winmac_fsr4.h" "$dest/winmac_fsr4.h"
+mv -f "$tmp/hayt_fsr4.h" "$dest/hayt_fsr4.h"
 mv -f "$tmp/adapter.o" "$out"

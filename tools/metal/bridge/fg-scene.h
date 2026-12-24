@@ -1,9 +1,9 @@
-// Frame generation from the scene without its HUD, in HDR10 on the Metal 4 presenter with WINMAC_METALFX_FG_SETTLE=1 (Apple
+// Frame generation from the scene without its HUD, in HDR10 on the Metal 4 presenter with HAYT_METALFX_FG_SETTLE=1 (Apple
 // family 10; measured on M5 Pro only). The title draws the scene in nits (RG11B10Float), its HUD into a cleared RGBA8
 // layer, the layer over the scene in one draw, and the sum as PQ into the picture presented. With the HUD in the two
 // pictures a made frame takes HUD pixels along with the scene's motion: second icons, pieces of text. So the scene is
 // taken just before the layer goes over it, with the layer's alpha (its coverage), and wmSettle puts the HUD on top.
-// WINMAC_METALFX_FG_SCENE=0 goes without it: the HUD's place is learnt then (wmHudSeen). The passes are known by their
+// HAYT_METALFX_FG_SCENE=0 goes without it: the HUD's place is learnt then (wmHudSeen). The passes are known by their
 // order, formats and sizes in each frame; without them it is the same.
 #pragma once
 
@@ -31,7 +31,7 @@ static NSString *const FG_SCENE_SOURCE =
 static BOOL fg_scene_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("WINMAC_METALFX_FG_SCENE"); on = !e || strcmp(e, "0") != 0; }
+    if (on < 0) { const char *e = getenv("HAYT_METALFX_FG_SCENE"); on = !e || strcmp(e, "0") != 0; }
     if (!on || fg_scene_failed || !fg_scene_out.pq || !mfx_fg_enabled || !fg_project_enabled || fg_project_failed
         || fg_settle_mode() != 1 || !fg_settle_pso) return NO;
     if (!fg_scene_pso) {
@@ -39,7 +39,7 @@ static BOOL fg_scene_on(void)
         id<MTLFunction> f = [[device newLibraryWithSource:FG_SCENE_SOURCE options:nil error:&e] newFunctionWithName:@"wmScene"];
         fg_scene_pso = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
         if (!fg_scene_pso) {
-            fprintf(stderr, "winmac_metal: FG scene: %s\n", e.localizedDescription.UTF8String ?: "not made");
+            fprintf(stderr, "hayt_metal: FG scene: %s\n", e.localizedDescription.UTF8String ?: "not made");
             fg_scene_failed = YES;
         }
     }

@@ -17,14 +17,15 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
     // Measuring scripts (tools/macos).
     "py",
-    // Source patches applied to the Wine WinMac runs on (tools/macos/patches).
+    // Source patches applied to the Wine Hayt runs on (tools/macos/patches).
     "patch",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
-    ".winmac-root",
+    ".hayt-root",
+    "CODEOWNERS",
     "pre-commit",
     "LICENSE",
     "NOTICE",
@@ -34,7 +35,7 @@ const ALLOWED_NAMES: &[&str] = &[
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/winmac-formats/src/bcpack-tables.bin",
+    "crates/hayt-formats/src/bcpack-tables.bin",
     "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (docs/asset-policy.md)",
 )];
 
@@ -176,7 +177,8 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     // Our own C, Objective-C and Metal sources of the native Metal bridge's
     // probes and tests (docs/metal), and only in the two folders they live in.
     let metal_source = (path.starts_with("tools/metal/")
-        || path.starts_with("crates/winmac-metal-proto/tests/metal/"))
+        || path.starts_with("tools/tests/")
+        || path.starts_with("crates/hayt-metal-proto/tests/metal/"))
         && matches!(ext.as_deref(), Some("m" | "c" | "h" | "metal"));
     // The native Mac launcher, its build script and its test are text sources.
     let launcher_source = matches!(
@@ -234,7 +236,45 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
             ));
         }
     }
+    if !readme_art
+        && path != "xtask/src/policy.rs"
+        && let Ok(text) = std::str::from_utf8(content)
+        && let Some(leak) = leaked_local_user_path(text)
+    {
+        problems.push(format!("leaked local user path ({leak})"));
+    }
     problems
+}
+
+/// Detects personal home-directory paths (e.g. `/Users/alice/...`, `C:\Users\alice\...`)
+/// while permitting generic documentation/test placeholders (`you`, `me`, `name`, `user`,
+/// `alice`, `bob`, `test`, `player`, `runner`, `Shared`, `Public`, `<...>`).
+fn leaked_local_user_path(text: &str) -> Option<String> {
+    const SAFE_USERS: &[&str] = &[
+        "you", "your", "yourname", "me", "name", "user", "username", "alice", "bob", "test",
+        "tester", "player", "runner", "shared", "public", "default", "example", "foo", "bar",
+        "admin", "guest", "macos", "hayt", "steamuser", "crossover",
+    ];
+    for prefix in ["/Users/", "C:\\Users\\", "Z:\\Users\\"] {
+        let mut rest = text;
+        while let Some(idx) = rest.find(prefix) {
+            let after = &rest[idx + prefix.len()..];
+            let user: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                .collect();
+            if user.len() >= 2
+                && !user.chars().all(|c| c == '.')
+                && !user.starts_with('<')
+                && !user.starts_with('$')
+                && !SAFE_USERS.contains(&user.to_ascii_lowercase().as_str())
+            {
+                return Some(format!("{prefix}{user}"));
+            }
+            rest = after;
+        }
+    }
+    None
 }
 
 /// Whether a patch has a section that carries a binary change as text,
@@ -356,7 +396,7 @@ mod tests {
         assert!(check("tools/metal/m0/m0metal.m", b"int main() {}\n").is_empty());
         assert!(
             check(
-                "crates/winmac-metal-proto/tests/metal/bridge.metal",
+                "crates/hayt-metal-proto/tests/metal/bridge.metal",
                 b"kernel void k() {}\n"
             )
             .is_empty()
@@ -426,5 +466,21 @@ mod tests {
             table.join(",\n    ")
         );
         assert!(check("src/table.rs", src.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn rejects_leaked_local_user_paths() {
+        assert!(!check("docs/notes.md", b"path=/Users/jdoe99/Downloads/game.exe\n").is_empty());
+        assert!(!check("tools/run.sh", b"Z:\\Users\\jdoe99\\Games\\foo.exe\n").is_empty());
+        assert!(check("docs/notes.md", b"path=/Users/you/Games/title.exe\n").is_empty());
+        assert!(check("docs/notes.md", b"path=/Users/<user>/Games/title.exe\n").is_empty());
+        assert!(check("tools/run.sh", b"path=/Users/$USER/Library/Caches\n").is_empty());
+    }
+
+    #[test]
+    fn rejects_stray_screenshots_outside_docs_images() {
+        assert!(!check("runs/shot.png", b"not-even-binary").is_empty());
+        assert!(!check("tools/bench/capture.jpg", b"not-even-binary").is_empty());
+        assert!(check("docs/images/banner.svg", b"<svg></svg>").is_empty());
     }
 }

@@ -1,0 +1,634 @@
+// Part of Hayt's ARM64 Metal bridge (bridge-resources.h); included in order by bridge.m.
+#pragma once
+#include "tex-census.h"
+#include "heap-pools.h"
+
+// 21: the title's alias pool as a placement heap (HAYT_METAL_ALIAS_SHARE=1, hayt-gpu metal/poolheap.rs). By `op`:
+// 0: the size and alignment a private texture of the description takes in a heap (`size`, `align` out; size 0: not
+//    one a heap can hold);
+// 1: a private placement heap of `size` bytes, made resident (`handle` out), given back when its handle and the
+//    handles of every texture in it are released;
+// 2: a texture of the description placed in `heap` at `offset` (`handle`, `resource_id` out). Metal has two textures
+//    whose ranges overlap share that memory ("implicitly aliased"): what one holds is undefined once the other is
+//    written. The caller keeps the offset on `align` and the range inside the heap.
+static int format_supports_shader_atomic(MTLPixelFormat fmt)
+{
+    switch (fmt) {
+    case MTLPixelFormatR32Uint:
+    case MTLPixelFormatR32Sint:
+        return 1;
+    case MTLPixelFormatRG32Uint:
+    case MTLPixelFormatRG32Sint:
+        return hayt_family(device) >= 1009;
+    default:
+        return 0;
+    }
+}
+
+static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat fmt, NSUInteger samples)
+{
+    const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
+    if (u & kAtomic) {
+        int ok_atomic = 0;
+        if (@available(macOS 14.0, *)) {
+            ok_atomic = samples == 1 && format_supports_shader_atomic(fmt);
+        }
+        if (!ok_atomic) u &= ~kAtomic;
+    }
+    return u;
+}
+
+struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
+static NTSTATUS placed(void *p)
+{
+    struct placed_args *a = p;
+    @autoreleasepool {
+        if (!device) return 0;
+        if (a->op == 1) {
+            MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+            hd.type = MTLHeapTypePlacement;
+            hd.storageMode = MTLStorageModePrivate;
+            hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+            hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+            hd.size = a->size;
+            id<MTLHeap> h = [device newHeapWithDescriptor:hd];
+            if (!h) return 0;
+            h.label = @"alias pool";
+            atomic_fetch_add(&placed_heaps, 1);
+            atomic_fetch_add(&placed_heap_bytes, (long long)h.size);
+            make_resident(h);
+            a->size = h.size;
+            a->handle = hand_out(h);
+            a->ok = 1;
+            return 0;
+        }
+        MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+        d.textureType = (MTLTextureType)a->type;
+        d.pixelFormat = (MTLPixelFormat)a->format;
+        d.width = a->width;
+        d.height = a->height;
+        d.depth = a->depth ? a->depth : 1;
+        d.arrayLength = a->layers ? a->layers : 1;
+        d.mipmapLevelCount = a->levels ? a->levels : 1;
+        d.sampleCount = a->samples ? a->samples : 1;
+        d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        d.storageMode = MTLStorageModePrivate;
+        d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+        d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        MTLSizeAndAlign sa = [device heapTextureSizeAndAlignWithDescriptor:d];
+        a->size = sa.size;
+        a->align = sa.align;
+        if (a->op == 0) { a->ok = sa.size != 0; return 0; }
+        if (a->op != 2 || !a->heap || sa.size == 0 || sa.align == 0) return 0;
+        id<MTLHeap> h = OBJ(a->heap);
+        if (h.type != MTLHeapTypePlacement || a->offset % sa.align || a->offset + sa.size > h.size) return 0;
+        id<MTLTexture> t = [h newTextureWithDescriptor:d offset:a->offset];
+        if (!t) return 0;
+        a->resource_id = t.gpuResourceID._impl;
+        a->handle = hand_out(t);
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// 9: a texture, made resident. `usage` and `storage` are MTLTextureUsage and
+// MTLStorageMode values; `resource_id` is its gpuResourceID for heap entries.
+struct texture_args { u64 type, format, width, height, depth, layers, levels, samples, usage, storage, ok, handle, resource_id; };
+
+static NTSTATUS make_texture(void *p)
+{
+    struct texture_args *a = p;
+    @autoreleasepool {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+        d.textureType = (MTLTextureType)a->type;
+        d.pixelFormat = (MTLPixelFormat)a->format;
+        d.width = a->width;
+        d.height = a->height;
+        d.depth = a->depth ? a->depth : 1;
+        d.arrayLength = a->layers ? a->layers : 1;
+        d.mipmapLevelCount = a->levels ? a->levels : 1;
+        d.sampleCount = a->samples ? a->samples : 1;
+        const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
+        d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        d.storageMode = (MTLStorageMode)a->storage;
+        d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+        d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        id<MTLTexture> t = nil;
+        int pooled = 0;
+        if (a->storage == MTLStorageModePrivate) {
+            t = alloc_private_texture(d);
+            pooled = (t != nil);
+        }
+        if (!t) t = [device newTextureWithDescriptor:d];
+        if (!t && (d.usage & kAtomic)) {
+            static _Atomic uint32_t atomic_fb_warn = 0;
+            if (atomic_fetch_add(&atomic_fb_warn, 1) < 8) {
+                fprintf(stderr, "hayt_metal: make_texture rejected ShaderAtomic fmt=%lu type=%lu %lux%lu; retrying without\n",
+                        (unsigned long)d.pixelFormat, (unsigned long)d.textureType,
+                        (unsigned long)d.width, (unsigned long)d.height);
+            }
+            d.usage &= ~kAtomic;
+            if (a->storage == MTLStorageModePrivate) {
+                t = alloc_private_texture(d);
+                pooled = (t != nil);
+            }
+            if (!t) t = [device newTextureWithDescriptor:d];
+        }
+        if (!t) return 0;
+        if (!pooled) { make_resident(t); atomic_fetch_add(&mem_tex, (long long)t.allocatedSize); }
+        tex_census_note(t, pooled);
+        a->resource_id = t.gpuResourceID._impl;
+        a->handle = hand_out(t);
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// 10: a sampler that heaps can hold. Filters, address modes and the compare
+// function are MTLSampler* values; LOD clamps are float bits.
+struct sampler_args { u64 min, mag, mip, u, v, w, compare, reduction, anisotropy, lod_min, lod_max, lod_bias, border, normalized, ok, handle, resource_id; };
+static NTSTATUS make_sampler(void *p)
+{
+    struct sampler_args *a = p;
+    @autoreleasepool {
+        MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+        d.minFilter = (MTLSamplerMinMagFilter)a->min;
+        d.magFilter = (MTLSamplerMinMagFilter)a->mag;
+        d.mipFilter = (MTLSamplerMipFilter)a->mip;
+        d.sAddressMode = (MTLSamplerAddressMode)a->u;
+        d.tAddressMode = (MTLSamplerAddressMode)a->v;
+        d.rAddressMode = (MTLSamplerAddressMode)a->w;
+        d.compareFunction = (MTLCompareFunction)a->compare;
+        if (a->reduction) {
+            if (@available(macOS 26.0, *)) {
+                d.reductionMode = (MTLSamplerReductionMode)a->reduction;
+            }
+        }
+        d.maxAnisotropy = a->anisotropy ? a->anisotropy : 1;
+        float lod_min, lod_max;
+        uint32_t bits = (uint32_t)a->lod_min;
+        memcpy(&lod_min, &bits, 4);
+        bits = (uint32_t)a->lod_max;
+        memcpy(&lod_max, &bits, 4);
+        if (!(lod_min >= 0.0f)) lod_min = 0.0f;
+        if (!(lod_max >= lod_min)) lod_max = lod_min;
+        d.lodMinClamp = lod_min;
+        d.lodMaxClamp = lod_max;
+#if HAYT_HAVE_MTL4
+        if (native_lod_bias_on() && a->lod_bias) {
+            if (@available(macOS 26.0, *)) {
+                float lb = 0.0f;
+                uint32_t lb_bits = (uint32_t)a->lod_bias;
+                memcpy(&lb, &lb_bits, 4);
+                if (isfinite(lb)) {
+                    if (lb < -16.0f) lb = -16.0f;
+                    else if (lb > 15.999f) lb = 15.999f;
+                    d.lodBias = lb;
+                }
+            }
+        }
+#endif
+        d.borderColor = (MTLSamplerBorderColor)a->border;
+        d.normalizedCoordinates = a->normalized != 0;
+        d.supportArgumentBuffers = YES;
+        id<MTLSamplerState> s = [device newSamplerStateWithDescriptor:d];
+        if (!s) return 0;
+        a->resource_id = s.gpuResourceID._impl;
+        a->handle = hand_out(s);
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// 11: copies bytes between PE memory and a region of a shared texture on the
+// CPU: `write` 1 uploads from `memory`, 0 reads into it. For tests and shots;
+// the GPU must not be using the texture.
+struct region_args { u64 texture, write, level, slice, x, y, z, width, height, depth, memory, row_bytes, image_bytes, ok; };
+static NTSTATUS texture_region(void *p)
+{
+    struct region_args *a = p;
+    @autoreleasepool {
+        id<MTLTexture> t = OBJ(a->texture);
+        MTLRegion r = MTLRegionMake3D(a->x, a->y, a->z, a->width, a->height, a->depth ? a->depth : 1);
+        if (a->write)
+            [t replaceRegion:r mipmapLevel:a->level slice:a->slice withBytes:(const void *)(uintptr_t)a->memory
+                 bytesPerRow:a->row_bytes bytesPerImage:a->image_bytes];
+        else
+            [t getBytes:(void *)(uintptr_t)a->memory bytesPerRow:a->row_bytes bytesPerImage:a->image_bytes
+                fromRegion:r mipmapLevel:a->level slice:a->slice];
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// 14: a view of a texture in another format, type, range of levels and
+// slices, or channel order (`swizzle`: MTLTextureSwizzle red, green, blue,
+// alpha in bytes 0-3; 0 keeps the identity).
+struct view_args { u64 texture, format, type, level, levels, slice, slices, swizzle, ok, handle, resource_id; };
+static NTSTATUS make_view(void *p)
+{
+    struct view_args *a = p;
+    @autoreleasepool {
+        id<MTLTexture> t = OBJ(a->texture);
+        MTLTextureSwizzleChannels s = MTLTextureSwizzleChannelsDefault;
+        if (a->swizzle)
+            s = MTLTextureSwizzleChannelsMake(a->swizzle & 0xff, a->swizzle >> 8 & 0xff, a->swizzle >> 16 & 0xff, a->swizzle >> 24 & 0xff);
+        id<MTLTexture> v = [t newTextureViewWithPixelFormat:(MTLPixelFormat)a->format textureType:(MTLTextureType)a->type
+                                                     levels:NSMakeRange(a->level, a->levels)
+                                                     slices:NSMakeRange(a->slice, a->slices)
+                                                    swizzle:s];
+        if (!v) return 0;
+        a->resource_id = v.gpuResourceID._impl;
+        a->handle = hand_out(v);
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// 15: a typed buffer view: a texture buffer of `width` texels of `format`
+// over `buffer` from byte `offset` (16-byte aligned), read and written by
+// shaders. The converter takes a typed view's heap entry as {address,
+// the texture buffer's resource id, length}; it applies no element offset
+// of its own, so the view starts where the title's does.
+struct buffer_view_args { u64 buffer, offset, width, format, bytes_per_texel, ok, handle, resource_id; };
+static NTSTATUS make_buffer_view(void *p)
+{
+    struct buffer_view_args *a = p;
+    @autoreleasepool {
+        id<MTLBuffer> b = OBJ(a->buffer);
+        MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
+        if (@available(macOS 14.0, *)) {
+            if (format_supports_shader_atomic((MTLPixelFormat)a->format))
+                usage |= kAtomic;
+        }
+        MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:(MTLPixelFormat)a->format
+                                                                                         width:a->width
+                                                                               resourceOptions:b.resourceOptions
+                                                                                         usage:usage];
+        id<MTLTexture> t = [b newTextureWithDescriptor:d offset:a->offset bytesPerRow:a->width * a->bytes_per_texel];
+        if (!t && (usage & kAtomic)) {
+            d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            t = [b newTextureWithDescriptor:d offset:a->offset bytesPerRow:a->width * a->bytes_per_texel];
+        }
+        if (!t) return 0;
+        a->resource_id = t.gpuResourceID._impl;
+        a->handle = hand_out(t);
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// Shared buffer heap pool for PhysicalHeap sections, staging chunks, and
+// shadow slabs <= 32 MiB (64 KiB aligned). Smaller buffer heaps fragment
+// less and empty out sooner when pager steps or idle staging chunks are
+// released. HAYT_METAL_BUF_HEAP_MB overrides (default 256, clamped 32..256).
+static const NSUInteger BUF_HEAP_MAX_ALLOC = 32ull << 20;
+static NSUInteger buf_heap_bytes(void)
+{
+    static NSUInteger v;
+    if (!v) {
+        const char *e = getenv("HAYT_METAL_BUF_HEAP_MB");
+        int mb = e ? atoi(e) : 256;
+        if (mb <= 0) mb = 256;
+        v = (NSUInteger)(mb < 32 ? 32 : mb > 256 ? 256 : mb) << 20;
+    }
+    return v;
+}
+
+// 16: allocates a shared, untracked Metal buffer of `len` bytes (zeroed) for
+// backing a physical-page section, made resident (directly or via its heap).
+// With `ok` 2 on the way in (HAYT_METAL_ALIAS_LAZY, as call 4 has it for wraps): a buffer of its own, in no
+// heap and not resident, so that a page of it nothing writes does not exist; call 17 makes it resident.
+// With ok=3 the GPU writes all consumed bytes before use. Older bridges
+// treat this as an ordinary resident buffer and still clear it.
+struct new_buffer_args { u64 len, ok, handle, gpu, cpu; };
+static NTSTATUS make_buffer(void *p)
+{
+    struct new_buffer_args *a = p;
+    @autoreleasepool {
+        if (a->len == 0) return 0;
+        int deferred = a->ok == 2;
+        int blit_scratch = a->ok == 3;
+        a->ok = 0;
+        MTLResourceOptions opts = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> b = nil;
+        int pooled = 0;
+        // Suballocate 64 KiB-multiple sections up to 32 MiB from shared heaps
+        // (256 MiB default, configurable via HAYT_METAL_BUF_HEAP_MB); verify
+        // 16 KiB page alignment required by mach_vm_remap.
+        if (!deferred && a->len <= BUF_HEAP_MAX_ALLOC && (a->len & 0xffffull) == 0) {
+            NSUInteger heap_bytes = buf_heap_bytes();
+            MTLSizeAndAlign sa = [device heapBufferSizeAndAlignWithLength:a->len options:opts];
+            if (sa.size > 0 && sa.size <= heap_bytes) {
+                os_unfair_lock_lock(&buf_heap_lock);
+                if (!buf_heaps) buf_heaps = [NSMutableArray new];
+                NSUInteger count = buf_heaps.count;
+                for (NSUInteger k = 0; k < count; k++) {
+                    id<MTLHeap> h = buf_heaps[k];
+                    if ([h maxAvailableSizeWithAlignment:sa.align] >= sa.size) {
+                        id<MTLBuffer> cand = [h newBufferWithLength:a->len options:opts];
+                        if (cand && ((uintptr_t)cand.contents & 0x3fffull) == 0) {
+                            b = cand;
+                            pooled = 1;
+                            break;
+                        }
+                    }
+                }
+                if (!b) {
+                    { NSUInteger kp[3]; keep_heaps(kp); prune_heap_pool_locked(buf_heaps, kp[2]); }
+                    MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+                    hd.type = MTLHeapTypeAutomatic;
+                    hd.storageMode = MTLStorageModeShared;
+                    hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+                    hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+                    hd.size = heap_bytes;
+                    id<MTLHeap> h = [device newHeapWithDescriptor:hd];
+                    if (h) {
+                        make_resident(h);
+                        [buf_heaps addObject:h];
+                        id<MTLBuffer> cand = [h newBufferWithLength:a->len options:opts];
+                        if (cand && ((uintptr_t)cand.contents & 0x3fffull) == 0) {
+                            b = cand;
+                            pooled = 1;
+                        }
+                    }
+                }
+                os_unfair_lock_unlock(&buf_heap_lock);
+            }
+        }
+        if (pooled) {
+            // Reused heap regions are not guaranteed zeroed by Metal.
+            if (!blit_scratch) memset(b.contents, 0, a->len);
+        } else {
+            b = [device newBufferWithLength:a->len options:opts];
+            if (!b) return 0;
+            atomic_fetch_add(&mem_buf, (long long)a->len);
+            if (!deferred) make_resident(b);
+        }
+        a->handle = hand_out(b);
+        a->gpu = b.gpuAddress;
+        a->cpu = (u64)(uintptr_t)b.contents;
+        a->ok = 1;
+    }
+    return 0;
+}
+
+// HAYT_METAL_CPU_TIMES=1: the time every call into this library takes on the calling thread, summed per
+// entry and printed every 5 s with the call counts (threads overlap, so the sums can pass the wall time).
+// For finding where a frame's CPU time goes when the GPU time does not explain it; off by default.
+#define CT_N 19
+static const char *const ct_names[CT_N] = { "init", "nop", "layer", "present", "wrap", "release", "pipeline", "submit", "wait", "texture", "sampler",
+    "tex_region", "graphics", "depth", "view", "buffer_view", "buffer", "resident", "panel" };
+static _Atomic u64 ct_ns[CT_N], ct_calls[CT_N], ct_last;
+static void ct_note(int i, u64 ns)
+{
+    atomic_fetch_add(&ct_ns[i], ns);
+    atomic_fetch_add(&ct_calls[i], 1);
+    u64 now = now_ns(), last = atomic_load(&ct_last);
+    if (!last) { atomic_compare_exchange_strong(&ct_last, &last, now); return; }
+    if (now - last < 5000000000ull || !atomic_compare_exchange_strong(&ct_last, &last, now)) return;
+    char line[4096]; int n = snprintf(line, sizeof line, "hayt_metal: cpu in calls (5 s):");
+    for (int k = 0; k < CT_N; k++) {
+        u64 t = atomic_exchange(&ct_ns[k], 0), c = atomic_exchange(&ct_calls[k], 0);
+        if (c && k != 8 && n < (int)sizeof line - 60) n += snprintf(line + n, sizeof line - n, " %s %llu ms/%llu", ct_names[k], t / 1000000, c);
+        else if (c && k == 8 && n < (int)sizeof line - 60) n += snprintf(line + n, sizeof line - n, " (wait %llu ms/%llu)", t / 1000000, c);
+    }
+    n += snprintf(line + n, sizeof line - n, " | wrap split: protect %llu ms newbuffer %llu ms resident %llu ms",
+                  atomic_exchange(&wrap_split_ns[0], 0) / 1000000, atomic_exchange(&wrap_split_ns[1], 0) / 1000000, atomic_exchange(&wrap_split_ns[2], 0) / 1000000);
+    n += snprintf(line + n, sizeof line - n, " | residency: lock wait %llu ms/%llu add %llu ms/%llu commit %llu ms/%llu bg commit %llu ms/%llu",
+                  atomic_exchange(&rs_ns[0], 0) / 1000000, atomic_exchange(&rs_n[0], 0), atomic_exchange(&rs_ns[1], 0) / 1000000, atomic_exchange(&rs_n[1], 0),
+                  atomic_exchange(&rs_ns[2], 0) / 1000000, atomic_exchange(&rs_n[2], 0),
+                  atomic_exchange(&rs_ns[3], 0) / 1000000, atomic_exchange(&rs_n[3], 0));
+    n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
+                  atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
+    n += snprintf(line + n, sizeof line - n, " | indirect dispatches: direct %llu clamped %llu in %llu clamp batches, %llu encoders ended for a direct one (%llu switch only)",
+                  atomic_exchange(&ind_direct, 0), atomic_exchange(&ind_clamped, 0), atomic_exchange(&ind_clamp_batches, 0), atomic_exchange(&ind_direct_splits, 0),
+                  atomic_exchange(&ind_switch_splits, 0));
+    n += snprintf(line + n, sizeof line - n, " | encoders: compute %llu blit %llu (copy %llu fill %llu upload %llu copytex %llu download %llu clearuav %llu)",
+                  atomic_exchange(&enc_compute, 0), atomic_exchange(&enc_blit, 0), atomic_exchange(&cmd_copy, 0), atomic_exchange(&cmd_fill, 0),
+                  atomic_exchange(&cmd_upload, 0), atomic_exchange(&cmd_copytex, 0), atomic_exchange(&cmd_download, 0), atomic_exchange(&cmd_clearuav, 0));
+    n += snprintf(line + n, sizeof line - n, " | passes %llu adjacent %llu same-targets %llu mergeable %llu (barrier between %llu: same-targets %llu mergeable %llu)",
+                  atomic_exchange(&bp_passes, 0), atomic_exchange(&bp_pairs, 0), atomic_exchange(&bp_same, 0), atomic_exchange(&bp_merge, 0), atomic_exchange(&bp_bar, 0),
+                  atomic_exchange(&bp_bar_same, 0), atomic_exchange(&bp_bar_merge, 0));
+    n += snprintf(line + n, sizeof line - n, " | gpu busy %llu ms idle %llu ms (gaps>1ms %llu ms/%llu) in %llu CBs",
+                  atomic_exchange(&gap_busy_ns, 0) / 1000000, atomic_exchange(&gap_idle_ns, 0) / 1000000,
+                  atomic_exchange(&gap_big_ns, 0) / 1000000, atomic_exchange(&gap_big_n, 0), atomic_exchange(&gap_cbs, 0));
+    snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
+             atomic_exchange(&gap_late_ns, 0) / 1000000, atomic_exchange(&scratch_skips, 0), atomic_exchange(&scratch_saved, 0) / 1024);
+    fprintf(stderr, "%s\n", line);
+}
+// HAYT_METAL_COMMIT_LOG=1 (with HAYT_METAL_HITCH_MS): a line for each call of 5 ms or more but the wait for a
+// serial (its number, ms, when it ended in the commits' clock, its thread), to set beside the long commits.
+static int call_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = commit_lines_on() && getenv("HAYT_METAL_COMMIT_LOG") != NULL;
+    return on;
+}
+#define CT(i, fn) static NTSTATUS fn##_ct(void *p) { int lg = call_log_on(); if (!ct_on() && !lg && !(i == 5 && pace_on())) return fn(p); u64 t = now_ns(); NTSTATUS r = fn(p); \
+    u64 d = now_ns() - t; if (ct_on()) ct_note(i, d); if (i == 5 && pace_on()) pace_note(&pace_release, d); \
+    if (lg && i != 8 && d >= 5000000ull) fprintf(stderr, "hayt_metal: call %d %.2f %.2f %u\n", i, d / 1e6, tl_now() * 1e3, pthread_mach_thread_np(pthread_self())); \
+    return r; }
+CT(0, init) CT(1, nop) CT(2, make_layer) CT(3, present) CT(4, wrap) CT(5, release_handle) CT(6, make_pipeline) CT(7, submit) CT(8, wait_serial)
+CT(9, make_texture) CT(10, make_sampler) CT(11, texture_region) CT(12, make_graphics) CT(13, make_depth) CT(14, make_view) CT(15, make_buffer_view)
+CT(16, make_buffer) CT(17, resident) CT(18, panel)
+
+struct thread_qos_args {
+    u64 qos_class;
+    u64 relative;
+    u64 rt_period_ns;
+    u64 rt_comp_ns;
+    u64 rt_constraint_ns;
+    u64 ok;
+    u64 qos_rc;
+    u64 rt_kr;
+};
+
+static NTSTATUS set_thread_qos(void *p)
+{
+    struct thread_qos_args *a = p;
+    int rc = pthread_set_qos_class_self_np((qos_class_t)a->qos_class, (int)(int64_t)a->relative);
+    a->qos_rc = (u64)(int64_t)rc;
+    a->rt_kr = 0;
+    int ok = (rc == 0);
+    if (a->rt_period_ns > 0) {
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        double ns_to_abs = (double)tb.denom / (double)tb.numer;
+        thread_time_constraint_policy_data_t tc;
+        tc.period = (uint32_t)((double)a->rt_period_ns * ns_to_abs);
+        tc.computation = (uint32_t)((double)a->rt_comp_ns * ns_to_abs);
+        tc.constraint = (uint32_t)((double)a->rt_constraint_ns * ns_to_abs);
+        tc.preemptible = 1;
+        kern_return_t kr = thread_policy_set(
+            pthread_mach_thread_np(pthread_self()),
+            THREAD_TIME_CONSTRAINT_POLICY,
+            (thread_policy_t)&tc,
+            THREAD_TIME_CONSTRAINT_POLICY_COUNT
+        );
+        a->rt_kr = (u64)(int64_t)kr;
+        if (kr == KERN_SUCCESS) ok = 1;
+    } else if (!ok && a->qos_class != 0 && a->qos_class != QOS_CLASS_DEFAULT) {
+        thread_precedence_policy_data_t prec;
+        prec.importance = (a->qos_class > QOS_CLASS_DEFAULT) ? 31
+            : (a->qos_class <= QOS_CLASS_BACKGROUND) ? -31 : -15;
+        kern_return_t kr = thread_policy_set(
+            pthread_mach_thread_np(pthread_self()),
+            THREAD_PRECEDENCE_POLICY,
+            (thread_policy_t)&prec,
+            THREAD_PRECEDENCE_POLICY_COUNT
+        );
+        a->rt_kr = (u64)(int64_t)kr;
+        if (kr == KERN_SUCCESS) ok = 1;
+    }
+    a->ok = ok ? 1 : 0;
+    return 0;
+}
+
+// 22: Metal acceleration structures (HAYT_METAL_RT, crates/hayt-gpu/src/metal/rt.rs). Original Mac work.
+//   op 0: the sizes of `count` descriptions at `descs` (struct rt_desc each: a bottom level's `count` geometries of
+//         RT_GEOMETRY_WORDS words at `geometries`, or a top level of at most `count` indirect instances): the
+//         structure's bytes, its build's scratch and a refit's scratch. `ok` 0 on a device with no ray tracing.
+//   op 1: a structure of `size` bytes, of its own (in no heap) and resident: `handle` and its `resource_id`, which an
+//         indirect instance or a shader's header names it by. It is released by entry 5 like any handle.
+struct rt_desc { u64 top, count, geometries, usage, size, scratch, refit_scratch; };
+struct structure_args { u64 op, count, descs, size, ok, handle, resource_id; };
+static NTSTATUS structure(void *p)
+{
+    struct structure_args *a = p;
+    a->ok = 0;
+    @autoreleasepool {
+        if (!device || !device.supportsRaytracing) return 0;
+        if (a->op == 0) {
+            struct rt_desc *d = (struct rt_desc *)(uintptr_t)a->descs;
+            for (u64 i = 0; i < a->count; i++) {
+                MTLAccelerationStructureSizes sizes;
+#if HAYT_HAVE_MTL4
+                if (!mtl4_rt_sizes_try(d[i].top, d[i].count, (const u64 *)(uintptr_t)d[i].geometries, d[i].usage, &sizes))
+#endif
+                {
+                    MTLAccelerationStructureDescriptor *desc = d[i].top
+                        ? (MTLAccelerationStructureDescriptor *)rt_top(0, 0, 0, 0, d[i].count, d[i].usage)
+                        : (MTLAccelerationStructureDescriptor *)rt_bottom((const u64 *)(uintptr_t)d[i].geometries, d[i].count, d[i].usage | 0x200, 0);
+                    sizes = [device accelerationStructureSizesWithDescriptor:desc];
+                }
+                d[i].size = sizes.accelerationStructureSize;
+                d[i].scratch = sizes.buildScratchBufferSize;
+                d[i].refit_scratch = sizes.refitScratchBufferSize;
+            }
+            a->ok = 1;
+        } else if (a->op == 1 && a->size) {
+            id<MTLAccelerationStructure> made = alloc_private_as(a->size);
+            if (!made) {
+                made = [device newAccelerationStructureWithSize:a->size];
+                if (!made) return 0;
+                make_resident(made);
+            }
+            a->resource_id = made.gpuResourceID._impl;
+            a->handle = hand_out(made);
+            a->ok = 1;
+        }
+    }
+    return 0;
+}
+
+// 23: the mouse look's input since the last call (`install_mouse_monitor_main`): relative
+// motion and scroll summed, buttons held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is
+// captured; and the click's trackpad pressure (HAYT_TRACKPAD_PRESSURE): its last pressure 0..1 and stage, and
+// `pressure_seen` 1 once this click had a pressure event, `pressure_capable` 1 when its mouse down came from a pressure
+// device. `ok` 0 until the window's monitor is in.
+struct poll_mouse_args { double dx, dy, scroll_y, pressure; u64 buttons, captured, stage, pressure_seen, pressure_capable, ok; };
+static NTSTATUS poll_mouse(void *p)
+{
+    struct poll_mouse_args *a = p;
+    os_unfair_lock_lock(&mouse_lock);
+    a->dx = mouse_dx;
+    a->dy = mouse_dy;
+    a->scroll_y = mouse_scroll_y;
+    a->buttons = (u64)(mouse_held | mouse_pressed);
+    a->captured = (u64)mouse_captured;
+    a->pressure = press_pressure;
+    a->stage = (u64)(press_stage > 0 ? press_stage : 0);
+    a->pressure_seen = (u64)press_seen;
+    a->pressure_capable = (u64)press_capable;
+    mouse_dx = 0.0;
+    mouse_dy = 0.0;
+    mouse_scroll_y = 0.0;
+    mouse_pressed = 0;
+    os_unfair_lock_unlock(&mouse_lock);
+    a->ok = mouse_monitor_installed ? 1 : 0;
+    return 0;
+}
+
+// Entry 24, called after offline pipeline workers have joined.
+static NTSTATUS flush_archive(void *p)
+{
+    @autoreleasepool {
+        u64 *out = p;
+        flush_all_archives();
+        u64 hits = atomic_load(&archive_hits);
+        u64 added = atomic_load(&archive_added);
+        u64 failed = atomic_load(&archive_add_failures) + atomic_load(&archive_save_failures) + atomic_load(&archive_rename_failures);
+        u64 shards = atomic_load(&archive_shards_written);
+        out[0] = hits;
+        out[1] = added;
+        out[2] = failed;
+        out[3] = (hits > 0 || shards > 0 || (added > 0 && failed == 0)) ? 1 : 0;
+    }
+    return 0;
+}
+
+// Entry 25: binary archive and compiler summary (optional flush).
+struct archive_stats_args { u64 flush, enabled, hits, misses, shards_loaded, shards_written, add_failures, save_failures, rename_failures, compiler_mtl4; };
+static NTSTATUS archive_stats(void *p)
+{
+    @autoreleasepool {
+        struct archive_stats_args *a = p;
+        if (a->flush) flush_all_archives();
+        a->enabled = archive_write_enabled();
+        a->hits = atomic_load(&archive_hits);
+        a->misses = atomic_load(&archive_misses);
+        a->shards_loaded = atomic_load(&archive_shards_loaded);
+        a->shards_written = atomic_load(&archive_shards_written);
+        a->add_failures = atomic_load(&archive_add_failures);
+        a->save_failures = atomic_load(&archive_save_failures);
+        a->rename_failures = atomic_load(&archive_rename_failures);
+        a->compiler_mtl4 = mtl4_compiler_active ? 1 : 0;
+    }
+    return 0;
+}
+
+__attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
+    init_ct,
+    nop_ct,
+    make_layer_ct,
+    present_ct,
+    wrap_ct,
+    release_handle_ct,
+    make_pipeline_ct,
+    submit_ct,
+    wait_serial_ct,
+    make_texture_ct,
+    make_sampler_ct,
+    texture_region_ct,
+    make_graphics_ct,
+    make_depth_ct,
+    make_view_ct,
+    make_buffer_view_ct,
+    make_buffer_ct,
+    resident_ct,
+    panel_ct,
+    set_thread_qos,
+    memory,
+    placed,
+    structure,
+    poll_mouse,
+    flush_archive,
+    wm_dualsense_call,
+    archive_stats,
+    bridge_vm_remap,
+    vm_detach,
+    host_memory,
+    hdr_display,
+};

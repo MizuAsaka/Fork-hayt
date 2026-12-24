@@ -1,5 +1,5 @@
 #pragma once
-// Opt-in multi-MTLResidencySet partitioning (WINMAC_METAL_RESIDENCY_PARTITION=1).
+// Opt-in multi-MTLResidencySet partitioning (HAYT_METAL_RESIDENCY_PARTITION=1).
 // When off (default), uses a single residency set (res_buckets[0], aliased by `residency`)
 // with behavior identical to the legacy single-set path.
 // When on, partitions allocations across 3 independent sets with independent locks:
@@ -31,7 +31,7 @@ static int res_partition_on(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("WINMAC_METAL_RESIDENCY_PARTITION");
+        const char *e = getenv("HAYT_METAL_RESIDENCY_PARTITION");
         v = (e && strcmp(e, "1") == 0) ? 1 : 0;
     }
     return v;
@@ -87,7 +87,7 @@ static void keep_resident_set(id<MTLResidencySet> set)
     u64 w = atomic_load(&keep_worst);
     while (d > w && !atomic_compare_exchange_weak(&keep_worst, &w, d)) {}
     if (commit_lines_on() && d >= 20000000ull)
-        fprintf(stderr, "winmac_metal: residency request %.0f ms\n", d / 1e6);
+        fprintf(stderr, "hayt_metal: residency request %.0f ms\n", d / 1e6);
 }
 
 static void keep_resident_all(void)
@@ -162,7 +162,7 @@ static _Atomic int res_pending, res_ready;
 static void *res_worker(void *arg)
 {
     (void)arg;
-    pthread_setname_np("winmac-residency");
+    pthread_setname_np("hayt-residency");
     for (;;) {
         dispatch_semaphore_wait(res_sem, DISPATCH_TIME_FOREVER);
         usleep(2000);
@@ -177,7 +177,7 @@ static void *res_worker(void *arg)
 static void res_kick(void)
 {
     static int async = -1;
-    if (async < 0) { const char *e = getenv("WINMAC_METAL_ASYNC_RESIDENCY"); async = e && strcmp(e, "0") != 0; }
+    if (async < 0) { const char *e = getenv("HAYT_METAL_ASYNC_RESIDENCY"); async = e && strcmp(e, "0") != 0; }
     if (!async) return;
     if (atomic_exchange(&res_pending, 1)) return;
     static _Atomic int started;
@@ -287,14 +287,14 @@ static void unresident(id<MTLAllocation> allocation)
 
 static int residency_init_sets(void)
 {
-    static const char *const labels[RES_BUCKET_MAX] = { "winmac", "winmac-wraps", "winmac-transient" };
+    static const char *const labels[RES_BUCKET_MAX] = { "hayt", "hayt-wraps", "hayt-transient" };
     static const NSUInteger caps[RES_BUCKET_MAX] = { 4096, 4096, 128 };
     int n = res_bucket_count();
     for (int i = 0; i < n; i++) {
         res_buckets[i].lock = OS_UNFAIR_LOCK_INIT;
         res_buckets[i].pend_lock = OS_UNFAIR_LOCK_INIT;
         MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
-        rd.label = [NSString stringWithUTF8String:(n > 1 && i == 0) ? "winmac-static" : labels[i]];
+        rd.label = [NSString stringWithUTF8String:(n > 1 && i == 0) ? "hayt-static" : labels[i]];
         rd.initialCapacity = (n > 1 && i == 0) ? 512 : caps[i];
         NSError *e = nil;
         res_buckets[i].set = [device newResidencySetWithDescriptor:rd error:&e];
@@ -303,7 +303,7 @@ static int residency_init_sets(void)
     }
     residency = res_buckets[0].set;
     if (n > 1) {
-        fprintf(stderr, "winmac_metal: partitioned residency sets active (WINMAC_METAL_RESIDENCY_PARTITION=1: static, wraps, transient)\n");
+        fprintf(stderr, "hayt_metal: partitioned residency sets active (HAYT_METAL_RESIDENCY_PARTITION=1: static, wraps, transient)\n");
     }
     return 1;
 }
@@ -317,7 +317,7 @@ static void residency_attach_m3_queue(id<MTLCommandQueue> q)
     }
 }
 
-#if WINMAC_HAVE_MTL4
+#if HAYT_HAVE_MTL4
 static void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
 {
     if (!q || detach_on()) return;

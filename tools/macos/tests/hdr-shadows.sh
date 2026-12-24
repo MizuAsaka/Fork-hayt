@@ -1,5 +1,5 @@
 #!/bin/sh
-# WINMAC_HDR_SHADOWS (tools/metal/bridge/hdr.h): dark light is lifted, bright light and black stay, darker never ends up brighter, the
+# HAYT_HDR_SHADOWS (tools/metal/bridge/hdr.h): dark light is lifted, bright light and black stay, darker never ends up brighter, the
 # colour is kept, and without the switch the picture is the one from before. The bridge's own shader on a ramp of grey and of a warm colour.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -29,7 +29,7 @@ int main(void) { @autoreleasepool {
     for (int i = 0; i < N; i++) for (int k = 0; k < 3; k++) in[i][k] = pq(nits(i) / 1e4), in[N + i][k] = pq(nits(i) * warm[k] / 1e4);
     const char *lifts[3] = { "0", "1.5", "4" };
     for (int s = 0; s < 3; s++) {
-        setenv("WINMAC_HDR_SHADOWS", lifts[s], 1);
+        setenv("HAYT_HDR_SHADOWS", lifts[s], 1);
         id<MTLLibrary> l = hdr_library(@"kernel void ramp(device const float4 *a [[buffer(0)]], device float4 *b [[buffer(1)]], uint i [[thread_position_in_grid]]) { b[i] = float4(out_colour(a[i].xyz), 1); }", 0, &e);
         if (!l) { NSLog(@"%@", e); return 1; }
         id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:[l newFunctionWithName:@"ramp"] error:&e]; assert(p);

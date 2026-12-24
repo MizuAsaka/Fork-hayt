@@ -18,13 +18,13 @@ struct UpdateTests {
         let json = """
         {"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[
             {"name":"other","digest":"wrong"},
-            {"name":"WinMac-v1.2.3-macOS-arm64.zip","digest":"sha256:example"}]}
+            {"name":"Hayt-v1.2.3-macOS-arm64.zip","digest":"sha256:example"}]}
         """
         let update = try JSONDecoder().decode(Release.self, from: Data(json.utf8))
         precondition(update.digest == "sha256:example")
         let tags = "a\trefs/tags/v0.1.9\nb\trefs/tags/v0.1.10\nc\trefs/tags/v0.2.0-beta\nd\trefs/tags/v9x\n"
-        let mirrored = Release.newest(lsRemote: tags, mirror: "https://mirror.invalid/WinMac.git")
-        precondition(mirrored?.tag_name == "v0.1.10" && mirrored?.mirror == "https://mirror.invalid/WinMac.git")
+        let mirrored = Release.newest(lsRemote: tags, mirror: "https://mirror.invalid/Hayt.git")
+        precondition(mirrored?.tag_name == "v0.1.10" && mirrored?.mirror == "https://mirror.invalid/Hayt.git")
         precondition(Release.newest(lsRemote: "", mirror: "x") == nil)
         precondition(update.mirror == nil)
     }

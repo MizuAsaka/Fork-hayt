@@ -20,7 +20,7 @@ static BOOL replay_outside_tree(NSString *path)
     BOOL directory = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:dir isDirectory:&directory] || !directory) return NO;
     while (dir.length > 1) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:[dir stringByAppendingPathComponent:@".winmac-root"]])
+        if ([[NSFileManager defaultManager] fileExistsAtPath:[dir stringByAppendingPathComponent:@".hayt-root"]])
             return NO;
         dir = dir.stringByDeletingLastPathComponent;
     }

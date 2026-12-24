@@ -2,8 +2,8 @@
 # Compile the production shader directly from the Metal bridge, without Wine.
 set -eu
 cd "$(dirname "$0")/../../.."
-bridge=tools/macos/metal-bridge.sh
-bin=$(mktemp -t winmac-fg-snapshot)
+bridge=tools/macos/build-build-metal-bridge.sh
+bin=$(mktemp -t hayt-fg-snapshot)
 trap 'unlink "$bin"' EXIT
 {
     cat <<'HEAD'
@@ -95,7 +95,7 @@ int main(void) {
         queue = [device newCommandQueue];
         assert(queue);
         puts(device.name.UTF8String);
-        setenv("WINMAC_METALFX_FG_SAFE_MATH", "1", 0);
+        setenv("HAYT_METALFX_FG_SAFE_MATH", "1", 0);
         assert(mfx_fg_snap_pipeline(1) && mfx_fg_snap_pipeline(0));
         check_motion();
     }

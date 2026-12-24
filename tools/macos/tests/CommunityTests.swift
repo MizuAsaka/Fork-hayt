@@ -12,16 +12,16 @@ struct CommunityTests {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
         let file = dir.appendingPathComponent("graphics.json")
-        let suite = "winmac.test." + UUID().uuidString
+        let suite = "hayt.test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let profile = try LaunchProfile()
-        let output = "WINMAC_OUTPUT"
-        let fg = "WINMAC_METALFX_FG"
+        let output = "HAYT_OUTPUT"
+        let fg = "HAYT_METALFX_FG"
         var local = Settings(exe: "/private/game.exe", folder: "/private", profile: "/private/game.toml", keepLog: true)
-        local.values = [wineRuntime.id: "arm64-fex", "WINMAC_KEYMAP": "xbox", "WINMAC_MOUSE_SENS": "2",
-                        "WINMAC_DUALSENSE": "1", "WINMAC_SETTINGS_MENU": "0", "WINMAC_PRIVATE": "secret", fg: "0"]
-        local.extra = ["WINMAC_WINE_PATH": "/private/wine", "WINMAC_HOTKEY": "F2", "WINMAC_SECRET": "secret"]
+        local.values = [wineRuntime.id: "arm64-fex", "HAYT_KEYMAP": "xbox", "HAYT_MOUSE_SENS": "2",
+                        "HAYT_DUALSENSE": "1", "HAYT_SETTINGS_MENU": "0", "HAYT_PRIVATE": "secret", fg: "0"]
+        local.extra = ["HAYT_WINE_PATH": "/private/wine", "HAYT_HOTKEY": "F2", "HAYT_SECRET": "secret"]
         let original = try JSONEncoder().encode(local)
         defaults.set(original, forKey: profile.key)
         var source = Settings()
@@ -55,7 +55,7 @@ struct CommunityTests {
         }
         // Disabled choices can still have old values in Settings, but cannot be set by a file.
         var dormant = local
-        dormant.values["WINMAC_METALFX_FG_CLEAN"] = "1"
+        dormant.values["HAYT_METALFX_FG_CLEAN"] = "1"
         dormant.values[upscaler.id] = "fsr4-lite"
         try ConfigFile.export(dormant, to: file)
         let active = try preview(ConfigFile.read(file))
@@ -67,20 +67,20 @@ struct CommunityTests {
             fails { _ = try parse(bad) }
         }
         for key in ConfigMapping.personal.union(ConfigMapping.machine).union(local.extra.keys)
-            .union(["WINMAC_PRIVATE", "WINMAC_DIAGNOSTICS", "WINMAC_SETTINGS_MENU", "extra", "folder", "profile", "keepLog"]) {
+            .union(["HAYT_PRIVATE", "HAYT_DIAGNOSTICS", "HAYT_SETTINGS_MENU", "extra", "folder", "profile", "keepLog"]) {
             fails { _ = try patch("\"RAYS\":\"0\",\"\(key)\":null") }
         }
-        for bad in [#""WINMAC_FIDELITYFX_METALFX":"fsr4-lite""#, #""RAYS":"0","RAYS":"1""#,
-                    #""RAYS":"$(touch malicious)""#, #""RAYS":1"#, #""WINMAC_OUTPUT":"4000x1""#,
-                    #""WINMAC_OUTPUT":"3840x2160""#, #""WINMAC_METALFX_FG_CLEAN":"1""#,
-                    #""WINMAC_FIDELITYFX_METALFX":"fsr4-full-rg""#] {
+        for bad in [#""HAYT_FIDELITYFX_METALFX":"fsr4-lite""#, #""RAYS":"0","RAYS":"1""#,
+                    #""RAYS":"$(touch malicious)""#, #""RAYS":1"#, #""HAYT_OUTPUT":"4000x1""#,
+                    #""HAYT_OUTPUT":"3840x2160""#, #""HAYT_METALFX_FG_CLEAN":"1""#,
+                    #""HAYT_FIDELITYFX_METALFX":"fsr4-full-rg""#] {
             fails { _ = try preview(patch(bad), grid: false) }
         }
-        let partial = try preview(patch(#""WINMAC_OUTPUT":"1280x720""#))
+        let partial = try preview(patch(#""HAYT_OUTPUT":"1280x720""#))
         precondition(partial.changes.map(\.id) == [output] && partial.settings.values[fg] == "0")
         var newer = local
         newer.folder = "/new/location"
-        newer.extra["WINMAC_PRIVATE"] = "new"
+        newer.extra["HAYT_PRIVATE"] = "new"
         let checked = try plan.confirmed(newer, fsrInstalled: true, reducedGrid: true)
         precondition(checked.settings.folder == newer.folder && checked.settings.extra == newer.extra)
         newer.values[output] = "1280x720"
@@ -124,11 +124,11 @@ struct CommunityTests {
         }
 
         // The line round-trips, and pasted text with export, double quotes and a script path still reads.
-        let sample = ["RAYS": "1", "WINMAC_OUTPUT": "1920x1080", "WINMAC_UPSCALER_MODE": "55%", "WINMAC_KEYS": ""]
-        precondition(SwitchLine.format(sample) == "RAYS='1' WINMAC_KEYS='' WINMAC_OUTPUT='1920x1080' WINMAC_UPSCALER_MODE='55%'")
+        let sample = ["RAYS": "1", "HAYT_OUTPUT": "1920x1080", "HAYT_UPSCALER_MODE": "55%", "HAYT_KEYS": ""]
+        precondition(SwitchLine.format(sample) == "RAYS='1' HAYT_KEYS='' HAYT_OUTPUT='1920x1080' HAYT_UPSCALER_MODE='55%'")
         precondition(SwitchLine.parse(SwitchLine.format(sample)) == sample, "line does not round-trip")
-        let pasted = SwitchLine.parse("export RAYS=1 \\\n WINMAC_OUTPUT=\"1280x720\"; FOO=bar tools/macos/repro-native.sh game.exe")
-        precondition(pasted == ["RAYS": "1", "WINMAC_OUTPUT": "1280x720"], "pasted line: \(pasted)")
+        let pasted = SwitchLine.parse("export RAYS=1 \\\n HAYT_OUTPUT=\"1280x720\"; FOO=bar tools/macos/repro-native.sh game.exe")
+        precondition(pasted == ["RAYS": "1", "HAYT_OUTPUT": "1280x720"], "pasted line: \(pasted)")
         precondition(!SwitchLine.safeValue("$(id)") && !SwitchLine.safeValue("a b") && !SwitchLine.safeValue("x'y"))
         precondition(SwitchLine.safeValue("0.5") && SwitchLine.safeValue("55%") && SwitchLine.safeValue("1920x1080"))
 
@@ -153,45 +153,45 @@ struct CommunityTests {
         var mine = Settings()
         mine.exe = "/game.exe"
         mine.folder = "/games"
-        mine.values["WINMAC_MOUSE_SENS"] = "2"
-        mine.values["WINMAC_DEPTH_OF_FIELD"] = "0"
-        mine.extra["WINMAC_SOMETHING_OLD"] = "1"
+        mine.values["HAYT_MOUSE_SENS"] = "2"
+        mine.values["HAYT_DEPTH_OF_FIELD"] = "0"
+        mine.extra["HAYT_SOMETHING_OLD"] = "1"
         let applied = ConfigMapping.apply(m5.switches, to: mine)
         precondition(applied.exe == "/game.exe" && applied.folder == "/games", "the game must stay")
-        precondition(applied.values["WINMAC_MOUSE_SENS"] == "2", "the player's controls must stay")
-        precondition(applied.values["WINMAC_DEPTH_OF_FIELD"] == nil && applied.extra["WINMAC_SOMETHING_OLD"] == nil,
+        precondition(applied.values["HAYT_MOUSE_SENS"] == "2", "the player's controls must stay")
+        precondition(applied.values["HAYT_DEPTH_OF_FIELD"] == nil && applied.extra["HAYT_SOMETHING_OLD"] == nil,
                      "the old launch options must go")
-        precondition(applied.values["RAYS"] == "1" && applied.values["WINMAC_OUTPUT"] == "1920x1080")
+        precondition(applied.values["RAYS"] == "1" && applied.values["HAYT_OUTPUT"] == "1920x1080")
         precondition(applied.values[upscaler.id] == nil && applied.values[renderQuality.id] == nil, "defaults stay unset")
         precondition(applied.extra.isEmpty, "unexpected custom switches: \(applied.extra)")
         let env = applied.environment
-        precondition(env["WINMAC_FSR4"] == "412" && env["WINMAC_FSR4_MODE"] == "lite" && env[upscaler.id] == "temporal")
+        precondition(env["HAYT_FSR4"] == "412" && env["HAYT_FSR4_MODE"] == "lite" && env[upscaler.id] == "temporal")
 
         // FSR 4 off becomes MetalFX temporal; unknown switches become Advanced overrides; controls are ignored.
-        let off = ConfigMapping.apply(any16.switches.merging(["WINMAC_PROMPTS": "xbox"]) { $1 }, to: Settings())
-        precondition(off.values[upscaler.id] == "temporal" && off.environment["WINMAC_FSR4"] == nil)
-        precondition(off.values["WINMAC_SET"] == "16gb" && off.extra["WINMAC_SHADOW_26"] == "1")
-        precondition(off.values["WINMAC_PROMPTS"] == nil, "a shared config must not change controls")
-        let full = ConfigMapping.apply(["WINMAC_FSR4": "1", "WINMAC_FSR4_MODE": "full"], to: Settings())
+        let off = ConfigMapping.apply(any16.switches.merging(["HAYT_PROMPTS": "xbox"]) { $1 }, to: Settings())
+        precondition(off.values[upscaler.id] == "temporal" && off.environment["HAYT_FSR4"] == nil)
+        precondition(off.values["HAYT_SET"] == "16gb" && off.extra["HAYT_SHADOW_26"] == "1")
+        precondition(off.values["HAYT_PROMPTS"] == nil, "a shared config must not change controls")
+        let full = ConfigMapping.apply(["HAYT_FSR4": "1", "HAYT_FSR4_MODE": "full"], to: Settings())
         precondition(full.values[upscaler.id] == "fsr4-full")
 
         // Sharing the current options leaves out the game folder, the controls and what the launcher adds itself.
         var current = applied
         current.profile = "x"
         current.keepLog = true
-        current.extra["WINMAC_SHADERS_DIR"] = "/Users/me/shaders"
+        current.extra["HAYT_SHADERS_DIR"] = "/Users/me/shaders"
         let shared = ConfigMapping.switches(from: current)
-        for key in ["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_METAL_HITCH_MS", "WINMAC_GPU", "RAYS_PLUS",
-                    "WINMAC_SHADERS_DIR", "WINMAC_MOUSE_SENS"] {
+        for key in ["HAYT_GAME_DIR", "HAYT_TITLE_PROFILE", "HAYT_METAL_HITCH_MS", "HAYT_GPU", "RAYS_PLUS",
+                    "HAYT_SHADERS_DIR", "HAYT_MOUSE_SENS"] {
             precondition(shared[key] == nil, "\(key) must not be shared")
         }
-        precondition(shared["RAYS"] == "1" && shared["WINMAC_OUTPUT"] == "1920x1080" && shared["WINMAC_FSR4"] == "412")
+        precondition(shared["RAYS"] == "1" && shared["HAYT_OUTPUT"] == "1920x1080" && shared["HAYT_FSR4"] == "412")
         // ...and applying what was shared gives the same launch options back.
         let again = ConfigMapping.apply(shared, to: mine)
-        precondition(again.values.filter { $0.key != "WINMAC_MOUSE_SENS" } == applied.values.filter { $0.key != "WINMAC_MOUSE_SENS" })
+        precondition(again.values.filter { $0.key != "HAYT_MOUSE_SENS" } == applied.values.filter { $0.key != "HAYT_MOUSE_SENS" })
 
         // Saved configs: several, one backup at a time, restored as saved.
-        let suite = "winmac.community.tests.\(getpid())"
+        let suite = "hayt.community.tests.\(getpid())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SavedConfigs(defaults: defaults)
@@ -202,7 +202,7 @@ struct CommunityTests {
         let reloaded = SavedConfigs(defaults: defaults)
         precondition(reloaded.items.map(\.name) == ["Imported", "Before B", "Mine"], "\(reloaded.items.map(\.name))")
         precondition(reloaded.items[2].apply(to: mine).values == applied.values)
-        precondition(reloaded.items[0].switches["WINMAC_SET"] == "16gb")
+        precondition(reloaded.items[0].switches["HAYT_SET"] == "16gb")
         reloaded.remove(reloaded.items[1].id)
         precondition(SavedConfigs(defaults: defaults).items.count == 2)
 
@@ -215,15 +215,15 @@ struct CommunityTests {
 
         // Local folder/path switches (_DIR/_PATH) survive applying shared and saved configs (#640).
         var withPaths = mine
-        withPaths.extra["WINMAC_DATA_DIR"] = "/opt/local/data"
-        withPaths.extra["WINMAC_SHADERS_DIR"] = "/opt/local/shaders"
+        withPaths.extra["HAYT_DATA_DIR"] = "/opt/local/data"
+        withPaths.extra["HAYT_SHADERS_DIR"] = "/opt/local/shaders"
         let appliedPaths = ConfigMapping.apply(m5.switches, to: withPaths)
-        precondition(appliedPaths.extra["WINMAC_DATA_DIR"] == "/opt/local/data"
-                     && appliedPaths.extra["WINMAC_SHADERS_DIR"] == "/opt/local/shaders",
+        precondition(appliedPaths.extra["HAYT_DATA_DIR"] == "/opt/local/data"
+                     && appliedPaths.extra["HAYT_SHADERS_DIR"] == "/opt/local/shaders",
                      "shared config apply must keep local _DIR/_PATH switches")
         let savedPaths = SavedConfig(name: "Saved", from: applied).apply(to: withPaths)
-        precondition(savedPaths.extra["WINMAC_DATA_DIR"] == "/opt/local/data"
-                     && savedPaths.extra["WINMAC_SHADERS_DIR"] == "/opt/local/shaders",
+        precondition(savedPaths.extra["HAYT_DATA_DIR"] == "/opt/local/data"
+                     && savedPaths.extra["HAYT_SHADERS_DIR"] == "/opt/local/shaders",
                      "saved config apply must keep local _DIR/_PATH switches")
 
         print("Community tests passed")

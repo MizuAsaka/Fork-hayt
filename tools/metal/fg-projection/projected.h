@@ -36,7 +36,7 @@ typedef struct {
 _Static_assert(sizeof(FGProjectParams) == 48, "metal motion layout");
 static id<MTLComputePipelineState> fg_project_pso, fg_synthesize_pso, fg_camera_pso, fg_risk_pso;
 static id<MTLComputePipelineState> fg_hud_seen_pso, fg_hud_is_pso; // with it, for a HUD in the picture
-static id<MTLComputePipelineState> fg_settle_pso; // nil unless WINMAC_METALFX_FG_SETTLE is on
+static id<MTLComputePipelineState> fg_settle_pso; // nil unless HAYT_METALFX_FG_SETTLE is on
 static id<MTLComputePipelineState> fg_around_pso; // its helper, there with it
 static id<MTLBuffer> fg_project_map, fg_project_camera;
 static id<MTLTexture> fg_project_depth, fg_project_motion;
@@ -384,7 +384,7 @@ static BOOL fg_project_compile(id<MTLDevice> d)
         fg_around_pso = around ? [d newComputePipelineStateWithFunction:around error:&err] : nil;
         if (fg_settle_mode() && (!fg_settle_pso || fg_settle_pso.maxTotalThreadsPerThreadgroup < 128 ||
                                  !fg_around_pso || fg_around_pso.maxTotalThreadsPerThreadgroup < 128)) {
-            fprintf(stderr, "winmac_metal: FG settle unavailable: %s\n", err.localizedDescription.UTF8String ?: "shape");
+            fprintf(stderr, "hayt_metal: FG settle unavailable: %s\n", err.localizedDescription.UTF8String ?: "shape");
             fg_settle_pso = nil;
         }
         if (fg_settle_pso && fg_settle_learns()) {
@@ -397,7 +397,7 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             !fg_synthesize_pso || fg_project_pso.maxTotalThreadsPerThreadgroup < 128 ||
             fg_synthesize_pso.maxTotalThreadsPerThreadgroup < 128) {
             fprintf(
-                stderr, "winmac_metal: projection unavailable %s\n",
+                stderr, "hayt_metal: projection unavailable %s\n",
                 err.localizedDescription.UTF8String ?: "shape");
             fg_project_failed = YES;
             return NO;
@@ -448,7 +448,7 @@ static BOOL fg_project_init(id<MTLDevice> d, id<MTLTexture> depth, id<MTLTexture
         if (!fg_project_camera || !fg_project_map || !fg_project_depth || !fg_project_motion) {
             fg_project_release();
             fg_project_failed = YES;
-            fprintf(stderr, "winmac_metal: projection allocation failed, using MetalFX\n");
+            fprintf(stderr, "hayt_metal: projection allocation failed, using MetalFX\n");
             return NO;
         }
     }

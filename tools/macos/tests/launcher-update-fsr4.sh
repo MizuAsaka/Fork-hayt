@@ -7,17 +7,17 @@ trap 'rm -rf "$work"' EXIT
 
 # The updater sets PATH, so load these mocks as Bash functions.
 cat > "$work/mocks" <<'MOCKS'
-ditto() { cp -R "$FIXTURE/release" "$4/WinMac"; }
+ditto() { cp -R "$FIXTURE/release" "$4/Hayt"; }
 plutil() {
     case "$2" in
         CFBundleShortVersionString) echo 0.1.6 ;;
-        CFBundleIdentifier) echo com.sahib453.winmac.launcher ;;
+        CFBundleIdentifier) echo com.sahib453.hayt.launcher ;;
         *) return 1 ;;
     esac
 }
 codesign() { test -f "$3/new"; }
 mv() {
-    if [[ $UPDATE_CASE == *rollback && $1 == */WinMac/target/metal-fsr4/x86_64-windows/winmac_metal.dll ]]; then
+    if [[ $UPDATE_CASE == *rollback && $1 == */Hayt/target/metal-fsr4/x86_64-windows/hayt_metal.dll ]]; then
         echo "Mock DLL install failure" >&2
         return 1
     fi
@@ -26,27 +26,27 @@ mv() {
 MOCKS
 
 release="$work/release"
-mkdir -p "$release/WinMac.app" "$release/tools/macos"
-touch "$release/.winmac-root" "$release/WinMac.app/new" "$release/setup.sh" "$release/tools/macos/repro-native.sh"
+mkdir -p "$release/Hayt.app" "$release/tools/macos"
+touch "$release/.hayt-root" "$release/Hayt.app/new" "$release/setup.sh" "$release/tools/macos/repro-native.sh"
 chmod +x "$release/setup.sh" "$release/tools/macos/repro-native.sh"
-cat > "$release/tools/macos/metal-bridge.sh" <<'BUILD'
+cat > "$release/tools/macos/build-build-metal-bridge.sh" <<'BUILD'
 #!/bin/sh
 set -eu
 printf '%s\n' "$1" >> "$CASE_DIR/builds"
-if [ "${WINMAC_BRIDGE_ARCH:-}" = arm64 ]; then
+if [ "${HAYT_BRIDGE_ARCH:-}" = arm64 ]; then
     # Run the selected compiler from the staged release, as the real bridge build does.
     "$2"
     mkdir -p "$1/aarch64-unix" "$1/aarch64-windows"
-    echo new-so > "$1/aarch64-unix/winmac_metal.so"
-    echo new-dll > "$1/aarch64-windows/winmac_metal.dll"
+    echo new-so > "$1/aarch64-unix/hayt_metal.so"
+    echo new-dll > "$1/aarch64-windows/hayt_metal.dll"
     exit 0
 fi
 if [ "$1" = target/metal-fsr4 ]; then
-    test "$WINMAC_BUILD_FSR4" = 1
+    test "$HAYT_BUILD_FSR4" = 1
     if [ "$UPDATE_CASE" = noted-root ]; then
-        test "$WINMAC_FSR4_ROOT" = "$CASE_DIR/noted runtime"
+        test "$HAYT_FSR4_ROOT" = "$CASE_DIR/noted runtime"
     else
-        test "$WINMAC_FSR4_ROOT" = "$HOME/Library/Application Support/fsr4-native-macos"
+        test "$HAYT_FSR4_ROOT" = "$HOME/Library/Application Support/fsr4-native-macos"
     fi
     if [ "$UPDATE_CASE" = build-failure ]; then exit 1; fi
 fi
@@ -58,25 +58,25 @@ case "$UPDATE_CASE/$1" in
     *) echo new-volume > "$1/x86_64-unix/dualsense-volume"
        chmod +x "$1/x86_64-unix/dualsense-volume" ;;
 esac
-echo new-so > "$1/x86_64-unix/winmac_metal.so"
-echo new-dll > "$1/x86_64-windows/winmac_metal.dll"
+echo new-so > "$1/x86_64-unix/hayt_metal.so"
+echo new-dll > "$1/x86_64-windows/hayt_metal.dll"
 BUILD
 
 seed_bridge() {
     mkdir -p "$1/x86_64-unix" "$1/x86_64-windows"
     echo old-family > "$1/gpu-family"
     echo old-volume > "$1/x86_64-unix/dualsense-volume"
-    echo old-so > "$1/x86_64-unix/winmac_metal.so"
-    echo old-dll > "$1/x86_64-windows/winmac_metal.dll"
+    echo old-so > "$1/x86_64-unix/hayt_metal.so"
+    echo old-dll > "$1/x86_64-windows/hayt_metal.dll"
 }
 
 run_case() {
     local name=$1 case_dir="$work/$1" variant
     local live="$case_dir/live" shared="$case_dir/shared" case_home="$case_dir/home"
     local status=0 expected_status=0 expected_builds= expected_file=old link=
-    mkdir -p "$live/WinMac.app" "$live/target" "$shared" "$case_home/Library/Application Support/fsr4-native-macos/src"
-    cp -p "$release/.winmac-root" "$release/setup.sh" "$live/"
-    touch "$live/WinMac.app/old" "$case_dir/builds"
+    mkdir -p "$live/Hayt.app" "$live/target" "$shared" "$case_home/Library/Application Support/fsr4-native-macos/src"
+    cp -p "$release/.hayt-root" "$release/setup.sh" "$live/"
+    touch "$live/Hayt.app/old" "$case_dir/builds"
     local bridge="$live/target/metal-fsr4"
     if [[ $name == arm64-local ]]; then
         local cc="$live/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang"
@@ -85,7 +85,7 @@ run_case() {
         chmod +x "$cc"
         for variant in metal-arm64 metal-arm64-fsr4; do
             mkdir -p "$live/target/$variant/aarch64-windows"
-            echo old-dll > "$live/target/$variant/aarch64-windows/winmac_metal.dll"
+            echo old-dll > "$live/target/$variant/aarch64-windows/hayt_metal.dll"
         done
     fi
     seed_bridge "$bridge"
@@ -145,22 +145,22 @@ run_case() {
         echo "FAIL $name: unexpected builds: $(cat "$case_dir/builds")" >&2
         return 1
     fi
-    test ! -e "$live/.winmac-update"
+    test ! -e "$live/.hayt-update"
     test "$(cat "$bridge/gpu-family")" = "$expected_file-family"
     if [[ $name != guard-failure ]]; then test "$(cat "$bridge/x86_64-unix/dualsense-volume")" = "$expected_file-volume"; fi
-    test "$(cat "$bridge/x86_64-unix/winmac_metal.so")" = "$expected_file-so"
-    test "$(cat "$bridge/x86_64-windows/winmac_metal.dll")" = "$expected_file-dll"
+    test "$(cat "$bridge/x86_64-unix/hayt_metal.so")" = "$expected_file-so"
+    test "$(cat "$bridge/x86_64-windows/hayt_metal.dll")" = "$expected_file-dll"
     if [[ $expected_status == 0 ]]; then
-        test -f "$live/WinMac.app/new"
+        test -f "$live/Hayt.app/new"
     else
-        test -f "$live/WinMac.app/old"
-        test ! -e "$live/WinMac.app/new"
+        test -f "$live/Hayt.app/old"
+        test ! -e "$live/Hayt.app/new"
     fi
     case "$name" in
         arm64-local)
             for variant in metal-arm64 metal-arm64-fsr4; do
-                test "$(cat "$live/target/$variant/aarch64-windows/winmac_metal.dll")" = new-dll
-                test "$(cat "$live/target/$variant/aarch64-unix/winmac_metal.so")" = new-so
+                test "$(cat "$live/target/$variant/aarch64-windows/hayt_metal.dll")" = new-dll
+                test "$(cat "$live/target/$variant/aarch64-unix/hayt_metal.so")" = new-so
             done
             ;;
         both-bridges)
@@ -168,25 +168,25 @@ run_case() {
                 test "$(cat "$live/target/$variant/gpu-family")" = new-family
                 test "$(cat "$live/target/$variant/x86_64-unix/dualsense-volume")" = new-volume
             done
-            test "$(cat "$live/target/metal/x86_64-windows/winmac_metal.dll")" = new-dll
-            test "$(cat "$live"/.winmac-backup-*/files/target/metal-fsr4/x86_64-windows/winmac_metal.dll)" = old-dll
+            test "$(cat "$live/target/metal/x86_64-windows/hayt_metal.dll")" = new-dll
+            test "$(cat "$live"/.hayt-backup-*/files/target/metal-fsr4/x86_64-windows/hayt_metal.dll)" = old-dll
             ;;
         guard-failure)
             for variant in metal metal-speaker-trial metal-fsr4; do
                 test ! -e "$live/target/$variant/x86_64-unix/dualsense-volume"
-                test "$(cat "$live/target/$variant/x86_64-windows/winmac_metal.dll")" = new-dll
+                test "$(cat "$live/target/$variant/x86_64-windows/hayt_metal.dll")" = new-dll
             done ;;
         speaker-failure)
             grep -q 'optional DualSense speaker bridge failed' "$case_dir/output"
-            test "$(cat "$live/target/metal/x86_64-windows/winmac_metal.dll")" = new-dll
-            test ! -e "$live/target/metal-speaker-trial/x86_64-windows/winmac_metal.dll"
-            test ! -e "$live/target/metal-speaker-trial/x86_64-unix/winmac_metal.so"
+            test "$(cat "$live/target/metal/x86_64-windows/hayt_metal.dll")" = new-dll
+            test ! -e "$live/target/metal-speaker-trial/x86_64-windows/hayt_metal.dll"
+            test ! -e "$live/target/metal-speaker-trial/x86_64-unix/hayt_metal.so"
             test ! -e "$live/target/metal-speaker-trial/gpu-family" ;;
         metal-failure|optional-rollback)
             for variant in metal metal-speaker-trial; do
                 test "$(cat "$live/target/$variant/gpu-family")" = old-family
                 test "$(cat "$live/target/$variant/x86_64-unix/dualsense-volume")" = old-volume
-                test "$(cat "$live/target/$variant/x86_64-windows/winmac_metal.dll")" = old-dll
+                test "$(cat "$live/target/$variant/x86_64-windows/hayt_metal.dll")" = old-dll
             done ;;
         fsr4-only) test ! -e "$live/target/metal" ;;
         build-failure) grep -q 'The FSR 4 bridge was not rebuilt' "$case_dir/output" ;;

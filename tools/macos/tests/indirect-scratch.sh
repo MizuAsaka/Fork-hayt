@@ -2,11 +2,11 @@
 # Test the sizing helpers from the bridge without a Metal device or game files.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/winmac-scratch.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/hayt-scratch.XXXXXX")"
 trap 'rm -f "$tmp/check.c" "$tmp/check"; rmdir "$tmp"' EXIT
 {
     printf '%s\n' '#include <assert.h>' '#include <stdint.h>' 'typedef uint64_t u64;'
-    sed -n '/^struct clamp_job {/,/^_Static_assert/p; /^static inline int direct_dispatch(/,/^}/p; /^enum indirect_fence {/,/^}/p; /^static inline u64 clamp_bytes(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
+    sed -n '/^struct clamp_job {/,/^_Static_assert/p; /^static inline int direct_dispatch(/,/^}/p; /^enum indirect_fence {/,/^}/p; /^static inline u64 clamp_bytes(/,/^}/p' "$root/tools/macos/build-build-metal-bridge.sh"
     cat <<'C'
 int main(void)
 {

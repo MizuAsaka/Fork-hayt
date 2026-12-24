@@ -1,5 +1,5 @@
 #pragma once
-// Native ARM64 Wine 12 + ARM64EC bridge helpers for tools/macos/metal-bridge.sh.
+// Native ARM64 Wine 12 + ARM64EC bridge helpers for tools/macos/build-build-metal-bridge.sh.
 // Included inside the Objective-C translation unit after NTSTATUS, u64, and
 // stream opcode constants (K_PASS, K_END_PASS, K_BARRIER) are defined.
 
@@ -46,7 +46,7 @@ static int pass_has_inpass_barrier(const u64 *w, u64 words, u64 pos)
     return 0;
 }
 
-#define WINMAC_ARM64_SPLIT_RENDER_PASS() do { \
+#define HAYT_ARM64_SPLIT_RENDER_PASS() do { \
     u64 nxt = at + len; \
     while (nxt < a->words && (w[nxt] & 0xffff) == K_BARRIER) { \
         u64 nl = (w[nxt] >> 16) & 0xffff; \

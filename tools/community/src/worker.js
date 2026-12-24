@@ -1,4 +1,4 @@
-// Community launcher configs for WinMac: a Cloudflare Worker over one D1 database.
+// Community launcher configs for Hayt: a Cloudflare Worker over one D1 database.
 //
 //   GET    /v1/configs?sort=match|preferred|new&chip=M5 Pro&ram=24&family=10&limit=&offset=&mine=1
 //   GET    /v1/configs/:id
@@ -9,7 +9,7 @@
 //   POST   /v1/admin/configs/:id       { hidden?, verified? } with Authorization: Bearer ADMIN_KEY
 //   GET    /v1/admin/reported          configs with reports, hidden ones included
 //
-// Players are anonymous: the launcher sends a random install id (X-WinMac-Install). Only its SHA-256 is stored,
+// Players are anonymous: the launcher sends a random install id (X-Hayt-Install). Only its SHA-256 is stored,
 // and addresses only as an HMAC with the IP_SALT secret, to limit uploads and repeated prefers from one network.
 
 import { validateConfig, blockedTerms, switchLine, INSTALL_ID } from "./validate.js";
@@ -49,7 +49,7 @@ function newId() {
 }
 
 async function caller(request, env) {
-  const raw = request.headers.get("x-winmac-install") ?? "";
+  const raw = request.headers.get("x-hayt-install") ?? "";
   const install = INSTALL_ID.test(raw) ? await sha256(raw.toLowerCase()) : null;
   const ip = await hmac(env.IP_SALT ?? "dev-salt", request.headers.get("cf-connecting-ip") ?? "local");
   return { install, ip };
@@ -239,7 +239,7 @@ export default {
         headers: {
           "access-control-allow-origin": "*",
           "access-control-allow-methods": "GET, POST, PUT, DELETE",
-          "access-control-allow-headers": "content-type, x-winmac-install",
+          "access-control-allow-headers": "content-type, x-hayt-install",
         },
       });
     }

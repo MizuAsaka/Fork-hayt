@@ -34,4 +34,4 @@ jobs:
         run: cargo test -p xtask --locked
       # Texture layouts and codecs, BCPack among them.
       - name: Format tests
-        run: cargo test -p winmac-formats --lib --locked
+        run: cargo test -p hayt-formats --lib --locked

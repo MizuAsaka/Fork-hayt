@@ -182,16 +182,16 @@ enum SwitchLine {
 enum ConfigMapping {
     /// The player's own controls: a shared config neither carries nor changes them.
     static let personal: Set<String> = Set(inputOptions.map(\.id)).union(PadOptions.keys)
-        .union(["WINMAC_DUALSENSE_SWIPES", "WINMAC_MOUSE_PAD", "WINMAC_STEER_RAMP"])
+        .union(["HAYT_DUALSENSE_SWIPES", "HAYT_MOUSE_PAD", "HAYT_STEER_RAMP"])
 
     /// Switches that describe one machine's install or session, or that the launcher adds by itself.
     static let machine: Set<String> = [
-        "WINMAC_TITLE_PROFILE", "WINMAC_GAME_DIR", "WINMAC_WINE_ARM64", "WINMAC_ARM64_TRANSLATOR",
-        "WINMAC_METAL_HITCH_MS", "WINMAC_GPU", "RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
+        "HAYT_TITLE_PROFILE", "HAYT_GAME_DIR", "HAYT_WINE_ARM64", "HAYT_ARM64_TRANSLATOR",
+        "HAYT_METAL_HITCH_MS", "HAYT_GPU", "RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
     ]
 
     /// The Wine runtime choice (Rosetta or native ARM64) depends on what this Mac has installed: kept on apply.
-    static let runtimeKey = "WINMAC_WINE_RUNTIME"
+    static let runtimeKey = "HAYT_WINE_RUNTIME"
 
     static func shareable(_ key: String) -> Bool {
         !personal.contains(key) && !machine.contains(key) && validKeyForSharing(key)
@@ -214,9 +214,9 @@ enum ConfigMapping {
         out.extra = current.extra.filter { !shareable($0.key) }
         var rest = switches.filter { shareable($0.key) }
 
-        // The launcher runs FSR 4 through the temporal path: WINMAC_FSR4 and its mode become one Upscaler choice.
-        let fsr = rest.removeValue(forKey: "WINMAC_FSR4")
-        let mode = rest.removeValue(forKey: "WINMAC_FSR4_MODE")
+        // The launcher runs FSR 4 through the temporal path: HAYT_FSR4 and its mode become one Upscaler choice.
+        let fsr = rest.removeValue(forKey: "HAYT_FSR4")
+        let mode = rest.removeValue(forKey: "HAYT_FSR4_MODE")
         let path = rest.removeValue(forKey: upscaler.id)
         let known = Set(upscaler.choices.map(\.0))
         if let fsr, fsr != "0" {
@@ -330,11 +330,11 @@ func configText(_ english: String, _ chinese: String) -> String {
 /// No paths, controls, personal preferences, runtime, Advanced overrides or future options by default.
 struct ConfigFile: Encodable {
     private static let allowed: Set<String> = [
-        "WINMAC_CONSOLE", "WINMAC_OUTPUT", "RAYS", "WINMAC_UPSCALER_MODE", "WINMAC_FIDELITYFX_METALFX",
-        "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER",
-        "WINMAC_METAL_RETINA", "WINMAC_METAL_INIT_PROBE_RAYS", "WINMAC_WAIT_FOR_CULL", "WINMAC_CROWD_DENSITY",
-        "WINMAC_TRAFFIC_DENSITY", "WINMAC_DRAW_SCALE", "WINMAC_DEPTH_OF_FIELD", "WINMAC_DARK_EDGES",
-        "WINMAC_VIGNETTE", "WINMAC_HEAT_HAZE", "WINMAC_METAL_TEX_MIP_DROP"
+        "HAYT_CONSOLE", "HAYT_OUTPUT", "RAYS", "HAYT_UPSCALER_MODE", "HAYT_FIDELITYFX_METALFX",
+        "HAYT_METALFX_FG", "HAYT_METALFX_FG_CLEAN", "HAYT_METAL_ASPECT_16_9", "HAYT_METAL_PRESENT_FILTER",
+        "HAYT_METAL_RETINA", "HAYT_METAL_INIT_PROBE_RAYS", "HAYT_WAIT_FOR_CULL", "HAYT_CROWD_DENSITY",
+        "HAYT_TRAFFIC_DENSITY", "HAYT_DRAW_SCALE", "HAYT_DEPTH_OF_FIELD", "HAYT_DARK_EDGES",
+        "HAYT_VIGNETTE", "HAYT_HEAT_HAZE", "HAYT_METAL_TEX_MIP_DROP"
     ]
     private static let options = allOptions.filter { allowed.contains($0.id) }
     private let version = 1
@@ -430,7 +430,7 @@ struct ConfigFile: Encodable {
         var next = current
         for (key, value) in values { next.values[key] = value }
         let changes = Self.options.filter { next.values[$0.id] != current.values[$0.id] }
-        if let size = next.values["WINMAC_OUTPUT"], !next.supportsOutput(size) {
+        if let size = next.values["HAYT_OUTPUT"], !next.supportsOutput(size) {
             throw CommunityError(message: configText("This output size requires Series X.", "此输出分辨率需要 Series X。"))
         }
         let active = Set(next.active.map(\.id))
@@ -466,8 +466,8 @@ struct CommunityError: LocalizedError {
 }
 
 struct CommunityClient {
-    static let defaultBase = URL(string: "https://winmac.sahib.win")!
-    var base: URL = ProcessInfo.processInfo.environment["WINMAC_COMMUNITY_URL"].flatMap(URL.init(string:)) ?? defaultBase
+    static let defaultBase = URL(string: "https://hayt.sahib.win")!
+    var base: URL = ProcessInfo.processInfo.environment["HAYT_COMMUNITY_URL"].flatMap(URL.init(string:)) ?? defaultBase
     var defaults: UserDefaults = .standard
     var session: URLSession = .shared
 
@@ -486,8 +486,8 @@ struct CommunityClient {
         var r = URLRequest(url: components.url!, timeoutInterval: 12)
         r.httpMethod = method
         r.cachePolicy = .reloadIgnoringLocalCacheData
-        r.setValue(installID, forHTTPHeaderField: "X-WinMac-Install")
-        r.setValue("WinMac-launcher", forHTTPHeaderField: "User-Agent")
+        r.setValue(installID, forHTTPHeaderField: "X-Hayt-Install")
+        r.setValue("Hayt-launcher", forHTTPHeaderField: "User-Agent")
         if let body {
             r.httpBody = body
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -564,46 +564,46 @@ let builtinConfigs: [CommunityConfig] = [
         id: "c_m5prorays1", name: "1080p Balanced, FSR 4 Lite, hardware rays", author: "sahib453 (maintainer)",
         note: "The maintainer’s test setup: 1920 × 1080 output, Balanced render scale (58%), FSR 4 Lite upscaling and hardware rays. Measured with frame generation off, then on.",
         hardware: .init(chip: "M5 Pro", family: 10, ramGB: 24, macos: "27.2"),
-        switches: ["RAYS": "1", "WINMAC_FIDELITYFX_METALFX": "temporal", "WINMAC_FSR4": "412", "WINMAC_FSR4_MODE": "lite",
-                   "WINMAC_OUTPUT": "1920x1080", "WINMAC_UPSCALER_MODE": "balanced"],
+        switches: ["RAYS": "1", "HAYT_FIDELITYFX_METALFX": "temporal", "HAYT_FSR4": "412", "HAYT_FSR4_MODE": "lite",
+                   "HAYT_OUTPUT": "1920x1080", "HAYT_UPSCALER_MODE": "balanced"],
         verified: true),
     CommunityConfig(
         id: "c_m1max32bal", name: "Balanced 1080p, no rays", author: "Community (PR #390)",
         note: "Measured on an M1 Max with 32 GB. Fill lighting (RAYS=0), FSR 4 Lite temporal upscaling at 1920 × 1080, frame generation off.",
         hardware: .init(chip: "M1 Max", family: 7, ramGB: 32),
         switches: SwitchLine.parse("""
-            RAYS='0' WINMAC_APU_ASYNC='1' WINMAC_AUDIO_CUSHION_MS='20' WINMAC_AUDIO_DIAG='0' WINMAC_AUDIO_PRIORITY='1'
-            WINMAC_AUDIO_STEADY='1' WINMAC_CROWD_DENSITY='0.2' WINMAC_DEPTH_OF_FIELD='0' WINMAC_DRAW_SCALE='0.5'
-            WINMAC_DSP_ASYNC='1' WINMAC_DSTORAGE_MEMCACHE='1' WINMAC_DSTORAGE_MEMCACHE_CHECK='1'
-            WINMAC_DSTORAGE_MEMCACHE_MB='256' WINMAC_DSTORAGE_MEMCACHE_ZLIB='1' WINMAC_DSTORAGE_MEMCACHE_ZLIB_MB='128'
-            WINMAC_DSTORAGE_ZLIB='1' WINMAC_FIDELITYFX_METALFX='temporal' WINMAC_FSR4='412' WINMAC_FSR4_MODE='lite'
-            WINMAC_GPU='metal' WINMAC_LOW_LATENCY='on' WINMAC_METALFX_FG_CLEAN='0' WINMAC_METALFX_FG_SPACING='2'
-            WINMAC_METALFX_SHARPNESS='0' WINMAC_METAL_F16_RNE='1' WINMAC_METAL_FPS_OVERLAY='1'
-            WINMAC_METAL_INIT_PROBE_RAYS='0' WINMAC_METAL_NO_APP_NAP='1' WINMAC_METAL_SINGLE_CLAMP='1'
-            WINMAC_METAL_TEX_MIP_DROP='1' WINMAC_NO_HANG_WATCHDOG='1' WINMAC_OUTPUT='1920x1080'
-            WINMAC_PREWARM_PIPELINES='0' WINMAC_SHADOW_26='1' WINMAC_SPATIAL_QUEUE='0' WINMAC_TRAFFIC_DENSITY='0.2'
-            WINMAC_UPSCALER_MODE='55%' WINMAC_WAIT_FOR_CULL='0'
+            RAYS='0' HAYT_APU_ASYNC='1' HAYT_AUDIO_CUSHION_MS='20' HAYT_AUDIO_DIAG='0' HAYT_AUDIO_PRIORITY='1'
+            HAYT_AUDIO_STEADY='1' HAYT_CROWD_DENSITY='0.2' HAYT_DEPTH_OF_FIELD='0' HAYT_DRAW_SCALE='0.5'
+            HAYT_DSP_ASYNC='1' HAYT_DSTORAGE_MEMCACHE='1' HAYT_DSTORAGE_MEMCACHE_CHECK='1'
+            HAYT_DSTORAGE_MEMCACHE_MB='256' HAYT_DSTORAGE_MEMCACHE_ZLIB='1' HAYT_DSTORAGE_MEMCACHE_ZLIB_MB='128'
+            HAYT_DSTORAGE_ZLIB='1' HAYT_FIDELITYFX_METALFX='temporal' HAYT_FSR4='412' HAYT_FSR4_MODE='lite'
+            HAYT_GPU='metal' HAYT_LOW_LATENCY='on' HAYT_METALFX_FG_CLEAN='0' HAYT_METALFX_FG_SPACING='2'
+            HAYT_METALFX_SHARPNESS='0' HAYT_METAL_F16_RNE='1' HAYT_METAL_FPS_OVERLAY='1'
+            HAYT_METAL_INIT_PROBE_RAYS='0' HAYT_METAL_NO_APP_NAP='1' HAYT_METAL_SINGLE_CLAMP='1'
+            HAYT_METAL_TEX_MIP_DROP='1' HAYT_NO_HANG_WATCHDOG='1' HAYT_OUTPUT='1920x1080'
+            HAYT_PREWARM_PIPELINES='0' HAYT_SHADOW_26='1' HAYT_SPATIAL_QUEUE='0' HAYT_TRAFFIC_DENSITY='0.2'
+            HAYT_UPSCALER_MODE='55%' HAYT_WAIT_FOR_CULL='0'
             """)),
     CommunityConfig(
         id: "c_16gb1080bl", name: "1080p Balanced", author: "Community (PR #390)",
         note: "16 GB base set. Keeps the shader cache, FG_PROJECT=1 and the QOL defaults: 1080p output with balanced upscaling and FSR 4 off.",
         hardware: .init(ramGB: 16),
         switches: SwitchLine.parse("""
-            RAYS='0' WINMAC_AUDIO_CUSHION_MS='20' WINMAC_CROWD_DENSITY='0.2' WINMAC_DEPTH_OF_FIELD='0'
-            WINMAC_DRAW_SCALE='0.5' WINMAC_DSTORAGE_BATCH='1' WINMAC_FSR4='0' WINMAC_METALFX_SHARPNESS='0'
-            WINMAC_METAL_F16_RNE='1' WINMAC_METAL_GOVERNOR='0' WINMAC_METAL_RETINA='0' WINMAC_METAL_SINGLE_CLAMP='1'
-            WINMAC_METAL_TEX_MIP_DROP='1' WINMAC_SET='16gb' WINMAC_SHADOW_26='1' WINMAC_TRAFFIC_DENSITY='0.2'
-            WINMAC_UPSCALER_MODE='balanced'
+            RAYS='0' HAYT_AUDIO_CUSHION_MS='20' HAYT_CROWD_DENSITY='0.2' HAYT_DEPTH_OF_FIELD='0'
+            HAYT_DRAW_SCALE='0.5' HAYT_DSTORAGE_BATCH='1' HAYT_FSR4='0' HAYT_METALFX_SHARPNESS='0'
+            HAYT_METAL_F16_RNE='1' HAYT_METAL_GOVERNOR='0' HAYT_METAL_RETINA='0' HAYT_METAL_SINGLE_CLAMP='1'
+            HAYT_METAL_TEX_MIP_DROP='1' HAYT_SET='16gb' HAYT_SHADOW_26='1' HAYT_TRAFFIC_DENSITY='0.2'
+            HAYT_UPSCALER_MODE='balanced'
             """)),
     CommunityConfig(
         id: "c_16gb720fps", name: "720p Max FPS", author: "Community (PR #390)",
         note: "16 GB base set. 720p output with quality upscaling and frame-generation projection off for the biggest GPU and heat drop on a 10-core fanless Air.",
         hardware: .init(ramGB: 16),
         switches: SwitchLine.parse("""
-            RAYS='0' WINMAC_AUDIO_CUSHION_MS='20' WINMAC_CROWD_DENSITY='0.2' WINMAC_DEPTH_OF_FIELD='0'
-            WINMAC_DRAW_SCALE='0.5' WINMAC_DSTORAGE_BATCH='1' WINMAC_FSR4='0' WINMAC_METALFX_FG_PROJECT='0'
-            WINMAC_METALFX_SHARPNESS='0' WINMAC_METAL_F16_RNE='1' WINMAC_METAL_GOVERNOR='0' WINMAC_METAL_RETINA='0'
-            WINMAC_METAL_SINGLE_CLAMP='1' WINMAC_METAL_TEX_MIP_DROP='1' WINMAC_OUTPUT='1280x720' WINMAC_SET='16gb'
-            WINMAC_SHADOW_26='1' WINMAC_TRAFFIC_DENSITY='0.2' WINMAC_UPSCALER_MODE='quality'
+            RAYS='0' HAYT_AUDIO_CUSHION_MS='20' HAYT_CROWD_DENSITY='0.2' HAYT_DEPTH_OF_FIELD='0'
+            HAYT_DRAW_SCALE='0.5' HAYT_DSTORAGE_BATCH='1' HAYT_FSR4='0' HAYT_METALFX_FG_PROJECT='0'
+            HAYT_METALFX_SHARPNESS='0' HAYT_METAL_F16_RNE='1' HAYT_METAL_GOVERNOR='0' HAYT_METAL_RETINA='0'
+            HAYT_METAL_SINGLE_CLAMP='1' HAYT_METAL_TEX_MIP_DROP='1' HAYT_OUTPUT='1280x720' HAYT_SET='16gb'
+            HAYT_SHADOW_26='1' HAYT_TRAFFIC_DENSITY='0.2' HAYT_UPSCALER_MODE='quality'
             """)),
 ]

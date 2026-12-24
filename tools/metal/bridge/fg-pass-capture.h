@@ -1,10 +1,10 @@
 // Opt-in render-pass depth & motion-vector capture for MetalFX Frame Generation
-// (`WINMAC_METALFX_FG_PASS_CAPTURE=1`, off by default).
+// (`HAYT_METALFX_FG_PASS_CAPTURE=1`, off by default).
 //
 // Enables MetalFX Frame Generation on titles/modes that do not route through
-// FidelityFX `K_TEMPORAL_UPSCALE` (such as Series X `type 6` / `WINMAC_UPSCALER=own`).
-// Shared by both the Metal 3 (`metal-bridge.sh`) and Metal 4 (`mtl4-cmd-submit.h` /
-// `mtl4-fx.h`) paths. Distinct from `WINMAC_METALFX_FG_FALLBACK`, which controls
+// FidelityFX `K_TEMPORAL_UPSCALE` (such as Series X `type 6` / `HAYT_UPSCALER=own`).
+// Shared by both the Metal 3 (`build-metal-bridge.sh`) and Metal 4 (`mtl4-cmd-submit.h` /
+// `mtl4-fx.h`) paths. Distinct from `HAYT_METALFX_FG_FALLBACK`, which controls
 // drawable-shortage fallback in `present()`.
 
 static char fg_color_writes_key, fg_depth_compare_key;
@@ -35,7 +35,7 @@ static int fg_pass_capture_enabled(void)
     static dispatch_once_t once;
     static int enabled = 0;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_METALFX_FG_PASS_CAPTURE");
+        const char *e = getenv("HAYT_METALFX_FG_PASS_CAPTURE");
         enabled = (e && !strcmp(e, "1")) ? 1 : 0;
     });
     return enabled;
@@ -46,21 +46,21 @@ static int fg_pass_reverse_z_override(void)
     static dispatch_once_t once;
     static int rev = -1;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_METALFX_FG_REVERSE_Z");
+        const char *e = getenv("HAYT_METALFX_FG_REVERSE_Z");
         if (e && !strcmp(e, "0")) rev = 0;
         else if (e && !strcmp(e, "1")) rev = 1;
     });
     return rev;
 }
 
-// Honor WINMAC_METALFX_FG_PRESERVE=1 (Mode 2: repair invalid/sentinel motion
+// Honor HAYT_METALFX_FG_PRESERVE=1 (Mode 2: repair invalid/sentinel motion
 // vectors without 3x3 foreground motion dilation) just like K_TEMPORAL_UPSCALE.
 static int fg_pass_preserve_motion(void)
 {
     static dispatch_once_t once;
     static int preserve = 0;
     dispatch_once(&once, ^{
-        const char *pm = getenv("WINMAC_METALFX_FG_PRESERVE");
+        const char *pm = getenv("HAYT_METALFX_FG_PRESERVE");
         preserve = (pm && !strcmp(pm, "1")) ? 1 : 0;
     });
     return preserve;
@@ -197,7 +197,7 @@ static void fg_pass_note_m3_pass(MTLRenderPassDescriptor *pass, unsigned writes,
         w, h, pass.renderTargetArrayLength, writes, reverse_z);
 }
 
-#if WINMAC_HAVE_MTL4
+#if HAYT_HAVE_MTL4
 static void fg_pass_note_m4_pass(
     MTL4RenderPassDescriptor *pass, NSUInteger w, NSUInteger h, NSUInteger arr,
     unsigned writes, int reverse_z) API_AVAILABLE(macos(26.0))
@@ -338,7 +338,7 @@ static void fg_pass_log_once(const char *where, id<MTLTexture> d, id<MTLTexture>
 {
     if (atomic_fetch_add(&fg_pass_logged, 1) == 0) {
         fprintf(stderr,
-                "winmac_metal: FG pass-capture active (%s, depth=%lux%lu fmt=%lu rev=%d, mv=%lux%lu fmt=%lu, mv_scale=%.2f,%.2f, clean=%u)\n",
+                "hayt_metal: FG pass-capture active (%s, depth=%lux%lu fmt=%lu rev=%d, mv=%lux%lu fmt=%lu, mv_scale=%.2f,%.2f, clean=%u)\n",
                 where ?: "pass",
                 (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, rev,
                 (unsigned long)m.width, (unsigned long)m.height, (unsigned long)m.pixelFormat,

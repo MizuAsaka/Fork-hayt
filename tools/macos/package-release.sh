@@ -9,27 +9,27 @@ out="$PWD/target/release-assets"
 mkdir -p "$out"
 work=$(mktemp -d "$PWD/target/package.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-git archive --format=tar --prefix=WinMac/ HEAD | tar -xf - -C "$work"
-cd "$work/WinMac"
+git archive --format=tar --prefix=Hayt/ HEAD | tar -xf - -C "$work"
+cd "$work/Hayt"
 version=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
 [[ $tag == "v$version" ]] || { echo "Expected tag v$version, got $tag" >&2; exit 1; }
 
 bash "./Build Launcher.command"
 mv target "$work/build"
-[[ $(plutil -extract CFBundleShortVersionString raw WinMac.app/Contents/Info.plist) == "$version" ]]
-lipo WinMac.app/Contents/MacOS/WinMac -verify_arch arm64
+[[ $(plutil -extract CFBundleShortVersionString raw Hayt.app/Contents/Info.plist) == "$version" ]]
+lipo Hayt.app/Contents/MacOS/Hayt -verify_arch arm64
 cd "$work"
-zip="WinMac-$tag-macOS-arm64.zip"
-ditto -c -k --norsrc --noextattr --noqtn --keepParent WinMac "$zip"
+zip="Hayt-$tag-macOS-arm64.zip"
+ditto -c -k --norsrc --noextattr --noqtn --keepParent Hayt "$zip"
 ditto -x -k "$zip" unpacked
 (
-    cd unpacked/WinMac
-    codesign --verify --strict WinMac.app
+    cd unpacked/Hayt
+    codesign --verify --strict Hayt.app
     test -x setup.sh && test -x tools/macos/repro-native.sh || exit 1
     test -f 'START HERE.txt'
     test -f .cargo/config.toml
     test ! -e target
-    test ! -e winmac.toml
+    test ! -e hayt.toml
     test ! -e bench-logs
     test ! -e .git
     tools/macos/tests/picture-viewport.sh

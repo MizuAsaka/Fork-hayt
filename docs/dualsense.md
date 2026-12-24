@@ -24,7 +24,7 @@ speaker playback and audio-based haptics are future work.
 ## First setup
 
 1. Pair your DualSense in macOS or connect it with a USB data cable. Start with one controller.
-2. In WinMac.app, open **Controls**. Just below **Control layout**, choose **Configure…**
+2. In Hayt.app, open **Controls**. Just below **Control layout**, choose **Configure…**
    next to **DualSense**. Turn **Native input** on. Keep **Native feedback**
    enabled under **Advanced**. On supported builds, **Button prompts** defaults to **Follow input**
    so prompts switch between PlayStation, keyboard and Xbox as you play. Explicit choices
@@ -57,7 +57,7 @@ separate logging option and defaults to Off. The normal Metal bridge restores US
 audio mode after trigger changes. **USB detail enhancement** defaults to **Strong**.
 Select Standard for a lighter boost or Off for the original signal.
 
-If the wired controller is muted or its output level cannot be read, WinMac keeps
+If the wired controller is muted or its output level cannot be read, Hayt keeps
 ordinary vibration available. While USB output is silent, **F10 → DualSense** shows a note
 at the top of the page. It clears when output recovers. Highlight **USB haptics** for details.
 For a controller stuck at minimum volume, you can opt into **Advanced → Temporary USB volume** (off by default)
@@ -89,7 +89,7 @@ to play two notes. This works even when the scanner is off.
   the next launch and check that the game build is supported. Reconnecting a cable cannot load
   the speaker component during play.
   Check F10 for a ready wired device and a saved mute or zero level.
-  The controller's own audio output can also be muted. WinMac never changes the Mac’s default output. On Bluetooth, changing USB strength cannot enable these effects.
+  The controller's own audio output can also be muted. Hayt never changes the Mac’s default output. On Bluetooth, changing USB strength cannot enable these effects.
 
 See [all live controls](tuning.md#dualsense-page), [launch defaults](tuning.md#dualsense-launch-defaults)
 and [diagnostics](macos.md#dualsense-diagnostics).

@@ -1,16 +1,16 @@
-// WINMAC_RES_REMOVE_LAZY=1 (off by default): defer residency-set removals into
+// HAYT_RES_REMOVE_LAZY=1 (off by default): defer residency-set removals into
 // a bounded queue so release bursts do not force standalone residency commits.
-// Piggybacks up to WINMAC_RES_REMOVE_SLICE (256) removals onto addition
-// commits, drains one slice per present faster than WINMAC_RES_REMOVE_LONG_MS
-// (50 ms), and flushes all queued removals at WINMAC_HELD_LIMIT_MIB (1024 MiB).
+// Piggybacks up to HAYT_RES_REMOVE_SLICE (256) removals onto addition
+// commits, drains one slice per present faster than HAYT_RES_REMOVE_LONG_MS
+// (50 ms), and flushes all queued removals at HAYT_HELD_LIMIT_MIB (1024 MiB).
 static int res_remove_lazy_on(void)
 {
     static int on;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_RES_REMOVE_LAZY");
+        const char *e = getenv("HAYT_RES_REMOVE_LAZY");
         on = (e && e[0] && strcmp(e, "0") != 0 && strcmp(e, "off") != 0 && strcmp(e, "false") != 0) ? 1 : 0;
-        if (on) fprintf(stderr, "winmac_metal: WINMAC_RES_REMOVE_LAZY=1: lazy residency removal queue active\n");
+        if (on) fprintf(stderr, "hayt_metal: HAYT_RES_REMOVE_LAZY=1: lazy residency removal queue active\n");
     });
     return on;
 }
@@ -19,7 +19,7 @@ static NSUInteger res_remove_slice(void)
     static NSUInteger v;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_RES_REMOVE_SLICE");
+        const char *e = getenv("HAYT_RES_REMOVE_SLICE");
         unsigned long n = (e && e[0]) ? strtoul(e, NULL, 10) : 256;
         v = (n >= 16 && n <= 16384) ? (NSUInteger)n : 256;
     });
@@ -30,7 +30,7 @@ static u64 res_remove_long_ns(void)
     static u64 v;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_RES_REMOVE_LONG_MS");
+        const char *e = getenv("HAYT_RES_REMOVE_LONG_MS");
         unsigned long ms = (e && e[0]) ? strtoul(e, NULL, 10) : 50;
         if (ms < 5) ms = 5;
         if (ms > 5000) ms = 5000;
@@ -43,7 +43,7 @@ static u64 res_held_limit_bytes(void)
     static u64 v;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *e = getenv("WINMAC_HELD_LIMIT_MIB");
+        const char *e = getenv("HAYT_HELD_LIMIT_MIB");
         unsigned long mib = (e && e[0]) ? strtoul(e, NULL, 10) : 1024;
         if (mib < 64) mib = 64;
         if (mib > 32768) mib = 32768;

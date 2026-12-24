@@ -1,10 +1,10 @@
 #!/bin/sh
 # Live macOS 26+/27+ host test for opt-in MTL4FXFrameInterpolator scaler linking
-# (WINMAC_METALFX_FG_LINK_SCALER=1) and macOS 27 internal prev-color management
-# (WINMAC_METALFX_FG_INTERNAL_PREV=1).
+# (HAYT_METALFX_FG_LINK_SCALER=1) and macOS 27 internal prev-color management
+# (HAYT_METALFX_FG_INTERNAL_PREV=1).
 set -eu
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-mtl4-fx-opts.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-mtl4-fx-opts.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 cat > "$TMP/test.m" <<'OBJC'

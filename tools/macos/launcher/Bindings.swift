@@ -1,11 +1,11 @@
 import Foundation
 
 /// The saves folder of tools/macos/saves-folder.sh: saves, F10 settings and controls.ini in one folder outside every
-/// Wine prefix, so Rosetta 2 and native ARM64 Wine share them. winmac.sh points the game at it.
+/// Wine prefix, so Rosetta 2 and native ARM64 Wine share them. hayt.sh points the game at it.
 enum SavesFolder {
     static func support(_ environment: [String: String] = [:]) -> URL {
-        environment["WINMAC_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac")
+        environment["HAYT_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Hayt")
     }
 
     static func defaultFolder(environment: [String: String] = [:]) -> URL {
@@ -20,10 +20,10 @@ enum SavesFolder {
         return defaultFolder(environment: environment)
     }
 
-    /// Whether winmac.sh uses the folder: WINMAC_SAVES_FOLDER=0, WINMAC_DATA_DIR or data_dir in winmac.toml opt out.
+    /// Whether hayt.sh uses the folder: HAYT_SAVES_FOLDER=0, HAYT_DATA_DIR or data_dir in hayt.toml opt out.
     static func used(by environment: [String: String], root: URL) -> Bool {
-        if environment["WINMAC_SAVES_FOLDER"] == "0" || !(environment["WINMAC_DATA_DIR"] ?? "").isEmpty { return false }
-        let config = environment["WINMAC_CONFIG"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("winmac.toml")
+        if environment["HAYT_SAVES_FOLDER"] == "0" || !(environment["HAYT_DATA_DIR"] ?? "").isEmpty { return false }
+        let config = environment["HAYT_CONFIG"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("hayt.toml")
         let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
         return !text.components(separatedBy: .newlines).contains {
             let line = $0.trimmingCharacters(in: .whitespaces)
@@ -74,7 +74,7 @@ struct Bindings {
     init(root: URL, environment: [String: String]) throws {
         let prefix = environment["WINEPREFIX"].map { URL(fileURLWithPath: $0) }
             ?? root.appendingPathComponent("target/wineprefix-play")
-        if let custom = environment["WINMAC_CONTROLS_FILE"] {
+        if let custom = environment["HAYT_CONTROLS_FILE"] {
             let path = custom.replacingOccurrences(of: "\\", with: "/")
             if path.lowercased().hasPrefix("z:/") {
                 file = URL(fileURLWithPath: String(path.dropFirst(2)))
@@ -88,9 +88,9 @@ struct Bindings {
         } else if SavesFolder.used(by: environment, root: root) {
             file = SavesFolder.current(environment: environment).appendingPathComponent("controls.ini")
         } else {
-            file = prefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/winmac/data/controls.ini")
+            file = prefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/hayt/data/controls.ini")
         }
-        let source = root.appendingPathComponent("crates/winmac-hle/src/modules/controls-defaults.txt")
+        let source = root.appendingPathComponent("crates/hayt-hle/src/modules/controls-defaults.txt")
         let entries = try String(contentsOf: source, encoding: .utf8).components(separatedBy: .newlines).compactMap(Self.entry)
         actions = entries.map { $0.0 }
         defaults = Dictionary(uniqueKeysWithValues: entries)

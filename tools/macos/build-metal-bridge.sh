@@ -1,0 +1,89 @@
+#!/bin/sh
+# Builds Hayt's ARM64 native Metal bridge (tools/metal/bridge/bridge.m):
+#   sh tools/macos/build-build-metal-bridge.sh OUTPUT_DIR [ARM64EC_CC|none]
+# Writes:
+#   OUTPUT_DIR/aarch64-unix/hayt_metal.so
+#   OUTPUT_DIR/arm64-unix/hayt_metal.dylib
+#   OUTPUT_DIR/aarch64-windows/hayt_metal.dll (when ARM64EC_CC != none)
+#   OUTPUT_DIR/gpu-family
+set -eu
+out="${1:-}"
+cc="${2:-none}"
+[ -n "$out" ] || { echo "usage: $0 OUTPUT_DIR [ARM64EC_CC|none]" >&2; exit 2; }
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$script_dir/../.." && pwd)"
+bridge="$root/tools/metal/bridge"
+controller="$bridge/dualsense.m"
+usb_flags="-DWM_USB_AUDIO_TRIAL -framework IOKit"
+case "${3:-}" in
+    --speaker-trial)
+        [ "$out" = target/metal-speaker-trial ] || exit 2
+        usb_flags="-DWM_USB_AUDIO_TRIAL -DWM_USB_SPEAKER -framework IOKit"
+        ;;
+    --usb-audio-trial)
+        [ "$out" = target/metal-usb-mode-trial ] || exit 2
+        usb_flags="-DWM_USB_AUDIO_TRIAL -framework IOKit"
+        ;;
+    --test-dualsense)
+        [ "$out" = target/metal-dualsense-test ] || exit 2
+        controller="$bridge/test-dualsense-wine.m"
+        ;;
+esac
+
+mkdir -p "$out/aarch64-unix" "$out/aarch64-windows" "$out/arm64-unix"
+
+guard="$out/aarch64-unix/dualsense-volume"
+if ! /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
+    "$bridge/dualsense-volume.m" -framework Foundation -framework CoreAudio -framework QuartzCore \
+    -framework IOKit -o "$guard"; then
+    rm -f "$guard"
+    echo "Temporary DualSense volume is unavailable for $out. Continuing without it." >&2
+fi
+
+so="$out/aarch64-unix/hayt_metal.so"
+dylib="$out/arm64-unix/hayt_metal.dylib"
+dll="$out/aarch64-windows/hayt_metal.dll"
+
+tmp_dir=$(mktemp -d "$out/bridge.tmp.XXXXXX")
+so_tmp="$tmp_dir/hayt_metal.so"
+dll_tmp="$tmp_dir/hayt_metal.dll"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+set -- -mmacosx-version-min=15.0
+if [ "${HAYT_BUILD_FSR4:-0}" = 1 ]; then
+    usb_flags="$usb_flags -DWM_USB_SPEAKER"
+    fsr_src="$script_dir/fsr4"
+    fsr_dir="$out/fsr4"
+    mkdir -p "$fsr_dir"
+    HAYT_BRIDGE_ARCH=arm64 sh "$fsr_src/build.sh" "${HAYT_FSR4_ROOT:-$HOME/Library/Application Support/fsr4-native-macos}" "$fsr_dir/hayt_fsr4.o"
+    set -- -mmacosx-version-min=26.0 -DHAYT_HAVE_FSR4=1 -I"$fsr_dir" -x none "$fsr_dir/hayt_fsr4.o" -lc++
+fi
+
+# Compile standalone Apple GPU family probe.
+/usr/bin/clang -arch arm64 -O2 -fobjc-arc -include "$bridge/hayt-family.h" -x objective-c - \
+    -framework Metal -framework Foundation -o "$out/gpu-family" <<'PROBE'
+#include <stdio.h>
+int main(void) {
+    @autoreleasepool { printf("%d\n", hayt_family(MTLCreateSystemDefaultDevice())); }
+    return 0;
+}
+PROBE
+
+/usr/bin/clang -include "$bridge/hayt-family.h" -arch arm64 "$@" -O2 -g -fobjc-arc -fvisibility=hidden \
+    -iquote "$root/tools/metal/frame-replay" \
+    -iquote "$bridge" \
+    -Wall -Wno-unused-function -dynamiclib -install_name @rpath/hayt_metal.so -o "$so_tmp" \
+    -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
+    -I"$root" -x objective-c "$bridge/bridge.m" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit
+codesign -s "${WINE_SIGNING_IDENTITY:--}" -f "$so_tmp" 2>/dev/null || codesign -s - -f "$so_tmp" 2>/dev/null
+nm -gU "$so_tmp" | grep -q ___wine_unix_call_funcs || { echo "$so: no __wine_unix_call_funcs" >&2; exit 1; }
+mv -f "$so_tmp" "$so"
+cp -f "$so" "$dylib"
+
+[ "$cc" = none ] && exit 0
+
+"$cc" -O2 -shared -o "$dll_tmp" "$bridge/bridge-stub.c"
+pe=$(od -An -t u4 -j 60 -N 4 "$dll_tmp" | tr -d ' ')
+[ "$pe" -ge 96 ] || { echo "$dll: PE header at $pe, inside the builtin mark" >&2; exit 1; }
+{ printf 'Wine builtin DLL'; head -c 16 /dev/zero; } | dd of="$dll_tmp" bs=1 seek=64 conv=notrunc 2>/dev/null
+mv -f "$dll_tmp" "$dll"

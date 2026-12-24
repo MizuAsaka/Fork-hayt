@@ -2,18 +2,18 @@
 // Private texture heap pools: separate long-lived render/depth targets (64 MiB
 // heaps) from streamed CPU-fed textures (32 MiB heaps) so transient loading
 // textures never pin render-target heaps and empty heaps reclaim cleanly.
-// `tex_heap_lock` and `buf_heap_lock` are declared earlier in metal-bridge.sh (for say_memory).
+// `tex_heap_lock` and `buf_heap_lock` are declared earlier in build-metal-bridge.sh (for say_memory).
 static os_unfair_lock as_heap_lock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<id<MTLHeap>> *as_heaps;
 // Smaller texture heaps fragment less on <=32 GB Macs (16 MiB default), while
 // high-RAM Macs (>= 36 GiB working set) default to 64 MiB heaps to cut heap
 // creation and residency-set entries during streaming bursts.
-// WINMAC_METAL_TEX_HEAP_MB overrides explicitly (4..64).
+// HAYT_METAL_TEX_HEAP_MB overrides explicitly (4..64).
 static NSUInteger tex_heap_bytes(void)
 {
     static NSUInteger v;
     if (!v) {
-        const char *e = getenv("WINMAC_METAL_TEX_HEAP_MB");
+        const char *e = getenv("HAYT_METAL_TEX_HEAP_MB");
         u64 ws = device ? (u64)device.recommendedMaxWorkingSetSize : 0;
         int def_mb = ws >= (36ull << 30) ? 64 : 16;
         int mb = (e && e[0]) ? atoi(e) : def_mb;
@@ -26,7 +26,7 @@ static const NSUInteger TEX_HEAP_MAX_ALLOC = 64ull << 20;
 
 #include "heap-prune.h"
 
-// WINMAC_METAL_TEX_HEAP_CACHE (default off; "1" enables): 512-slot 2-way cache
+// HAYT_METAL_TEX_HEAP_CACHE (default off; "1" enables): 512-slot 2-way cache
 // of per-heap `maxAvailableSizeWithAlignment:` upper bounds, invalidated by
 // `tex_heap_free_gen` when any heap-backed texture is released or pruned, plus
 // unlocked new-heap creation.
@@ -34,7 +34,7 @@ static int tex_heap_cache_on(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("WINMAC_METAL_TEX_HEAP_CACHE");
+        const char *e = getenv("HAYT_METAL_TEX_HEAP_CACHE");
         v = (e && strcmp(e, "1") == 0) ? 1 : 0;
     }
     return v;
@@ -177,14 +177,14 @@ static id<MTLTexture> alloc_private_texture(MTLTextureDescriptor *d)
     return t;
 }
 
-// Opt-in private MTLHeap pool for raytracing acceleration structures (WINMAC_METAL_AS_HEAP=1).
+// Opt-in private MTLHeap pool for raytracing acceleration structures (HAYT_METAL_AS_HEAP=1).
 // Eliminates thousands of standalone BLAS/TLAS entries from the residency set and avoids
 // residency commits on every streamed BLAS build, compaction, and eviction.
 static int as_heap_on(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("WINMAC_METAL_AS_HEAP");
+        const char *e = getenv("HAYT_METAL_AS_HEAP");
         v = (e && strcmp(e, "1") == 0) ? 1 : 0;
     }
     return v;
@@ -194,7 +194,7 @@ static NSUInteger as_heap_bytes(void)
 {
     static NSUInteger v;
     if (!v) {
-        const char *e = getenv("WINMAC_METAL_AS_HEAP_MB");
+        const char *e = getenv("HAYT_METAL_AS_HEAP_MB");
         int mb = e ? atoi(e) : 64;
         v = (NSUInteger)(mb < 16 ? 16 : mb > 256 ? 256 : mb) << 20;
     }
@@ -244,7 +244,7 @@ static id<MTLAccelerationStructure> alloc_private_as(u64 size)
     return made;
 }
 
-// 20: the device's memory, asked once a frame by the governor (WINMAC_METAL_GOVERNOR=1, winmac-gpu
+// 20: the device's memory, asked once a frame by the governor (HAYT_METAL_GOVERNOR=1, hayt-gpu
 // metal/governor.rs): what is allocated now and the working set macOS recommends. `target` (in) is what the caller
 // aims to stay under, 0 for none: above it the empty heaps of every pool are given back here and at every release.
 // With `detail` set the pools' sizes and what is used of them are counted too (a walk of every heap: the caller

@@ -1,4 +1,4 @@
-// WINMAC_METALFX_FG_SETTLE (fg-settle-source.h) on the Metal 4 presenter: the optical flow between the two real
+// HAYT_METALFX_FG_SETTLE (fg-settle-source.h) on the Metal 4 presenter: the optical flow between the two real
 // pictures, encoded before the projection it helps. Included by mtl4-fx.h; its caller holds submit_lock.
 enum { FG_FLOW_LEVELS = 6, FG_FLOW_WIDE = 8, FG_FLOW_FINE = 4 };
 enum { FG_BESIDE = 3 }; // steps of the projection that run beside the flow's
@@ -10,16 +10,16 @@ static BOOL fg_hud_fresh;
 static NSUInteger fg_flow_w, fg_flow_h, fg_flow_cells;
 static BOOL fg_flow_failed;
 
-// `WINMAC_METALFX_FG_FLOW_DIV=4` (2 unless set): the flow is looked for in pictures a quarter of the output's width in place
+// `HAYT_METALFX_FG_FLOW_DIV=4` (2 unless set): the flow is looked for in pictures a quarter of the output's width in place
 // of half. It was 1.07 ms of the step's 1.5 at 2304x1440 on an M5 Pro, and only speaks where next to nothing moves and the
 // two real pictures still disagree (smoke, a wire in front of the sky, a reflection), and for hard cuts.
 static NSUInteger fg_flow_div(void)
 {
     static NSUInteger div;
     if (!div) {
-        const char *e = getenv("WINMAC_METALFX_FG_FLOW_DIV");
+        const char *e = getenv("HAYT_METALFX_FG_FLOW_DIV");
         div = e && !strcmp(e, "4") ? 4 : 2;
-        if (div == 4) fprintf(stderr, "winmac_metal: FG settle: the flow in quarter size pictures (WINMAC_METALFX_FG_FLOW_DIV=4)\n");
+        if (div == 4) fprintf(stderr, "hayt_metal: FG settle: the flow in quarter size pictures (HAYT_METALFX_FG_FLOW_DIV=4)\n");
     }
     return div;
 }
@@ -57,7 +57,7 @@ static id<MTLComputePipelineState> fg_flow_kernel(id<MTLLibrary> lib, NSString *
     id<MTLFunction> f = [lib newFunctionWithName:name constantValues:v error:&e];
     id<MTLComputePipelineState> p = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
     if (!p) {
-        fprintf(stderr, "winmac_metal: FG settle: %s: %s\n", name.UTF8String, e.localizedDescription.UTF8String ?: "not made");
+        fprintf(stderr, "hayt_metal: FG settle: %s: %s\n", name.UTF8String, e.localizedDescription.UTF8String ?: "not made");
         fg_flow_failed = YES;
     }
     return p;
@@ -71,7 +71,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
         NSError *e = nil;
         id<MTLLibrary> lib = [device newLibraryWithSource:FG_FLOW_SOURCE options:nil error:&e];
         if (!lib) {
-            fprintf(stderr, "winmac_metal: FG settle: flow: %s\n", e.localizedDescription.UTF8String ?: "not compiled");
+            fprintf(stderr, "hayt_metal: FG settle: flow: %s\n", e.localizedDescription.UTF8String ?: "not compiled");
             fg_flow_failed = YES;
             return NO;
         }
@@ -129,7 +129,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
     if (!ok) {
         fg_flow_release();
         fg_flow_failed = YES;
-        fprintf(stderr, "winmac_metal: FG settle: no memory for the flow, going without it\n");
+        fprintf(stderr, "hayt_metal: FG settle: no memory for the flow, going without it\n");
         return NO;
     }
     fg_flow_w = w;
@@ -245,15 +245,15 @@ static BOOL fg_settle_now(void)
     return mode == 1 || (now_ns() / 8000000000ull) % 2 == 0;
 }
 
-// WINMAC_METALFX_FG_SETTLE_UNSPLIT=1 asked for and not done for 300 presents: what stands in its way, once.
+// HAYT_METALFX_FG_SETTLE_UNSPLIT=1 asked for and not done for 300 presents: what stands in its way, once.
 static void fg_settle_unsplit_missed(BOOL format, BOOL size, BOOL match)
 {
     static unsigned missed;
     if (!fg_settle_unsplit_on() || fg_settle_mode() == 2 || missed >= 300 || ++missed < 300) return;
-    fprintf(stderr, "winmac_metal: WINMAC_METALFX_FG_SETTLE_UNSPLIT=1 is not in use, the HUD may flicker: %s\n",
-            !fg_project_enabled ? "projection is off (WINMAC_METALFX_FG_PROJECT=1 needs Apple family 10)"
+    fprintf(stderr, "hayt_metal: HAYT_METALFX_FG_SETTLE_UNSPLIT=1 is not in use, the HUD may flicker: %s\n",
+            !fg_project_enabled ? "projection is off (HAYT_METALFX_FG_PROJECT=1 needs Apple family 10)"
             : fg_project_failed ? "projection failed"
-            : !fg_settle_mode() ? "WINMAC_METALFX_FG_SETTLE is off"
+            : !fg_settle_mode() ? "HAYT_METALFX_FG_SETTLE is off"
             : fg_flow_failed ? "the motion search failed"
             : !fg_settle_pso ? "the settle program was not made"
             : !format ? "the picture's format" : !size ? "the render or output size" : !match ? "the picture's texture" : "unknown");

@@ -1,4 +1,4 @@
-# Native FSR 4 for WinMac
+# Native FSR 4 for Hayt
 
 This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler.
 Apple GPU family 10 (M5) runs it with Metal Performance Primitives; M1 to M4
@@ -22,8 +22,8 @@ outside the adapter; frame generation stays MetalFX's.
 sh tools/macos/fsr4/install.sh
 ```
 
-In WinMac.app the same is **System → FSR 4 upscaler → Install FSR 4**, offered
-once WinMac itself is set up. **Skip for now** puts it off; the panel keeps an
+In Hayt.app the same is **System → FSR 4 upscaler → Install FSR 4**, offered
+once Hayt itself is set up. **Skip for now** puts it off; the panel keeps an
 **Install** button, and **Reinstall** once it is there.
 
 One command, safe to run again. It needs macOS 26 or newer, Xcode with the
@@ -33,13 +33,13 @@ Rosetta and a finished `./setup.sh`. It
 1. downloads `fsr4-mac-v4.7-crossover.zip` from the port's
    [v4.7 release](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/releases/tag/crossover-v4.7)
    (31 MB, checked against its SHA-256) into
-   `~/Library/Application Support/WinMac/fsr4-native-macos-v4.7`, or the folder
-   `WINMAC_FSR4_ROOT` names. That release carries the model data;
+   `~/Library/Application Support/Hayt/fsr4-native-macos-v4.7`, or the folder
+   `HAYT_FSR4_ROOT` names. That release carries the model data;
 2. compiles the graphs and native weights for every mode below with the
    port's own tools, inside that folder (about a minute);
 3. runs `smoke.sh` for each mode on this Mac's GPU;
 4. builds the bridge with the adapter into `target/metal-fsr4`
-   (`WINMAC_BUILD_FSR4=1 tools/macos/metal-bridge.sh`). The regular bridge in
+   (`HAYT_BUILD_FSR4=1 tools/macos/build-build-metal-bridge.sh`). The regular bridge in
    `target/metal` is not touched and needs none of this.
 
 If every model fails its check the script stops with the reason and builds
@@ -47,39 +47,39 @@ no bridge, so what was installed before stays as it was.
 
 ### An install from before (the port's v3.2)
 
-The script downloaded the port's v3.2 release until WinMac moved to v4.7, at
+The script downloaded the port's v3.2 release until Hayt moved to v4.7, at
 first into `~/Library/Application Support/fsr4-native-macos`, which is where
 the port's own app (FSR 4 for CrossOver) keeps its files too. Such an install
 keeps working with nothing to do: the adapter still builds against v3.2, an
-update of WinMac builds the bridge again against the same folder, and the five
+update of Hayt builds the bridge again against the same folder, and the five
 modes it had are the ones it has. Only the two reduced-grid modes need v4.7.
 
-Running the script again (or **Reinstall** in WinMac.app) is the whole move to
-v4.7: it downloads the release into WinMac's own folder above and builds the
+Running the script again (or **Reinstall** in Hayt.app) is the whole move to
+v4.7: it downloads the release into Hayt's own folder above and builds the
 bridge against it. The older folder is left where it is, since it may be the
-port's app's. `WINMAC_FSR4_PORT=3.2 sh tools/macos/fsr4/install.sh` installs
+port's app's. `HAYT_FSR4_PORT=3.2 sh tools/macos/fsr4/install.sh` installs
 or keeps v3.2 instead, which is the way back.
 
 Keep the runtime folder where it is: the graphs name it by its full path, and
 the bridge reads its `src` and `build` at run time. The script notes the folder
 in `target/metal-fsr4/fsr4-root`, where the launchers and the updater read it;
-a `WINMAC_FSR4_ROOT` in front of a launcher still wins. No installer of the port
+a `HAYT_FSR4_ROOT` in front of a launcher still wins. No installer of the port
 runs and no subprocess is started from the game.
 
 ## Running the game with it
 
 ```sh
-WINMAC_FSR4=1 tools/macos/repro-native.sh "/path/to/<the game's executable>.exe"
+HAYT_FSR4=1 tools/macos/repro-native.sh "/path/to/<the game's executable>.exe"
 ```
 
-`repro-native.sh` picks `target/metal-fsr4` when `WINMAC_FSR4` is `1` or `412`
+`repro-native.sh` picks `target/metal-fsr4` when `HAYT_FSR4` is `1` or `412`
 and that bridge is built. Frame generation keeps its usual setting: it takes
 the same depth and motion as before and FSR 4's picture, and has been played
 that way on a 24 GB M5 Pro. Without
 the bridge it says so and MetalFX temporal upscales as before. An explicit
-`BRIDGE_DIR` or `WINMAC_METAL_DLL` still wins.
+`BRIDGE_DIR` or `HAYT_METAL_DLL` still wins.
 
-WinMac.app asks for FSR 4 Lite by default on every Apple Silicon Mac, so it is
+Hayt.app asks for FSR 4 Lite by default on every Apple Silicon Mac, so it is
 used as soon as it is installed; **Graphics → Upscaler** lists the modes below
 and the MetalFX choices. M1 to M4 run it on the port's slower kernels, so it
 costs more GPU time there than on M5, and the launcher says so: choose MetalFX
@@ -88,17 +88,17 @@ MetalFX temporal upscales.
 
 FSR 4 takes MetalFX temporal's place on the title's own FidelityFX upscale,
 with the same color, depth, motion and jitter, at whatever render size is set
-(`WINMAC_UPSCALER_MODE`; Balanced by default). The graphs are for 1920 × 1080
+(`HAYT_UPSCALER_MODE`; Balanced by default). The graphs are for 1920 × 1080
 output; the Lite model also gets its 2160 tier, for outputs above that (the
-Series X profile at 2560 × 1440 with `WINMAC_UPSCALER=metalfx`: seen running on
+Series X profile at 2560 × 1440 with `HAYT_UPSCALER=metalfx`: seen running on
 an M5 Pro, Apple family 10, at 1484 × 834 to 2560 × 1440; the full models fall
-back to MetalFX temporal there). A run that uses it logs `winmac_metal: first FSR 4 frame encoded
+back to MetalFX temporal there). A run that uses it logs `hayt_metal: first FSR 4 frame encoded
 <render size> -> 1920x1080`; a frame the adapter refuses logs
-`winmac_fsr4: fallback (<reason>)` and MetalFX temporal upscales it.
+`hayt_fsr4: fallback (<reason>)` and MetalFX temporal upscales it.
 
-### Modes (`WINMAC_FSR4_MODE`)
+### Modes (`HAYT_FSR4_MODE`)
 
-| Mode | In WinMac.app | What runs |
+| Mode | In Hayt.app | What runs |
 |---|---|---|
 | `lite` (default) | FSR 4 Lite | FSR 4.1.2 INT8 Lite |
 | `lite-pixfix` | FSR 4 Lite + pixel fix | The same with the port's pixelization fix: a wider filter where history is rejected |
@@ -126,7 +126,7 @@ and 1280 × 720 for the full model at 1920 × 1080) and never skips a frame
 here. The port measured 1.75 ms a frame for it against 2.14 ms for Lite on an
 M5 at 720p to 1080p; that is its figure for its own benchmark, not one from
 the game. An install of v3.2 refuses both modes with
-`winmac_fsr4: fallback (unknown WINMAC_FSR4_MODE ...)` and MetalFX temporal
+`hayt_fsr4: fallback (unknown HAYT_FSR4_MODE ...)` and MetalFX temporal
 upscales.
 
 What Lite does to the picture, from play on that Mac at Balanced: overhead
@@ -137,7 +137,7 @@ them thinner than MetalFX does.
 ### The simdgroup kernels of M3 and M4
 
 M1 to M4 run the network on simdgroup matrices instead of MPP. With the v4.7
-release `build.sh` puts WinMac's version of those kernels
+release `build.sh` puts Hayt's version of those kernels
 (`tools/metal/fsr4/simd_kernels.metal`) into the bridge beside the port's file,
 and M3 and M4 (Apple family 9) run it. It differs in two ways:
 
@@ -159,9 +159,9 @@ family 9), 1280 × 720 to 1920 × 1080, GPU time of one upscale: `full` 5.89 to
 unchanged. In the game with `full` (standing still, three runs each) a frame
 took 45.0 ms with the port's kernels and 43.6 ms with these. Families 7 and 8
 (M1, M2) have not been measured and keep the port's kernels;
-`WINMAC_FSR4_KERNELS=winmac` tries these there, `=port` runs the port's own on
+`HAYT_FSR4_KERNELS=hayt` tries these there, `=port` runs the port's own on
 any of them. A run logs
-`FSR simd kernels: WinMac's` with the number of layers that round in float.
+`FSR simd kernels: Hayt's` with the number of layers that round in float.
 
 The pikandchute crossover-v4.8 port, which `build.sh` also recognises, and a
 Series X route to this path are not set up here.
@@ -179,14 +179,14 @@ asynchronous GPU failure disables this adapter for subsequent frames.
 
 ## Temporal contract
 
-`build.sh ROOT OUTPUT.o` generates `winmac_fsr4.h` beside the object.
+`build.sh ROOT OUTPUT.o` generates `hayt_fsr4.h` beside the object.
 Link with libc++, Foundation, Metal and MetalFX. Both entry points encode
 onto a retained, uncommitted command buffer. The caller submits it and
 preserves queue order. Provide a fence if the bridge uses untracked textures.
 
-* `winmac_fsr4_encode` takes the already configured MetalFX scaler and WinMac
+* `hayt_fsr4_encode` takes the already configured MetalFX scaler and Hayt
   flags. A reactive mask requests the original path to preserve its effect.
-* `winmac_fsr4_encode_frame` takes a stable stream identity, source textures
+* `hayt_fsr4_encode_frame` takes a stable stream identity, source textures
   and explicit metadata. Supply linear scene color before temporal filtering
   and before the HUD, matching depth with the correct reversed-Z flag, and
   signed motion vectors. The tested inputs are RGBA16Float, R32Float and
@@ -205,7 +205,7 @@ preserves queue order. Provide a fence if the bridge uses untracked textures.
   exposure reduction and history updates. The original texture is read-only.
   RGBA16Float input uses RGBA16Float scratch. Other floating-point inputs
   use RGBA32Float. The same fence and barriers cover the region copy.
-* Set reset for a camera cut. Call `winmac_fsr4_invalidate()` when a frame is
+* Set reset for a camera cut. Call `hayt_fsr4_invalidate()` when a frame is
   skipped. Reset the original scaler's history when returning to it. One
   temporal stream is cached at a time.
 
@@ -231,7 +231,7 @@ With the port's v3.2 release, the first five modes also pass it on an Apple M3
 Max with the simdgroup kernels.
 There, 1120×624 to 1920×1080 took 2.1 ms of GPU time a frame with Lite and 3.9
 to 4.3 ms with the full models, against 0.4 ms for MetalFX temporal. With the
-v4.7 release all seven modes pass it on an M4 Pro with WinMac's simdgroup
+v4.7 release all seven modes pass it on an M4 Pro with Hayt's simdgroup
 kernels. M1 and M2 have not been run; expect more on chips with fewer GPU cores.
 Deliberately invalid requests log fallback messages. A successful run ends in
 `PASS`. The functional test establishes neither in-game routing nor a speedup.

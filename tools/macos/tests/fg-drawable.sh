@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../../.."
-work=$(mktemp -d "${TMPDIR:-/tmp}/winmac-drawable.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/hayt-drawable.XXXXXX")
 trap 'rm -f "$work/check"; rmdir "$work"' EXIT
 {
     cat <<'OBJC'
@@ -22,7 +22,7 @@ trap 'rm -f "$work/check"; rmdir "$work"' EXIT
 typedef unsigned long long u64;
 static uint64_t now_ns(void) { return 42; }
 OBJC
-    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/macos/metal-bridge.sh
+    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/macos/build-build-metal-bridge.sh
     cat <<'OBJC'
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
 OBJC
     sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable) {$/ {
         /^        if (!drawable) {$/!p
-    }' tools/macos/metal-bridge.sh
+    }' tools/macos/build-build-metal-bridge.sh
     cat <<'OBJC'
             BOOL rescue = enabled && want_fg && layer.first && !layer.second;
             assert(layer.calls == (want_fg ? 2 : 1));
@@ -52,9 +52,9 @@ OBJC
 OBJC
 } | /usr/bin/clang -arch x86_64 -fobjc-arc -framework Foundation -framework QuartzCore \
     -x objective-c - -o "$work/check"
-unset WINMAC_METALFX_FG_FALLBACK
+unset HAYT_METALFX_FG_FALLBACK
 "$work/check" 0
-WINMAC_METALFX_FG_FALLBACK=0 "$work/check" 0
-WINMAC_METALFX_FG_FALLBACK=1 "$work/check" 1
-WINMAC_METALFX_FG_FALLBACK=invalid "$work/check" 0
+HAYT_METALFX_FG_FALLBACK=0 "$work/check" 0
+HAYT_METALFX_FG_FALLBACK=1 "$work/check" 1
+HAYT_METALFX_FG_FALLBACK=invalid "$work/check" 0
 echo 'Drawable fallback checks passed'

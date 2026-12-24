@@ -2,7 +2,7 @@
 # Verifies inline Metal 4 FX (MTL4FXTemporalScaler, MTL4FXSpatialScaler,
 # MTL4FXFrameInterpolator, present_mtl4_body):
 # 1. Builds the full dual-arch bridge (x86_64 .so + arm64 .dylib).
-# 2. Verifies -DWINMAC_HAVE_MTL4=0 compiles cleanly at macOS 15.0 on both arches.
+# 2. Verifies -DHAYT_HAVE_MTL4=0 compiles cleanly at macOS 15.0 on both arches.
 # 3. On macOS 26+ Apple Silicon, runs live GPU tests for:
 #    - K_TEMPORAL_UPSCALE mode 0 -> inline MTL4FXTemporalScaler + FG snapshot
 #    - K_TEMPORAL_UPSCALE mode 1 -> inline MTL4FXSpatialScaler
@@ -20,17 +20,17 @@ if [ -z "$MINGW_CC" ]; then
 fi
 
 # 1. Full dual-arch bridge build.
-sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" "$MINGW_CC"
-test -f "$TMP/out/x86_64-unix/winmac_metal.so"
-test -f "$TMP/out/arm64-unix/winmac_metal.dylib"
-nm -gU "$TMP/out/x86_64-unix/winmac_metal.so" | grep -q ___wine_unix_call_funcs
-nm -gU "$TMP/out/arm64-unix/winmac_metal.dylib" | grep -q ___wine_unix_call_funcs
+sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" "$MINGW_CC"
+test -f "$TMP/out/x86_64-unix/hayt_metal.so"
+test -f "$TMP/out/arm64-unix/hayt_metal.dylib"
+nm -gU "$TMP/out/x86_64-unix/hayt_metal.so" | grep -q ___wine_unix_call_funcs
+nm -gU "$TMP/out/arm64-unix/hayt_metal.dylib" | grep -q ___wine_unix_call_funcs
 
-# 2. Verify -DWINMAC_HAVE_MTL4=0 compiles cleanly on both x86_64 and arm64 at macOS 15.0.
-sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/p' "$ROOT/tools/macos/metal-bridge.sh" | sed '$d' > "$TMP/bridge.m"
+# 2. Verify -DHAYT_HAVE_MTL4=0 compiles cleanly on both x86_64 and arm64 at macOS 15.0.
+sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/p' "$ROOT/tools/macos/build-build-metal-bridge.sh" | sed '$d' > "$TMP/bridge.m"
 for arch in x86_64 arm64; do
-    /usr/bin/clang -include "$TMP/out/winmac-family.h" -arch "$arch" \
-        -mmacosx-version-min=15.0 -DWINMAC_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
+    /usr/bin/clang -include "$TMP/out/hayt-family.h" -arch "$arch" \
+        -mmacosx-version-min=15.0 -DHAYT_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
         -Werror=unguarded-availability-new \
         -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
         -I"$ROOT" -c -x objective-c "$TMP/bridge.m" -o "$TMP/bridge-$arch.o"
@@ -81,7 +81,7 @@ OBJC
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p' "$ROOT/tools/macos/metal-bridge.sh"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh"
     cat <<'OBJC'
 static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u; }
 static uint16_t f32_to_f16(float f) {
@@ -431,9 +431,9 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -I"$ROOT" -framework Foundation -framework Metal -framework MetalFX \
     -x objective-c "$TMP/fx_smoke.m" -o "$TMP/fx_smoke"
 
-WINMAC_METAL4_CMD=1 WINMAC_METAL_GPU_TIMES=1 WINMAC_METALFX_FG=1 WINMAC_METAL_NO_CACHE=1 \
-    WINMAC_METALFX_TEMPORAL_CLAMP=0 \
-    "$TMP/fx_smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/fx.log" 2>&1 || {
+HAYT_METAL4_CMD=1 HAYT_METAL_GPU_TIMES=1 HAYT_METALFX_FG=1 HAYT_METAL_NO_CACHE=1 \
+    HAYT_METALFX_TEMPORAL_CLAMP=0 \
+    "$TMP/fx_smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/fx.log" 2>&1 || {
     cat "$TMP/fx.log"
     exit 1
 }
@@ -446,15 +446,15 @@ if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/fx.log"; then
     exit 1
 fi
 
-# 4. Live GPU tests for WINMAC_METALFX_TEMPORAL_CLAMP=1 across Metal 4 inline, Metal 4->M3 fallback, and Metal 3.
+# 4. Live GPU tests for HAYT_METALFX_TEMPORAL_CLAMP=1 across Metal 4 inline, Metal 4->M3 fallback, and Metal 3.
 for mode in m4-inline m4-fallback m3; do
     case "$mode" in
         m4-inline)   m4=1; fx4=1 ;;
         m4-fallback) m4=1; fx4=0 ;;
         m3)          m4=0; fx4=0 ;;
     esac
-    WINMAC_METAL4_CMD=$m4 WINMAC_MTL4_FX=$fx4 WINMAC_METALFX_TEMPORAL_CLAMP=1 WINMAC_METAL_NO_CACHE=1 \
-        "$TMP/fx_smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" --clamp-test > "$TMP/clamp-$mode.log" 2>&1 || {
+    HAYT_METAL4_CMD=$m4 HAYT_MTL4_FX=$fx4 HAYT_METALFX_TEMPORAL_CLAMP=1 HAYT_METAL_NO_CACHE=1 \
+        "$TMP/fx_smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" --clamp-test > "$TMP/clamp-$mode.log" 2>&1 || {
         echo "temporal clamp test failed ($mode):" >&2
         cat "$TMP/clamp-$mode.log"
         exit 1
@@ -466,4 +466,4 @@ for mode in m4-inline m4-fallback m3; do
     fi
 done
 
-echo "mtl4-fx.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live MetalFX 4 GPU test, and temporal clamp tests passed"
+echo "mtl4-fx.sh: dual-arch build, HAYT_HAVE_MTL4=0 check, live MetalFX 4 GPU test, and temporal clamp tests passed"

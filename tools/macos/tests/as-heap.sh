@@ -1,13 +1,13 @@
 #!/bin/sh
 # Live host test for opt-in heap-backed raytracing acceleration structures
-# (WINMAC_METAL_AS_HEAP=1, tools/metal/bridge/heap-pools.h).
+# (HAYT_METAL_AS_HEAP=1, tools/metal/bridge/heap-pools.h).
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-as-heap.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-as-heap.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-WINMAC_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" none >/dev/null
+HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" none >/dev/null
 
 {
     cat <<'HDR'
@@ -20,7 +20,7 @@ WINMAC_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/metal-bridge.sh" "$TMP/out" none 
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct structure_args /p' "$ROOT/tools/macos/metal-bridge.sh"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct structure_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh"
     sed -n '/^struct memory_args /p' "$ROOT/tools/metal/bridge/heap-pools.h"
     cat <<'OBJC'
 int main(int argc, char **argv) {
@@ -92,5 +92,5 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/test.m" -o "$TMP/test"
 
-MTL_DEBUG_LAYER=1 WINMAC_METAL_AS_HEAP=1 WINMAC_METAL_AS_HEAP_MB=16 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/test" "$TMP/out/arm64-unix/winmac_metal.dylib"
+MTL_DEBUG_LAYER=1 HAYT_METAL_AS_HEAP=1 HAYT_METAL_AS_HEAP_MB=16 HAYT_METAL_NO_CACHE=1 \
+    "$TMP/test" "$TMP/out/arm64-unix/hayt_metal.dylib"

@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
-version = "0.1.15"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -13,17 +13,17 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-winmac-core = { path = "crates/winmac-core" }
-winmac-pe = { path = "crates/winmac-pe" }
-winmac-loader = { path = "crates/winmac-loader" }
-winmac-hle = { path = "crates/winmac-hle" }
-winmac-gpu = { path = "crates/winmac-gpu" }
-winmac-shader = { path = "crates/winmac-shader" }
-winmac-formats = { path = "crates/winmac-formats" }
-winmac-pipeline = { path = "crates/winmac-pipeline" }
-winmac-game = { path = "crates/winmac-game" }
-winmac-ultrawide = { path = "crates/winmac-ultrawide" }
-winmac-deflate = { path = "crates/winmac-deflate" }
+hayt-core = { path = "crates/hayt-core" }
+hayt-pe = { path = "crates/hayt-pe" }
+hayt-loader = { path = "crates/hayt-loader" }
+hayt-hle = { path = "crates/hayt-hle" }
+hayt-gpu = { path = "crates/hayt-gpu" }
+hayt-shader = { path = "crates/hayt-shader" }
+hayt-formats = { path = "crates/hayt-formats" }
+hayt-pipeline = { path = "crates/hayt-pipeline" }
+hayt-game = { path = "crates/hayt-game" }
+hayt-ultrawide = { path = "crates/hayt-ultrawide" }
+hayt-deflate = { path = "crates/hayt-deflate" }
 
 # External crates
 # BCPack, AVX2 with scalar fallback (MIT OR Apache-2.0). Verify parity before updating.
@@ -44,7 +44,7 @@ memchr = "2.8.3"
 # x86-64 instruction decoding, for the loader's search of title code (MIT).
 iced-x86 = { version = "=1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 miniz_oxide = "0.9.1"
-# Fast zlib inflate for DirectStorage (`winmac-hle`, Zlib license, pure Rust).
+# Fast zlib inflate for DirectStorage (`hayt-hle`, Zlib license, pure Rust).
 zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 tempfile = "3.27.0"
@@ -67,13 +67,13 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: the title's calls enter winmac-hle and cross into winmac-gpu, and without this nothing is inlined
+# Across crates: the title's calls enter hayt-hle and cross into hayt-gpu, and without this nothing is inlined
 # over that line.
 lto = "fat"
 codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p winmac --features diagnostics`),
+# feature (`cargo build --profile diag -p hayt --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"

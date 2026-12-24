@@ -1,10 +1,10 @@
 #!/bin/sh
 # Live macOS 26+ host regression test for opt-in Metal 4 flexible render/mesh
-# pipeline specialization (WINMAC_METAL_MTL4_FLEX_PSO=1) and `-flx1` archive isolation.
+# pipeline specialization (HAYT_METAL_MTL4_FLEX_PSO=1) and `-flx1` archive isolation.
 set -eu
 
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/winmac-mtl4-flex-pso.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-mtl4-flex-pso.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 cat > "$TMP/test.m" <<'OBJC'
@@ -23,7 +23,7 @@ cat > "$TMP/test.m" <<'OBJC'
 #include <unistd.h>
 
 typedef uint64_t u64;
-#define WINMAC_HAVE_MTL4 1
+#define HAYT_HAVE_MTL4 1
 
 static id<MTLDevice> device;
 static void say_memory(const char *when) { (void)when; }
@@ -242,4 +242,4 @@ OBJC
 /usr/bin/clang -arch arm64 -mmacosx-version-min=26.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
     -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/test.m" \
     -framework Foundation -framework Metal -o "$TMP/test"
-MTL_DEBUG_LAYER=1 WINMAC_METAL_MTL4_FLEX_PSO=1 FLEX_TMP="$TMP" "$TMP/test"
+MTL_DEBUG_LAYER=1 HAYT_METAL_MTL4_FLEX_PSO=1 FLEX_TMP="$TMP" "$TMP/test"

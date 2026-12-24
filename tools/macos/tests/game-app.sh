@@ -1,9 +1,9 @@
 #!/bin/sh
-# Check the apps tools/macos/game-app.sh makes for WINMAC_APP=1, on stand-in Rosetta and native ARM64 Wine prefixes,
+# Check the apps tools/macos/game-app.sh makes for HAYT_APP=1, on stand-in Rosetta and native ARM64 Wine prefixes,
 # without running Wine.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/winmac-game-app.XXXXXX")" && pwd -P)"
+fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/hayt-game-app.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/tools/macos"
 cp "$root/tools/macos/game-app.sh" "$fixture/tools/macos/"
@@ -43,7 +43,7 @@ for f in x86_64-unix x86_64-windows i386-windows; do
 done
 for f in bin share wine external; do test -L "$app/$f"; done
 is_game "$app"
-test "$(key "$app" CFBundleIdentifier)" = local.winmac.game
+test "$(key "$app" CFBundleIdentifier)" = local.hayt.game
 test -f "$app/$icon"
 
 # Any one file replaced in Wine is taken over; the links stay links.

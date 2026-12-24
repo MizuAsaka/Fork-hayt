@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed -n '/^# 8\. The native Metal bridge/,/^# Leave the running app/p' setup.sh > "$work/build-step"
 # Substitute a compiler failure in the actual optional helper build.
-sed -n '/^guard=/,/^fi$/p' tools/macos/metal-bridge.sh | sed 's|/usr/bin/clang|./clang|' > "$work/guard-step"
+sed -n '/^guard=/,/^fi$/p' tools/macos/build-build-metal-bridge.sh | sed 's|/usr/bin/clang|./clang|' > "$work/guard-step"
 cd "$work"
 mkdir -p tools/macos/fsr4 tools/metal/{bridge,frame-replay,fg-projection} bin
 touch tools/metal/bridge/{dualsense.m,dualsense-volume.m,dualsense-usb.h} tools/metal/frame-replay/frame-capture.h
@@ -25,25 +25,25 @@ test ! -e out/x86_64-unix/dualsense-volume
 grep -q 'Temporary DualSense volume is unavailable' error
 if grep -q -- -Werror flags; then exit 1; fi
 
-cat > tools/macos/metal-bridge.sh <<'SH'
+cat > tools/macos/build-build-metal-bridge.sh <<'SH'
 set -eu
 echo "$1" >> builds
 mkdir -p "$1/x86_64-windows" "$1/x86_64-unix"
-echo partial > "$1/x86_64-windows/winmac_metal.dll"
+echo partial > "$1/x86_64-windows/hayt_metal.dll"
 if [ "${3:-}" = --speaker-trial ] && [ "$FAIL" = speaker ]; then exit 1; fi
 if [ "$1" = target/metal ] && [ "$FAIL" = metal ]; then exit 1; fi
-echo complete > "$1/x86_64-unix/winmac_metal.so"
-echo complete > "$1/x86_64-windows/winmac_metal.dll"
+echo complete > "$1/x86_64-unix/hayt_metal.so"
+echo complete > "$1/x86_64-windows/hayt_metal.dll"
 SH
-echo 'sh tools/macos/metal-bridge.sh target/metal-fsr4' > tools/macos/fsr4/install.sh
+echo 'sh tools/macos/build-build-metal-bridge.sh target/metal-fsr4' > tools/macos/fsr4/install.sh
 run_setup() {
     : > builds
     BREW="$work" FAIL=$1 /bin/zsh -efuc 'say() { :; }; die() { exit 1; }; source ./build-step' 2>error
 }
 if run_setup metal; then exit 1; fi
 run_setup speaker
-test "$(cat target/metal/x86_64-windows/winmac_metal.dll)" = complete
-test ! -e target/metal-speaker-trial/x86_64-windows/winmac_metal.dll
+test "$(cat target/metal/x86_64-windows/hayt_metal.dll)" = complete
+test ! -e target/metal-speaker-trial/x86_64-windows/hayt_metal.dll
 grep -q 'optional DualSense speaker bridge failed' error
 run_setup ok
 test "$(cat builds)" = target/metal-speaker-trial
@@ -51,7 +51,7 @@ FAIL=ok sh tools/macos/fsr4/install.sh
 touch tools/metal/bridge/test-dualsense.m
 run_setup ok
 test ! -s builds
-touch -t 200001010000 target/metal-fsr4/x86_64-unix/winmac_metal.so
+touch -t 200001010000 target/metal-fsr4/x86_64-unix/hayt_metal.so
 run_setup ok
 test "$(cat builds)" = target/metal-fsr4
 touch -t 203501010000 tools/metal/fg-projection/projected.h
