@@ -390,6 +390,9 @@ static os_unfair_lock residency_lock = OS_UNFAIR_LOCK_INIT;
 static int residency_dirty = 0;
 static void drain_pending_residency(void) {}
 static void residency_commit_dirty(const char *w) { (void)w; }
+static void residency_detach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0)) { (void)q; }
+static void residency_detach_m3_queue(id<MTLCommandQueue> q) { (void)q; }
+static void residency_end_all_on_halt(void) {}
 static void pace_residency(id<MTLResidencySet> r) { (void)r; }
 static int keep_ms(void) { return 0; }
 static void keep_resident(void) {}
@@ -435,6 +438,23 @@ int main(void) {
             mtl4_arm_recover(&mtl4_disp_recover_pending, 1, 2);
             assert(mtl4_note_fault_gen("present_real", 11, 2, revoked) == 0);
             assert(mtl4_take_recover(&mtl4_disp_recover_pending, 2) == 2);
+            // iogpu == 14 is treated as a fatal GPU fault: arms sev=2 recovery while under
+            // the replacement limit, and halts submissions once the limit is reached.
+            NSError *iogpu14_under = [NSError errorWithDomain:@"IOGPUCommandQueueErrorDomain"
+                                                         code:14
+                                                     userInfo:@{NSLocalizedDescriptionKey: @"iogpu 14"}];
+            NSError *iogpu14 = [NSError errorWithDomain:@"MTL4CommandQueueErrorDomain"
+                                                   code:1
+                                               userInfo:@{
+                                                   NSLocalizedDescriptionKey: @"mtl4 fault",
+                                                   NSUnderlyingErrorKey: iogpu14_under,
+                                               }];
+            atomic_store(&mtl4_queue_gen, 3);
+            assert(mtl4_note_fault_gen("submit", 104, 3, iogpu14) == 0);
+            assert(mtl4_take_recover(&mtl4_recover_pending, 3) == 2);
+            atomic_store(&mtl4_queue_replaces, MTL4_MAX_QUEUE_REPLACES);
+            assert(mtl4_note_fault_gen("submit", 105, 3, iogpu14) == 1);
+            assert(atomic_load(&mtl4_gpu_halted) == 1);
         }
     }
     return 0;

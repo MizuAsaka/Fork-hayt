@@ -329,4 +329,38 @@ static void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(maco
     }
     if (c) [q addResidencySets:list count:c];
 }
+
+static void residency_detach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
+{
+    if (!q || detach_on()) return;
+    int n = res_bucket_count();
+    for (int i = 0; i < n; i++) {
+        if (res_buckets[i].set) [q removeResidencySet:res_buckets[i].set];
+    }
+}
 #endif
+
+static void residency_detach_m3_queue(id<MTLCommandQueue> q)
+{
+    if (!q || detach_on()) return;
+    int n = res_bucket_count();
+    for (int i = 0; i < n; i++) {
+        if (res_buckets[i].set) [q removeResidencySet:res_buckets[i].set];
+    }
+}
+
+static void residency_end_all_on_halt(void)
+{
+    int n = res_bucket_count();
+    for (int i = 0; i < n; i++) {
+        struct res_bucket *b = &res_buckets[i];
+        if (!b->set) continue;
+        if (!os_unfair_lock_trylock(&b->lock)) continue;
+        if (@available(macOS 15.0, *)) {
+            [b->set endResidency];
+            [b->set removeAllAllocations];
+            [b->set commit];
+        }
+        os_unfair_lock_unlock(&b->lock);
+    }
+}
