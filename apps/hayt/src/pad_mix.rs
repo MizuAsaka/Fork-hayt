@@ -106,7 +106,7 @@ mod live {
         OnceLock,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     };
-    use hayt_gpu::dualsense;
+    use hayt_metal_bridge::dualsense;
     use hayt_loader::LoadedImage;
 
     struct Api {

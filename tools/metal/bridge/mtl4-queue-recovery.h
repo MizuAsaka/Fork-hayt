@@ -10,7 +10,7 @@
 #ifndef RES_BUCKET_MAX
 static inline void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
 {
-    if (residency) [q addResidencySet:residency];
+    if (residency && !detach_on()) [q addResidencySet:residency];
 }
 #endif
 
@@ -176,6 +176,7 @@ static void mtl4_recovery_init(void) API_AVAILABLE(macos(26.0))
         make_resident(mtl4_probe_src);
 #endif
     }
+    residency_commit_dirty(NULL);
 }
 
 static struct mtl4_trail_entry *mtl4_trail_begin(u64 serial)

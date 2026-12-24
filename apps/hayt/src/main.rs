@@ -184,10 +184,10 @@ enum Console {
 static ALLOC: hayt_gpu::CountingAlloc = hayt_gpu::CountingAlloc;
 
 /// mac (`HAYT_HEAP_PROFILE=1`, a diagnostic): the system allocator, counted and its call sites
-/// sampled while the switch is on (`hayt_gpu::heapprof`); one relaxed load a call when off.
+/// sampled while the switch is on (`hayt_core::heapprof`); one relaxed load a call when off.
 #[cfg(all(windows, not(feature = "diagnostics")))]
 #[global_allocator]
-static ALLOC: hayt_gpu::heapprof::HeapProfile = hayt_gpu::heapprof::HeapProfile;
+static ALLOC: hayt_core::heapprof::HeapProfile = hayt_core::heapprof::HeapProfile;
 
 /// Starts mimalloc. Its own start is a TLS callback placed with MSVC-only
 /// pragmas (`.CRT$XLB`), which clang gnullvm ignores, so it never runs and
@@ -240,7 +240,8 @@ fn main() -> Result<()> {
         }
     }
     let _log_shutdown = LogShutdown;
-    hayt_gpu::heapprof::init();
+    hayt_core::heapprof::init();
+    hayt_gpu::register_runtime_hooks();
     // The audio recorder `run` starts for `HAYT_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if hayt_hle::modules::audio::capture::child() {
@@ -254,9 +255,9 @@ fn main() -> Result<()> {
     if !matches!(cli.command, Command::Run { .. }) {
         let defaults = match hayt_core::Config::load() {
             Ok(cfg) => crate::tables::shaders_for_tools(&cfg),
-            Err(_) => hayt_gpu::title_defaults::built_in(),
+            Err(_) => hayt_core::title_defaults::built_in(),
         };
-        hayt_gpu::title_defaults::give(defaults);
+        hayt_core::title_defaults::give(defaults);
     }
     match cli.command {
         Command::Inspect {

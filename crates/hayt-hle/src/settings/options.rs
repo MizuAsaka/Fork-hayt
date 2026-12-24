@@ -6,7 +6,7 @@
 //! `HAYT_METAL_PRESENT_FILTER`, `HAYT_METAL_FPS_OVERLAY`,
 //! `HAYT_MOUSE_SENS`). None of them is a setting of the title's.
 
-use hayt_gpu::dualsense::Control as Feedback;
+use hayt_metal_bridge::dualsense::Control as Feedback;
 
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,16 +15,16 @@ pub enum Target {
     /// Metal backend (`crate::modules::fidelityfx`): 0 MetalFX temporal,
     /// 1 MetalFX spatial, 2 bilinear.
     Upscaler,
-    /// MetalFX frame interpolation at the present (`hayt_gpu::live`):
+    /// MetalFX frame interpolation at the present (`hayt_metal_bridge::live`):
     /// 0 off, 1 a picture made between every two of the title's.
     FrameGeneration,
-    /// Frame interpolation's motion vectors mended (`hayt_gpu::live`):
+    /// Frame interpolation's motion vectors mended (`hayt_metal_bridge::live`):
     /// 0 off, 1 on.
     FrameGenerationClean,
-    /// How the title's output is scaled to the window (`hayt_gpu::live`):
+    /// How the title's output is scaled to the window (`hayt_metal_bridge::live`):
     /// 0 nearest, 1 linear, 2 MetalFX spatial.
     PresentFilter,
-    /// The frame-rate counter in the window's corner (`hayt_gpu::live`):
+    /// The frame-rate counter in the window's corner (`hayt_metal_bridge::live`):
     /// 0 off, 1 on.
     FrameCounter,
     /// The title's own frame-rate limit (its settings block, `video.frameRateLimit`): frames a second,

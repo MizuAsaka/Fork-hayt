@@ -52,6 +52,7 @@ GPU_FAULT_RE = re.compile(
     r"|unhandled exception 0xc0000005"
     r"|\b(?:SIGSEGV|SIGABRT|SIGBUS)\b|panicked at"
     r"|MTLCommandBufferStatusError|command buffer failed|GPU hang|faulted.*iogpu|iogpu=[1-9]"
+    r"|probe=ignored|reason=silent-ignore|mtl4 replaced command queue"
 )
 
 
@@ -504,7 +505,7 @@ def seed_pipelines_if_needed(cache_dir: Path, seed_path: Path) -> bool:
     cache_dir.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(src, dest)
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("prebuilt-metal-pipelines.txt"))
     print(f"[bench-mac] seeded pipelines: {src} -> {dest}", file=sys.stderr)
     return True
 
@@ -608,7 +609,7 @@ def run_offline_prewarm(
         )
         with log_file.open("w", encoding="utf-8") as lf:
             proc = subprocess.run(
-                [*hayt_cmd, "run", "--profile", profile, str(game)],
+                [*hayt_cmd, "prewarm", "--profile", profile, "--mode", mode, str(game)],
                 cwd=str(repo),
                 env=pre_env,
                 stdout=lf,

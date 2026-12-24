@@ -174,7 +174,7 @@ fn upscaler_status() -> String {
 /// Gives the layer an option's value (`None`: its default, what the
 /// option's environment variable says).
 fn ours(target: Target, value: Option<f64>) {
-    use hayt_gpu::live::{self, Live};
+    use hayt_metal_bridge::live::{self, Live};
     let number = value.map(|v| v as u32);
     match target {
         Target::TestSpeaker => {}
@@ -249,7 +249,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::DualSense(control) => {
             if std::env::var("HAYT_DUALSENSE_FEEDBACK").as_deref() != Ok("0") {
-                hayt_gpu::dualsense::ask(control, number);
+                hayt_metal_bridge::dualsense::ask(control, number);
             }
         }
     }
@@ -258,8 +258,8 @@ fn ours(target: Target, value: Option<f64>) {
 /// How an option stands, where it can say: a line for the menu, empty
 /// with nothing to say.
 fn ours_status(target: Target) -> String {
-    use hayt_gpu::dualsense::{Control as Pad, Observer};
-    use hayt_gpu::live::{self, Live};
+    use hayt_metal_bridge::dualsense::{Control as Pad, Observer};
+    use hayt_metal_bridge::live::{self, Live};
     match target {
         Target::Upscaler => upscaler_status(),
         Target::FrameGeneration => match live::state(Live::FrameGeneration) {
@@ -318,7 +318,7 @@ fn ours_status(target: Target) -> String {
             "USB haptics are off for this launch.".to_owned()
         }
         Target::DualSense(Pad::Audio | Pad::Gain) => {
-            use hayt_gpu::dualsense::{UsbStatus, usb_status};
+            use hayt_metal_bridge::dualsense::{UsbStatus, usb_status};
             match usb_status() {
                 UsbStatus::Off => "USB haptics are off.",
                 UsbStatus::Trace => "Trace only. USB playback is off.",
@@ -331,8 +331,8 @@ fn ours_status(target: Target) -> String {
             }.to_owned()
         }
         Target::TestSpeaker | Target::DualSense(Pad::Speaker | Pad::Scanner | Pad::SpeakerLevel) => {
-            use hayt_gpu::dualsense::{UsbStatus, usb_status};
-            match hayt_gpu::dualsense::speaker_status() {
+            use hayt_metal_bridge::dualsense::{UsbStatus, usb_status};
+            match hayt_metal_bridge::dualsense::speaker_status() {
                 1 => "Controller speaker is off or muted. Normal game audio stays on.",
                 2 if usb_status() == UsbStatus::SilentOutput => "Game audio stays on your Mac. See DualSense > Advanced, then relaunch.",
                 2 if usb_status() == UsbStatus::Trace => "Trace only. Select USB playback under USB haptics.",
@@ -419,7 +419,7 @@ fn save_choice(path: &Path, file: &mut file::File, def: &Setting, value: &str) -
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs. `drawn` says whether this run's backend draws the menu's
-/// panel (the native Metal one does, `hayt_gpu::overlay`); where none is
+/// panel (the native Metal one does, `hayt_metal_bridge::overlay`); where none is
 /// drawn the menu's key does nothing, and the file alone sets the options.
 pub fn load(path: PathBuf, drawn: bool) {
     let text = match read_settings(&path) {

@@ -81,7 +81,7 @@ fn route(
 mod live {
     use super::{mix, mono, peak, source};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use hayt_gpu::dualsense;
+    use hayt_metal_bridge::dualsense;
 
     const FRONT: usize = 0xaa3_692e;
     const WORLD: usize = 0xaa3_6930;

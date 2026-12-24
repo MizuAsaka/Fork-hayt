@@ -1197,4 +1197,9 @@ mod tests {
         assert!(drain_idle_metal_free(&mut pool, 400, 2, 60, 2).is_empty());
         assert_eq!(pool.iter().map(|e| e.1).collect::<Vec<_>>(), vec![40, 50]);
     }
+
+    #[test]
+    fn title_defaults_texture_back_parses() {
+        assert!(parse(crate::title_defaults::built_in().texture_back.as_deref()).is_ok());
+    }
 }

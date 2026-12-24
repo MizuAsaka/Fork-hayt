@@ -59,7 +59,7 @@ fn given() -> Option<&'static Defaults> {
 
 /// The value of `name`, one of the switches above: the environment's, else
 /// the given default.
-pub(crate) fn switch(name: &str) -> Option<String> {
+pub fn switch(name: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| default_of(given()?, name))
 }
 
@@ -74,7 +74,7 @@ fn default_of(d: &Defaults, name: &str) -> Option<String> {
 }
 
 /// The exposure program and its step byte, if given.
-pub(crate) fn exposure() -> Option<(&'static str, u32)> {
+pub fn exposure() -> Option<(&'static str, u32)> {
     given()?.exposure.as_ref().map(|(program, byte)| (program.as_str(), *byte))
 }
 
@@ -98,6 +98,5 @@ mod tests {
         assert!(hashes(&d.uav_size_level0) && hashes(&d.halves_whole_wave_lds));
         assert_eq!(d.no_depth_write, None);
         assert_eq!(d.halves_whole_wave_lds.unwrap().split(',').count(), 7);
-        assert!(crate::texback::parse(d.texture_back.as_deref()).is_ok());
     }
 }

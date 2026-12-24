@@ -1,0 +1,22 @@
+[package]
+name = "hayt-metal-bridge"
+description = "Host Metal Unix bridge client, input (DualSense, mouse look), overlay panels, live controls, and HDR display policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hayt-core.workspace = true
+hayt-metal-proto = { path = "../hayt-metal-proto" }
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
+
+[lints]
+workspace = true

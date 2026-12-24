@@ -1,7 +1,7 @@
 //! One native DualSense takes over all host slots while present. Wine's SDL
 //! pad can occupy any slot, so merging XInput here can count the pad twice.
 use super::PadState;
-use hayt_gpu::dualsense::Sample;
+use hayt_metal_bridge::dualsense::Sample;
 
 #[cfg(windows)]
 pub(super) fn enabled() -> bool {

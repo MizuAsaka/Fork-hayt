@@ -60,37 +60,6 @@ pub mod bvh;
 mod capture;
 #[cfg(any(windows, test))]
 mod caption;
-
-/// The game window's base caption: the version, and the Git revision that `tools/macos/hayt.sh` passes in
-/// `HAYT_REVISION`. Read at run time, not built in: a built-in revision made every commit rebuild and relink
-/// the whole game (a single-threaded fat-LTO link of several minutes).
-pub fn window_title() -> &'static str {
-    static TITLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TITLE.get_or_init(|| title_with(std::env::var("HAYT_REVISION").ok().as_deref()))
-}
-
-fn title_with(revision: Option<&str>) -> String {
-    let name = concat!("Hayt v", env!("CARGO_PKG_VERSION"));
-    match revision.map(str::trim) {
-        Some(r) if !r.is_empty() && r.len() <= 64 && r.chars().all(|c| c.is_ascii_graphic() || c == ' ') => {
-            format!("{name} | {r}")
-        }
-        _ => name.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod window_title_tests {
-    #[test]
-    fn revision_is_appended_only_when_sensible() {
-        let name = concat!("Hayt v", env!("CARGO_PKG_VERSION"));
-        assert_eq!(super::title_with(Some("d37a664 (main)")), format!("{name} | d37a664 (main)"));
-        assert_eq!(super::title_with(None), name);
-        assert_eq!(super::title_with(Some("  ")), name);
-        assert_eq!(super::title_with(Some("bad\nline")), name);
-        assert_eq!(super::title_with(Some(&"x".repeat(65))), name);
-    }
-}
 #[cfg(any(windows, test))]
 mod census_fast;
 #[cfg(any(windows, test))]
@@ -99,15 +68,12 @@ mod census_maps;
 mod composite;
 #[cfg(windows)]
 mod compute;
-pub mod console;
 // mac: `HAYT_COPY_BACK_RACE_COUNT=1`, a count only; plain std, so its
 // tests run everywhere.
 #[cfg(any(windows, test))]
 mod copy_back_race;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
-// mac: `HAYT_HEAP_PROFILE=1`, a diagnostic: who holds our own heap.
-pub mod heapprof;
 // mac: `HAYT_DEPTH_TOUCH_LOG=1`, log only.
 mod depth_touch;
 pub mod descriptor;
@@ -120,15 +86,11 @@ mod mask_count;
 // mac: `HAYT_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
 // everywhere.
 mod render_size;
-pub mod frame_budget;
 // mac (`HAYT_METAL_RT`): the title's descriptions of its ray-tracing structures, read at its calls.
 #[cfg(windows)]
 mod rt;
 // mac: `HAYT_EXPOSURE_REALTIME`; plain std, so its tests run everywhere.
 mod exposure_rate;
-// The defaults of the switches that name the title's shader programs: the
-// title profile's.
-pub mod title_defaults;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
@@ -149,7 +111,6 @@ mod hold;
 mod host;
 #[cfg(windows)]
 mod indirect;
-pub mod dualsense;
 pub mod list;
 #[cfg(all(windows, test))]
 mod list_bench;
@@ -181,10 +142,38 @@ mod metal {
 }
 // Streamed mip levels on the card only, under handles (`HAYT_MIPS_ON_CARD`).
 pub mod mips;
-// mac: the settings menu's panel and what it changes while the title runs; plain std, so their tests run everywhere.
-pub mod live;
-pub mod advisor;
-pub mod overlay;
+
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use hayt_core::{
+    console, cpu_profile as profile, frame_budget, heapprof, photo, read_file, switch,
+    title_defaults, window_title,
+};
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use hayt_metal_bridge::{advisor, hdr, live, overlay};
+
+/// Registers `hayt-gpu`'s runtime callbacks into `hayt-core` (`heapprof`, `cpu_profile`)
+/// and `hayt-metal-bridge` (`hdr`, `live`, `advisor`). Call once at process startup.
+pub fn register_runtime_hooks() {
+    #[cfg(windows)]
+    {
+        hayt_core::heapprof::register_report_hook(crate::descriptor::log_views);
+        hayt_core::cpu_profile::register_presented_hook(crate::queue::presented);
+        hayt_metal_bridge::hdr::register_display_probe(crate::metal::hdr_display);
+        hayt_metal_bridge::live::register_hooks(
+            crate::metal::texture::frame_reset_begins,
+            crate::metal::governor::reset_refusal,
+        );
+        hayt_metal_bridge::advisor::register_memory_hook(|| {
+            crate::metal::governor::figures().map_or_default(|f| {
+                hayt_metal_bridge::advisor::MemorySnapshot {
+                    used: f.used,
+                    target: f.target(),
+                    budget: f.budget,
+                }
+            })
+        });
+    }
+}
 
 /// mac, diagnostics (`HAYT_METAL_HITCH_STACKS`): has `dump` called while
 /// a frame is overdue on the native Metal backend (`metal::watch_hitches`).
@@ -198,8 +187,6 @@ pub mod pipeline;
 mod placement;
 #[cfg(windows)]
 mod primitive;
-// mac: a sampling profile of the process's threads (`HAYT_CPU_PROFILE`).
-pub mod profile;
 pub mod query;
 pub mod queue;
 // Plain std, so its tests run everywhere.
@@ -251,9 +238,6 @@ mod shader_replace;
 /// Screen effects left out at the switches' request (the screen-effect rows).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod postfx;
-pub mod photo;
-// mac: native HDR10 output (`HAYT_HDR=1`); its policy is plain std, so its tests run everywhere.
-pub mod hdr;
 #[cfg(windows)]
 mod shadow;
 #[cfg(any(windows, test))]
@@ -294,7 +278,6 @@ mod mac_switches;
 mod marks;
 mod memory_kinds;
 mod sync_census;
-mod switch;
 #[cfg(windows)]
 mod tdr;
 mod wait_probe;
@@ -364,54 +347,6 @@ pub use alias::{MetalPhysicalHeap, PhysicalHeap, metal_detach_view, metal_physic
 #[cfg(windows)]
 pub fn metal_physical_reserved(base: usize, len: usize) {
     watch::metal_physical_reserved(base, len);
-}
-
-/// The Mac's mouse and trackpad as the Metal bridge sees them (`HAYT_MOUSE_PAD`,
-/// `HAYT_TRACKPAD_PRESSURE`, which nothing reads now): input's mouse look polls it. `None` without a Metal backend made, or until its
-/// window's monitor is in.
-#[cfg(windows)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MetalMouse {
-    /// Relative motion in points since the last poll (right and down positive).
-    pub dx: f64,
-    pub dy: f64,
-    pub scroll_y: f64,
-    /// Held or pressed since the last poll: bit 0 left, 1 right, 2 middle.
-    pub buttons: u32,
-    pub captured: bool,
-    /// The click held: its Force Touch pressure 0..1 and stage, once it had a pressure event.
-    pub pressure: Option<(f64, u32)>,
-    /// The click held came from a pressure device (a Force Touch trackpad, not a plain mouse).
-    pub pressure_device: bool,
-}
-
-#[cfg(windows)]
-pub fn metal_poll_mouse() -> Option<MetalMouse> {
-    // Said once each: why the mouse has no answer yet, and when it first has one.
-    static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-    let say = |bit: u8, what: &str| {
-        if SAID.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
-            tracing::info!("mouse look: {what}");
-        }
-    };
-    let Some(m) = metal::made() else {
-        say(1, "no Metal backend made yet");
-        return None;
-    };
-    let Some(a) = m.poll_mouse() else {
-        say(2, "the bridge's window monitor is not in yet");
-        return None;
-    };
-    say(4, "the bridge answers");
-    Some(MetalMouse {
-        dx: a.dx,
-        dy: a.dy,
-        scroll_y: a.scroll_y,
-        buttons: a.buttons as u32,
-        captured: a.captured != 0,
-        pressure: (a.pressure_seen != 0).then_some((a.pressure, a.stage as u32)),
-        pressure_device: a.pressure_capable != 0,
-    })
 }
 
 /// Removes the direct-mapped Metal physical-page reservation starting at `base`.
@@ -537,65 +472,20 @@ pub use native_metal::{
 };
 #[cfg(windows)]
 pub use watch::{
-    Writing as KernelWrite, crossarch, fault_tracking, native_arm64_wine, rosetta,
-    stores_need_patching, title_memory_aliased, wine_darwin,
-    title_memory_aliased_many, title_memory_remapped, title_memory_written_pages, writing as kernel_will_write,
+    Writing as KernelWrite, fault_tracking, stores_need_patching, title_memory_aliased,
+    title_memory_aliased_many, title_memory_remapped, title_memory_written_pages,
+    writing as kernel_will_write,
 };
 
-/// [`shader_cache::under_wine`], asked once: it looks `wine_get_version` up
-/// in ntdll, which takes Wine's loader lock, and draws ask it per descriptor,
-/// barrier and heap write. Not in `shader_cache`, whose bytes key the
-/// translation caches.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub(crate) fn under_wine() -> bool {
-    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WINE.get_or_init(shader_cache::under_wine)
+    hayt_core::under_wine()
 }
 
-/// A whole file, read without asking for its size or other metadata.
-/// `std::fs::read` and `read_to_end` call `File::metadata()`, which Wine
-/// answers with `NtQueryVolumeInformationFile`: an ioctl to its mount
-/// manager whose completion runs as a system APC inside Wine's virtual
-/// memory lock. Under Rosetta a thread was paused there by SIGUSR1 with
-/// the lock held, and every other thread then waited on it for good.
-/// The shader cache read files this way on the pipeline workers.
-pub fn read_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut out = Vec::new();
-    let mut chunk = vec![0u8; 1 << 16];
-    loop {
-        match file.read(&mut chunk) {
-            Ok(0) => return Ok(out),
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
+#[cfg(target_os = "macos")]
+pub(crate) fn under_wine() -> bool {
+    shader_cache::under_wine()
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 pub use hayt_pipeline::make_dir;
-
-/// Promotes the calling macOS thread to `QOS_CLASS_USER_INTERACTIVE` (and
-/// optionally Mach real-time `THREAD_TIME_CONSTRAINT_POLICY`) via the Metal
-/// Unix bridge so real-time audio threads stay on performance cores.
-#[cfg(windows)]
-pub fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64) {
-    metal::bridge::promote_current_thread_qos(realtime)
-}
-
-#[cfg(test)]
-mod read_file_tests {
-    #[test]
-    fn whole_files_come_back_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        for len in [0usize, 1, 65_535, 65_536, 65_537, 300_000] {
-            let path = dir.path().join(format!("f{len}"));
-            let data: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
-            std::fs::write(&path, &data).unwrap();
-            assert_eq!(super::read_file(&path).unwrap(), data, "{len} bytes");
-        }
-        assert!(super::read_file(&dir.path().join("missing")).is_err());
-    }
-}

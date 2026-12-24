@@ -7,7 +7,7 @@
 //! zero-copy via `MTLResidencySet` / shared `MTLHeap`s, and command lists
 //! stream directly into Metal command buffers and `CAMetalLayer`.
 
-pub(crate) mod bridge;
+pub(crate) use hayt_metal_bridge::bridge;
 pub(crate) mod format;
 #[cfg(windows)]
 pub(crate) mod governor;
@@ -98,14 +98,7 @@ fn note_not_cached(ok: u64) {
 
 /// Whether `HAYT_GPU=metal` asks for this backend (read once).
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("HAYT_GPU").is_ok_and(|v| v.eq_ignore_ascii_case("metal"));
-        if on {
-            tracing::info!("HAYT_GPU=metal: native Metal backend enabled (D3D12 host disabled)");
-        }
-        on
-    })
+    hayt_metal_bridge::metal_on()
 }
 
 /// The Metal device behind the bridge.
@@ -305,6 +298,8 @@ fn make() -> Result<Metal, String> {
     if init.ok == 0 {
         return Err(bridge::text(&init.err));
     }
+    bridge::register_active(bridge);
+    crate::register_runtime_hooks();
     // The cost of one call into the library, for the rule of one call per
     // submission, present or batch and never one per draw.
     let calls = 10_000u32;
@@ -1139,25 +1134,6 @@ impl Metal {
             // returns, and the bridge copies them into its texture.
             unsafe { self.bridge.call(Call::Panel, &mut args) };
         }
-    }
-
-    pub(crate) fn pad_audio(&self, block: &mut crate::dualsense::PadAudio) {
-        // SAFETY: entry 25 op 8 or 11 consumes the entire value-only block synchronously.
-        unsafe { self.bridge.call(Call::DualSense, block) };
-    }
-
-    pub(crate) fn dualsense(&self, sample: &mut crate::dualsense::Sample) -> bool {
-        // SAFETY: entry 25 takes one value-only wm_dualsense, valid until it returns.
-        unsafe { self.bridge.call(Call::DualSense, sample) == 0 }
-    }
-
-    /// The mouse look's input since the last call (`bridge::PollMouseArgs`); `None` until the window's monitor
-    /// is in.
-    pub(crate) fn poll_mouse(&self) -> Option<bridge::PollMouseArgs> {
-        let mut a = bridge::PollMouseArgs::default();
-        // SAFETY: the entry's struct.
-        unsafe { self.bridge.call(Call::PollMouse, &mut a) };
-        (a.ok != 0).then_some(a)
     }
 
     /// The device's memory now (`governor`): `target` is what the layer

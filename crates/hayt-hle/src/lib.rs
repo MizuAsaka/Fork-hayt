@@ -39,7 +39,7 @@ pub fn abort_lost_return(site: &'static str) -> ! {
 // mac (`HAYT_METAL_RT`): the hooks of the title's ray-tracing structure builder, for the front end.
 #[cfg(windows)]
 pub use hayt_gpu::bvh;
-pub use hayt_gpu::console;
+pub use hayt_core::console;
 // The mip handles (`HAYT_MIPS_ON_CARD`), for the front end's replacements.
 pub use hayt_gpu::mips;
 

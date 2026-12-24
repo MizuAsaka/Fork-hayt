@@ -204,7 +204,7 @@ impl Sample {
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn setting(slot: usize, value: u32) -> Sample {
+pub fn setting(slot: usize, value: u32) -> Sample {
     Sample {
         op: 6,
         buttons: slot as u64,
@@ -215,16 +215,16 @@ pub(crate) fn setting(slot: usize, value: u32) -> Sample {
 
 #[cfg(windows)]
 fn call(mut sample: Sample) -> Option<Sample> {
-    crate::metal::made()?
-        .dualsense(&mut sample)
+    crate::bridge::active()?
+        .dualsense_sample(&mut sample)
         .then_some(sample)
 }
 
 /// Never initialize the GPU from an input thread.
 #[cfg(windows)]
 pub fn poll() -> Option<Sample> {
-    let bridge = crate::metal::made()?;
-    poll_with(|sample| bridge.dualsense(sample))
+    let bridge = crate::bridge::active()?;
+    poll_with(|sample| bridge.dualsense_sample(sample))
 }
 
 #[cfg(any(windows, test))]
@@ -295,7 +295,7 @@ pub fn feedback(connection: u64, levels: [u16; 4]) {
 }
 
 #[cfg(windows)]
-pub(crate) fn foreground_query() -> Sample {
+pub fn foreground_query() -> Sample {
     Sample {
         op: 3,
         ..Sample::default()
@@ -368,7 +368,7 @@ pub fn title_effect(pad: &Sample, target: u8, kind: u8, data: [u8; 16]) {
 /// the game mixer buffers and the native side never waits for Core Audio.
 #[cfg(windows)]
 #[repr(C)]
-pub(crate) struct PadAudio {
+pub struct PadAudio {
     sample: Sample,
     left: [f32; 256],
     right: [f32; 256],
@@ -430,22 +430,22 @@ fn speaker_block(connection: u64, packet: u64, mono: &[f32; 256]) {
     if audio_connection() != Some(connection) {
         return;
     }
-    if let Some(metal) = crate::metal::made() {
+    if let Some(bridge) = crate::bridge::active() {
         let sample = Sample {
             op: 11, packet, connection, buttons: size_of::<PadAudio>() as u64, ..Sample::default()
         };
-        metal.pad_audio(&mut PadAudio { sample, left: *mono, right: [0.; 256] });
+        bridge.pad_audio(&mut PadAudio { sample, left: *mono, right: [0.; 256] });
     }
 }
 
 #[cfg(windows)]
 pub fn pad_audio(connection: u64, left: &[f32; 256], right: &[f32; 256]) {
     const _: () = assert!(size_of::<PadAudio>() == 2160);
-    if let Some(metal) = crate::metal::made() {
+    if let Some(bridge) = crate::bridge::active() {
         let sample = Sample {
             op: 8, connection, buttons: size_of::<PadAudio>() as u64, ..Sample::default()
         };
-        metal.pad_audio(&mut PadAudio { sample, left: *left, right: *right });
+        bridge.pad_audio(&mut PadAudio { sample, left: *left, right: *right });
     }
 }
 
@@ -513,7 +513,8 @@ mod tests {
     #[test]
     #[ignore = "run tools/metal/bridge/test-dualsense.sh --wine"]
     fn scripted_pad_over_wine() {
-        let metal = crate::metal::metal().expect("test Metal bridge");
+        let bridge = crate::bridge::Bridge::load().expect("test Metal bridge");
+        crate::bridge::register_active(bridge);
         let step = |buttons, connection, packet| {
             // Commands to the fixture only. Packet is elapsed milliseconds.
             let mut s = Sample {
@@ -523,7 +524,7 @@ mod tests {
                 packet,
                 ..Sample::default()
             };
-            assert!(metal.dualsense(&mut s));
+            assert!(bridge.dualsense_sample(&mut s));
             assert_eq!(s.op, 0x574d54455354, "requires the scripted pad bridge");
             s
         };

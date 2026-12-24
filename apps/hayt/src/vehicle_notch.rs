@@ -69,7 +69,7 @@ pub(super) use title::install;
 mod title {
     use super::{NOTCH_STRENGTH, Notch, Vehicle, brake};
     use std::sync::{Mutex, OnceLock, PoisonError};
-    use hayt_gpu::dualsense;
+    use hayt_metal_bridge::dualsense;
     use hayt_loader::LoadedImage;
 
     type Producer = extern "system" fn(usize, usize) -> u8;

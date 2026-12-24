@@ -5,13 +5,26 @@
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 //! * [`profile`]: the user's title profile, the offsets the hooks need.
+//! * [`console`], [`platform`], [`switch`], [`title_defaults`], [`heapprof`],
+//!   [`cpu_profile`], [`frame_budget`], [`photo`]: host/runtime infrastructure.
 
 pub mod config;
+pub mod console;
+pub mod cpu_profile;
+pub mod frame_budget;
+pub mod heapprof;
 pub mod logging;
 pub mod pad;
+pub mod photo;
+pub mod platform;
 pub mod policy;
 pub mod profile;
 pub mod run_config;
+pub mod switch;
+pub mod title_defaults;
 
 pub use config::{Config, normalize_host_path};
+#[cfg(windows)]
+pub use platform::{crossarch, native_arm64_wine, rosetta, under_wine, wine_darwin};
+pub use platform::{read_file, window_title};
 pub use policy::{PolicyError, ensure_outside_repo};

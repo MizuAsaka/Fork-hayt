@@ -24,7 +24,7 @@ fn mode() -> Mode {
 pub fn adaptive() -> bool {
     mode() == Mode::Adaptive
 }
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     mode() != Mode::Off
 }
 
@@ -148,7 +148,7 @@ static BALANCED: AtomicU32 = AtomicU32::new(0);
 static HALF: AtomicU32 = AtomicU32::new(0);
 static SEEN: AtomicU32 = AtomicU32::new(0);
 
-pub(crate) fn temporal(input: [u32; 2], output: [u32; 2]) {
+pub fn temporal(input: [u32; 2], output: [u32; 2]) {
     if !enabled() || output != [1920, 1080] {
         return;
     }
@@ -161,7 +161,7 @@ pub(crate) fn temporal(input: [u32; 2], output: [u32; 2]) {
     let every = toggle();
     if every != 0 && adaptive() {
         let n = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % every == 0 {
+        if n.is_multiple_of(every) {
             let mut c = CONTROL.lock().unwrap();
             if c.allocated == Some(c.target) {
                 c.target = if c.target == Tier::Balanced { Tier::Half } else { Tier::Balanced };
@@ -183,11 +183,11 @@ pub(crate) fn temporal(input: [u32; 2], output: [u32; 2]) {
 }
 
 #[derive(Default)]
-pub(crate) struct Budget {
-    pub(crate) intervals: Vec<u64>,
+pub struct Budget {
+    pub intervals: Vec<u64>,
 }
 impl Budget {
-    pub(crate) fn report(&mut self, frames: u32, gpu_ms: f64, fps: f64) {
+    pub fn report(&mut self, frames: u32, gpu_ms: f64, fps: f64) {
         let balanced = BALANCED.swap(0, Ordering::Relaxed);
         let half = HALF.swap(0, Ordering::Relaxed);
         if adaptive() {

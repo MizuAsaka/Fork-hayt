@@ -104,7 +104,7 @@ unsafe extern "system" fn camera(holder: usize) -> usize {
     unsafe {
         let cam = (map.camera)(holder);
         if let Some(vp) = map.viewport(cam) {
-            map.apply(cam, vp, hayt_gpu::dualsense::map_motion());
+            map.apply(cam, vp, hayt_metal_bridge::dualsense::map_motion());
         }
         cam
     }
@@ -155,7 +155,7 @@ pub(super) unsafe fn install(image: &hayt_loader::LoadedImage) -> anyhow::Result
         let [a, b, c, d] = (LOOKUP - SITE - 5).to_le_bytes();
         hayt_loader::call_site(site, &[0xe8, a, b, c, d], camera as *const () as usize)?;
     }
-    hayt_gpu::dualsense::Observer::Map.installed();
+    hayt_metal_bridge::dualsense::Observer::Map.installed();
     Ok(())
 }
 

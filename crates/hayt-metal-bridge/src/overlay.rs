@@ -393,10 +393,14 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 for x in x0..x1 {
                     let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
                     let mut cover = 0.0f32;
-                    for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                    let gy_start = v0 as usize;
+                    let gy_end = glyph.len().min(v1.ceil() as usize);
+                    for (gy, row_bits) in glyph.iter().enumerate().take(gy_end).skip(gy_start) {
                         let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                        for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                            if glyph[gy][gx] {
+                        let gx_start = u0 as usize;
+                        let gx_end = row_bits.len().min(u1.ceil() as usize);
+                        for (gx, &lit) in row_bits.iter().enumerate().take(gx_end).skip(gx_start) {
+                            if lit {
                                 cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
                             }
                         }
@@ -521,7 +525,7 @@ fn picture(place: Place, drawn: u64, look_of: impl FnOnce(&Panel) -> Option<Look
 /// is not copied into a D3D12 back buffer from an upload buffer
 /// (`CopyTextureRegion`): this backend has no back buffer of D3D12's, so the bridge keeps a texture a place. The D3D12 host
 /// (D3DMetal) draws no panel on this line yet.
-pub(crate) mod mac {
+pub mod mac {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -553,16 +557,16 @@ pub(crate) mod mac {
     }
 
     /// What the bridge is to be told about one place.
-    pub(crate) struct Change {
-        pub(crate) place: u64,
+    pub struct Change {
+        pub place: u64,
         /// The picture to show there (width, height, rows of BGRA8 with no
         /// space between them) and how far in from the edges; `None`:
         /// nothing shows there any more.
-        pub(crate) picture: Option<(u32, u32, Vec<u8>, u32)>,
+        pub picture: Option<(u32, u32, Vec<u8>, u32)>,
     }
 
     /// Whether a present has anything to ask [`changes`] for.
-    pub(crate) fn wanted() -> bool {
+    pub fn wanted() -> bool {
         super::shown() || SENT.load(Ordering::Acquire)
     }
 
@@ -570,7 +574,7 @@ pub(crate) mod mac {
     /// drawable of `width` x `height`: a panel drawn anew (it changed, or
     /// the drawable did), or a place that shows nothing now. The caller
     /// gives every change to the bridge.
-    pub(crate) fn changes(width: u32, height: u32) -> Vec<Change> {
+    pub fn changes(width: u32, height: u32) -> Vec<Change> {
         let mut out = Vec::new();
         let mut any = false;
         for &place in &PLACES {

@@ -452,7 +452,7 @@ impl Sampler {
         }
         if self.from_us.is_none() {
             self.from_us = Some(self.us());
-            self.presented_from = crate::queue::presented();
+            self.presented_from = super::presented_frames();
             self.presented_then = self.presented_from;
             self.list_modules();
             self.written_at = Instant::now();
@@ -485,7 +485,7 @@ impl Sampler {
     fn round(&mut self) {
         self.rounds += 1;
         ROUND.store(self.rounds, std::sync::atomic::Ordering::Relaxed);
-        let presented = crate::queue::presented();
+        let presented = super::presented_frames();
         if presented != self.presented_then {
             self.presented_then = presented;
             if self.marks.len() == MARKS {
@@ -1312,7 +1312,7 @@ fn exports(base: u64, size: u64) -> Vec<(u32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::Filter;
+    use crate::cpu_profile::Filter;
     use std::sync::Arc;
     use std::sync::atomic::{
         AtomicBool, AtomicU64, AtomicUsize,
@@ -1801,7 +1801,7 @@ mod tests {
             return 0;
         }
         // As the runtime's change tracking does.
-        crate::profile::excepted();
+        crate::cpu_profile::excepted();
         let mut old: PAGE_PROTECTION_FLAGS = 0;
         // SAFETY: our own page.
         unsafe { VirtualProtect(page as *const c_void, 4096, PAGE_READWRITE, &mut old) };
@@ -2125,7 +2125,7 @@ mod tests {
             EXCEPTION_ILLEGAL_INSTRUCTION => context.Rip += 2,
             _ => return 0,
         }
-        crate::profile::excepted();
+        crate::cpu_profile::excepted();
         TRAPS.fetch_add(1, Relaxed);
         -1
     }

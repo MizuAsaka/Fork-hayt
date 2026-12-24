@@ -360,19 +360,19 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METALFX_FG", category: SettingCategory::UserIntent, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_HDR", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_RAYS", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_CROWD_DENSITY", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_TRAFFIC_DENSITY", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_DRAW_SCALE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CROWD_DENSITY", category: SettingCategory::UserIntent, default_value: "0.5", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TRAFFIC_DENSITY", category: SettingCategory::UserIntent, default_value: "0.5", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DRAW_SCALE", category: SettingCategory::UserIntent, default_value: "0.7", affects_shader_cache: false },
     SettingSpec { key: "HAYT_FRAME_RATE", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_KEYMAP", category: SettingCategory::UserIntent, default_value: "pc", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_RETINA", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RETINA", category: SettingCategory::UserIntent, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_TITLE_SET", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_APP", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_APP_NAME", category: SettingCategory::UserIntent, default_value: "Hayt", affects_shader_cache: false },
     SettingSpec { key: "HAYT_ULTRAWIDE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_ASPECT_16_9", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_FIDELITYFX_METALFX", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METALFX_FG_CLEAN", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_CLEAN", category: SettingCategory::UserIntent, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_FPS_OVERLAY", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_HUD_SCALE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DEPTH_OF_FIELD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
@@ -383,11 +383,11 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_AMBIENT", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_KEYS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_PROMPTS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_SETTINGS_MENU", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SETTINGS_MENU", category: SettingCategory::UserIntent, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_HOST_PADS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_ONE_PAD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_PAD_RUMBLE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_STICK_DEADZONE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PAD_RUMBLE", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_STICK_DEADZONE", category: SettingCategory::UserIntent, default_value: "0.15", affects_shader_cache: false },
     SettingSpec { key: "HAYT_STEER_RAMP", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MOUSE_DEADZONE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MOUSE_PAD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
@@ -426,6 +426,7 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_IR_YIELD", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: true },
     SettingSpec { key: "HAYT_NATIVE_ATOMICS", category: SettingCategory::HardwarePolicy, default_value: "1", affects_shader_cache: true },
     SettingSpec { key: "HAYT_NATIVE_F16", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_AGX_FAST_VALU", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: true },
     SettingSpec { key: "HAYT_FSR4_KERNELS", category: SettingCategory::HardwarePolicy, default_value: "hayt", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_SPACING", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_PRESENT_FILTER", category: SettingCategory::HardwarePolicy, default_value: "linear", affects_shader_cache: false },
@@ -433,10 +434,11 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_TARGET_EVICT_ANY", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_WIRE_OVERLAY", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_GOVERNOR", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_BUF_HEAP_MB", category: SettingCategory::HardwarePolicy, default_value: "32", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_BUF_HEAP_MB", category: SettingCategory::HardwarePolicy, default_value: "256", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_TEX_HEAP_MB", category: SettingCategory::HardwarePolicy, default_value: "32", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_KEPT_MIPS_MB", category: SettingCategory::HardwarePolicy, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DSTORAGE_MEMCACHE_MB", category: SettingCategory::HardwarePolicy, default_value: "512", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", category: SettingCategory::HardwarePolicy, default_value: "256", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_RT_POSITIONS_MB", category: SettingCategory::HardwarePolicy, default_value: "512", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SLEEP_DIRECT", category: SettingCategory::HardwarePolicy, default_value: "audio", affects_shader_cache: false },
     SettingSpec { key: "HAYT_AUDIO_CUSHION_MS", category: SettingCategory::HardwarePolicy, default_value: "20", affects_shader_cache: false },
@@ -484,7 +486,127 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_SYNC_SCRATCH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DUALSENSE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_RESIDENCY_PART", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_RESIDENCY_DETACH", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RESIDENCY_DETACH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    // Memory, streaming, descriptor, sync, and watch engine baseline
+    SettingSpec { key: "HAYT_PATCH_MASKED", category: SettingCategory::EngineBaseline, default_value: "all", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_FAULT_TRACKING", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_GUARD_LOOKUP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TIME_STEP_MAX", category: SettingCategory::EngineBaseline, default_value: "0.25", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MAPDATA_BUDGET", category: SettingCategory::EngineBaseline, default_value: "40", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_COPY_ORDER", category: SettingCategory::EngineBaseline, default_value: "split", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_BATCH_CLAMPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HEAP_LOCKS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HEAP_SYNC_THREADS", category: SettingCategory::EngineBaseline, default_value: "4", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HEAP_SYNC_FAST", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_VIEW_INLINE", category: SettingCategory::EngineBaseline, default_value: "all", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SLOT_STEPS", category: SettingCategory::EngineBaseline, default_value: "batch", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PLACED_TWIN", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PLACED_AT_ONCE", category: SettingCategory::EngineBaseline, default_value: "keep", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ALIAS_BUFFERS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_NULL_PAGE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_QUAD_SWAP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_VETTED_PAGES", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CENSUS_FAST", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CENSUS_BATCH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ASYNC_SUBMIT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ASYNC_PREWARM", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ASYNC_HEAP_SYNC", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ASYNC_SIGNALS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ASYNC_SETTLE_ALL", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WATCH_RUNS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WATCH_STRIPES", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WATCH_SUBPAGES", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WATCH_RECHECK", category: SettingCategory::EngineBaseline, default_value: "360", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MIPS_ON_CARD", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PAGER_ARENA", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RESIDENCY_KEEP", category: SettingCategory::EngineBaseline, default_value: "250", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_ALIAS_SHARE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_WRAP_FAST", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_VIEW_CACHE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_PLACED_CACHE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMORTIZE_VIEW_PRUNE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CLEAN_VERIFY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SHADOW_SLABS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SHADOW_REFRESH", category: SettingCategory::EngineBaseline, default_value: "shown", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RESIDENCY_QUEUE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_ASYNC_RESIDENCY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_LAZY_RESIDENCY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CONCURRENT_RUN", category: SettingCategory::EngineBaseline, default_value: "128", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PACKET_WINDOW", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_BIND_REUSE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_HEAP_ASSIST", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_MESH_N00", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_INT_CLEARS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_DEPTH_PLANE_COPY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_WRAP_RETRY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_COMPILE_RETRY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_COMPRESS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_TRACK_LEVELS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_MIP_COPY_WHOLE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_TARGET_EVICT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIVE_BUDGET", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_HELD_POLL", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_REWRITE_TRAPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_NATIVE_CLEAR_LOOPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_NATIVE_SSE4A", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_EXPOSURE_REALTIME", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DRAIN_BEFORE", category: SettingCategory::EngineBaseline, default_value: "4fb41636:cut", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DSTORAGE_ORDER", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DSTORAGE_UNSTAGED", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DSTORAGE_ZLIB", category: SettingCategory::EngineBaseline, default_value: "libdeflate", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DSTORAGE_MEMCACHE_ZLIB", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AUDIO_STEADY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AUDIO_PRIORITY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PROCESS_PRIORITY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_INPUT_LATCH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_INPUT_REFOCUS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_INPUT_WATCH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PAD_REARM", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_AUTO_EXPOSURE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_PRESERVE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_GUARD", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_EDGE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_PROJECT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_FWD_PROGRESS", category: SettingCategory::EngineBaseline, default_value: "2", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CONTENTION_RELIEF", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SHARED_PSO", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_MTL4_FLEX_PSO", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_ASYNC_REAP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_REAP_MAX_PER_FRAME", category: SettingCategory::EngineBaseline, default_value: "64", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_EVICT_IDLE_WRAPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_EVICT_MAX_PER_PASS", category: SettingCategory::EngineBaseline, default_value: "128", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_RES_REMOVE_LAZY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SUBMIT_QOS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_THREAD_PRIORITY_CAP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_XMEM_WS_TITLE_ONLY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DEPTH_TWIN_POOL", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TEX_MIP_HYGIENE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AS_HEAP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_COALESCE_CALLS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_SKIP_STATIC_TLAS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_FREE", category: SettingCategory::EngineBaseline, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_REFIT", category: SettingCategory::EngineBaseline, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_COPY", category: SettingCategory::EngineBaseline, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_COMPACT", category: SettingCategory::EngineBaseline, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_ORDERED", category: SettingCategory::EngineBaseline, default_value: "", affects_shader_cache: false },
+    // Shader translation engine baseline (all affect shader cache key)
+    SettingSpec { key: "HAYT_SHADER_OPT", category: SettingCategory::EngineBaseline, default_value: "64", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_LOCAL", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_SHARED_LDS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_EXCHANGE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_WALK", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_WHOLE_WAVE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_LDS_ROUNDS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_EXEC_BALLOT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_FAST_FIRST", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_GROUP_SKIP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_HALVES_ORDER", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_DESCRIPTOR_AS_DATA", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_CONSERVATIVE_HIZ", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_METAL_BC_CASTS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_METAL_F16_RNE", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_METAL_REFLECTION_OPT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_SHADOW_26", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
 
     // 4. Diagnostic / Experimental / Paths
     SettingSpec { key: "HAYT_PROFILE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
@@ -531,13 +653,19 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_LOG", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_FLOW_DIV", category: SettingCategory::DiagnosticOrExperimental, default_value: "2", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_SETTLE_UNSPLIT", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METALFX_FG_PROJECT", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_LINK_SCALER", category: SettingCategory::DiagnosticOrExperimental, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_PASS_CAPTURE", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_SHARED_PSO", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_RT_COALESCE_CALLS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_RT_SKIP_STATIC_TLAS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_AGX_FAST_VALU", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_METAL_CANONICAL_SPANS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_MEMLOG", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AMBIENT_FLOOR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AMBIENT_SETTLE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AMBIENT_REFLECT_FLOOR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AMBIENT_SKY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_RECIP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_SHADE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_LARGE_GROUPS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_DEPTH_CACHE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_UNROLL", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_AMBIENT_NOISE_MOVES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_AMBIENT_SMOOTH", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SAVES_FOLDER", category: SettingCategory::DiagnosticOrExperimental, default_value: "1", affects_shader_cache: false },
@@ -974,9 +1102,13 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         set(&mut entries, "HAYT_METAL_BOUNDS", "1", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_METAL_IR_YIELD", "1", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
+        set(&mut entries, "HAYT_NATIVE_F16", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
+        set(&mut entries, "HAYT_AGX_FAST_VALU", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_FSR4_KERNELS", "port", ValueSource::HardwarePolicy("apple7-8-fsr4"));
     } else if h.gpu_family == 9 {
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "1", ValueSource::HardwarePolicy("apple9-atomics"));
+        set(&mut entries, "HAYT_NATIVE_F16", "1", ValueSource::HardwarePolicy("apple9-f16"));
+        set(&mut entries, "HAYT_AGX_FAST_VALU", "1", ValueSource::HardwarePolicy("apple9-valu"));
         set(&mut entries, "HAYT_FSR4_KERNELS", "hayt", ValueSource::HardwarePolicy("apple9-fsr4-simd"));
         // #551: Apple-10-only defaults remain off on Apple family 9 unless profile/user opts in
         set(&mut entries, "HAYT_METAL_TARGET_EVICT_ANY", "0", ValueSource::HardwarePolicy("apple9-guard"));
@@ -985,6 +1117,7 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         // Apple family 10+ (M5+)
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "1", ValueSource::HardwarePolicy("apple10-atomics"));
         set(&mut entries, "HAYT_NATIVE_F16", "1", ValueSource::HardwarePolicy("apple10-f16"));
+        set(&mut entries, "HAYT_AGX_FAST_VALU", "1", ValueSource::HardwarePolicy("apple10-valu"));
         set(&mut entries, "HAYT_METALFX_FG_SPACING", "1", ValueSource::HardwarePolicy("apple10-fg"));
         set(&mut entries, "HAYT_METAL_PRESENT_FILTER", "metalfx", ValueSource::HardwarePolicy("apple10-present"));
         set(&mut entries, "HAYT_METALFX_FG_SETTLE", "1", ValueSource::HardwarePolicy("apple10-settle"));
@@ -998,12 +1131,21 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         set(&mut entries, "HAYT_METAL_TEX_HEAP_MB", "32", ValueSource::HardwarePolicy("ram-16gb"));
         set(&mut entries, "HAYT_METAL_KEPT_MIPS_MB", "320", ValueSource::HardwarePolicy("ram-16gb"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "256", ValueSource::HardwarePolicy("ram-16gb"));
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "128", ValueSource::HardwarePolicy("ram-16gb"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "256", ValueSource::HardwarePolicy("ram-16gb"));
+    } else if h.ram_gb >= 48 {
+        set(&mut entries, "HAYT_METAL_TEX_HEAP_MB", "64", ValueSource::HardwarePolicy("ram-48gb+"));
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "4096", ValueSource::HardwarePolicy("ram-48gb+"));
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "1024", ValueSource::HardwarePolicy("ram-48gb+"));
+        set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-48gb+"));
     } else if h.ram_gb >= 36 {
         set(&mut entries, "HAYT_METAL_TEX_HEAP_MB", "64", ValueSource::HardwarePolicy("ram-36gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "1024", ValueSource::HardwarePolicy("ram-36gb+"));
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "512", ValueSource::HardwarePolicy("ram-36gb+"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-36gb+"));
     } else {
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "1024", ValueSource::HardwarePolicy("ram-24gb+"));
+        set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "256", ValueSource::HardwarePolicy("ram-24gb+"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-24gb+"));
     }
 
@@ -1115,28 +1257,125 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         }
     }
 
-    // Derive lighting-coupled ray flags cleanly
-    let rays = entries.get("HAYT_RAYS").map(|e| e.value.as_str()).unwrap_or("0").to_owned();
-    match rays.as_str() {
-        "1" | "hw" => {
-            if entries.get("HAYT_RAY_QUERIES").is_some_and(|e| !matches!(e.source, ValueSource::ExplicitEnv)) {
-                set(&mut entries, "HAYT_RAY_QUERIES", "1", ValueSource::HardwarePolicy("rays-hw"));
-            }
-            if entries.get("HAYT_METAL_RT").is_some_and(|e| !matches!(e.source, ValueSource::ExplicitEnv)) {
-                set(&mut entries, "HAYT_METAL_RT", "only", ValueSource::HardwarePolicy("rays-hw"));
-            }
-        }
-        "hybrid"
-            if entries
-                .get("HAYT_METAL_RT")
-                .is_some_and(|e| !matches!(e.source, ValueSource::ExplicitEnv)) =>
-        {
+    let not_explicit = |entries: &BTreeMap<String, ResolvedEntry>, key: &str| {
+        entries
+            .get(key)
+            .is_none_or(|e| !matches!(e.source, ValueSource::ExplicitEnv))
+    };
+
+    // Derive upscaler -> MetalFX FidelityFX replacement
+    let upscaler = entries
+        .get("HAYT_UPSCALER")
+        .map(|e| e.value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if not_explicit(&entries, "HAYT_FIDELITYFX_METALFX")
+        && entries.get("HAYT_FIDELITYFX_METALFX").is_none_or(|e| e.value.is_empty())
+    {
+        if matches!(upscaler.as_str(), "metalfx" | "fsr4") {
             set(
                 &mut entries,
-                "HAYT_METAL_RT",
-                "1",
-                ValueSource::HardwarePolicy("rays-hybrid"),
+                "HAYT_FIDELITYFX_METALFX",
+                "temporal",
+                ValueSource::HardwarePolicy("upscaler-metalfx"),
             );
+        } else if upscaler == "own" {
+            set(
+                &mut entries,
+                "HAYT_FIDELITYFX_METALFX",
+                "0",
+                ValueSource::HardwarePolicy("upscaler-own"),
+            );
+        }
+    }
+
+    // Derive keymap -> one-pad merge
+    let keymap = entries
+        .get("HAYT_KEYMAP")
+        .map(|e| e.value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if not_explicit(&entries, "HAYT_ONE_PAD") {
+        let one_pad = if keymap == "xbox" { "0" } else { "1" };
+        set(
+            &mut entries,
+            "HAYT_ONE_PAD",
+            one_pad,
+            ValueSource::HardwarePolicy("keymap-one-pad"),
+        );
+    }
+
+    // Derive wait-for-cull drain mode
+    if entries
+        .get("HAYT_WAIT_FOR_CULL")
+        .is_some_and(|e| e.value.trim() == "1")
+        && not_explicit(&entries, "HAYT_DRAIN_BEFORE")
+    {
+        set(
+            &mut entries,
+            "HAYT_DRAIN_BEFORE",
+            "4fb41636",
+            ValueSource::HardwarePolicy("wait-for-cull"),
+        );
+    }
+
+    // Derive lighting-coupled ray and stand-in flags cleanly
+    let rays = entries.get("HAYT_RAYS").map(|e| e.value.trim().to_ascii_lowercase()).unwrap_or_else(|| "0".to_owned());
+    match rays.as_str() {
+        "1" | "hw" | "hybrid" => {
+            if rays != "hybrid" {
+                if not_explicit(&entries, "HAYT_RAY_QUERIES") {
+                    set(&mut entries, "HAYT_RAY_QUERIES", "1", ValueSource::HardwarePolicy("rays-hw"));
+                }
+                if not_explicit(&entries, "HAYT_METAL_RT") {
+                    set(&mut entries, "HAYT_METAL_RT", "only", ValueSource::HardwarePolicy("rays-hw"));
+                }
+            } else if not_explicit(&entries, "HAYT_METAL_RT") {
+                set(
+                    &mut entries,
+                    "HAYT_METAL_RT",
+                    "1",
+                    ValueSource::HardwarePolicy("rays-hybrid"),
+                );
+            }
+            for key in [
+                "HAYT_METAL_RT_FREE",
+                "HAYT_METAL_RT_REFIT",
+                "HAYT_METAL_RT_COPY",
+                "HAYT_METAL_RT_COMPACT",
+                "HAYT_METAL_RT_ORDERED",
+            ] {
+                if not_explicit(&entries, key) {
+                    set(&mut entries, key, "1", ValueSource::HardwarePolicy("rays-rt"));
+                }
+            }
+            if not_explicit(&entries, "HAYT_RAY_SKIP") {
+                set(&mut entries, "HAYT_RAY_SKIP", "0", ValueSource::HardwarePolicy("rays-rt"));
+            }
+            if not_explicit(&entries, "HAYT_AMBIENT") {
+                set(&mut entries, "HAYT_AMBIENT", "", ValueSource::HardwarePolicy("rays-rt"));
+            }
+            if not_explicit(&entries, "HAYT_ALPHA_LIGHT") {
+                set(&mut entries, "HAYT_ALPHA_LIGHT", "", ValueSource::HardwarePolicy("rays-rt"));
+            }
+        }
+        "0" | "off" | "" => {
+            for (key, val) in [
+                ("HAYT_AMBIENT", "estimate"),
+                ("HAYT_AMBIENT_FLOOR", "0.22"),
+                ("HAYT_AMBIENT_SETTLE", "800,12"),
+                ("HAYT_AMBIENT_REFLECT_FLOOR", "0.15"),
+                ("HAYT_AMBIENT_SKY", "0.36,0.01,0.4"),
+                ("HAYT_ALPHA_LIGHT", "0"),
+                ("HAYT_RAY_SKIP", "activate,shadow"),
+                ("HAYT_METAL_AMBIENT_RECIP", "1"),
+                ("HAYT_METAL_AMBIENT_SHADE", "1"),
+                ("HAYT_METAL_AMBIENT_LARGE_GROUPS", "1"),
+                ("HAYT_METAL_AMBIENT_DEPTH_CACHE", "1"),
+                ("HAYT_METAL_AMBIENT_UNROLL", "1"),
+            ] {
+                if not_explicit(&entries, key) {
+                    set(&mut entries, key, val, ValueSource::HardwarePolicy("rays-standin"));
+                }
+            }
         }
         _ => {}
     }
@@ -1200,24 +1439,24 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         });
     }
 
-    // Metal 4 command queues require attached residency sets (detaching causes silent GPU drops on macOS 26/27).
+    // Detached residency sets require periodic requestResidency keepalive (250 ms) so macOS does not evict GPU pages.
     if entries
-        .get("HAYT_METAL4_CMD")
+        .get("HAYT_METAL_RESIDENCY_DETACH")
         .is_some_and(|e| e.value != "0")
         && entries
-            .get("HAYT_METAL_RESIDENCY_DETACH")
-            .is_some_and(|e| e.value != "0")
+            .get("HAYT_METAL_RESIDENCY_KEEP")
+            .is_none_or(|e| e.value.trim().parse::<u32>().unwrap_or(0) <= 1)
     {
         set(
             &mut entries,
-            "HAYT_METAL_RESIDENCY_DETACH",
-            "0",
-            ValueSource::Fallback("mtl4-requires-attached-residency"),
+            "HAYT_METAL_RESIDENCY_KEEP",
+            "250",
+            ValueSource::Fallback("residency-detach-requires-keep"),
         );
         diagnostics.push(Diagnostic {
             severity: DiagnosticSeverity::Warning,
-            key: "HAYT_METAL_RESIDENCY_DETACH".to_owned(),
-            message: "forced to 0 when HAYT_METAL4_CMD=1 (Metal 4 command queues require attached residency sets)".to_owned(),
+            key: "HAYT_METAL_RESIDENCY_KEEP".to_owned(),
+            message: "forced to 250 ms when HAYT_METAL_RESIDENCY_DETACH=1 to keep detached residency sets alive".to_owned(),
         });
     }
 
@@ -1379,23 +1618,36 @@ mod tests {
                             assert_eq!(resolved.get("HAYT_METAL_BUF_HEAP_MB"), "64");
                             assert_eq!(resolved.get("HAYT_METAL_KEPT_MIPS_MB"), "320");
                         }
-                        // Invariant 7: 36+ GB Macs get 64 MiB texture heaps & 1024 MiB memcache
-                        if ram_gb >= 36 {
+                        // Invariant 7: 36+ GB Macs get 64 MiB texture heaps; 48+ GB get 4096 MiB memcache
+                        if ram_gb >= 48 {
+                            assert_eq!(resolved.get("HAYT_METAL_TEX_HEAP_MB"), "64");
+                            assert_eq!(resolved.get("HAYT_DSTORAGE_MEMCACHE_MB"), "4096");
+                            assert_eq!(resolved.get("HAYT_DSTORAGE_MEMCACHE_ZLIB_MB"), "1024");
+                        } else if ram_gb >= 36 {
                             assert_eq!(resolved.get("HAYT_METAL_TEX_HEAP_MB"), "64");
                             assert_eq!(resolved.get("HAYT_DSTORAGE_MEMCACHE_MB"), "1024");
+                            assert_eq!(resolved.get("HAYT_DSTORAGE_MEMCACHE_ZLIB_MB"), "512");
                         }
                         // Invariant 8: RAY_EMPTY_PROGRAMS is never enabled by default
                         assert_eq!(resolved.get("HAYT_RAY_EMPTY_PROGRAMS"), "");
                         // Invariant 9: ARM64 audio pacing is always active
                         assert_eq!(resolved.get("HAYT_SLEEP_DIRECT"), "audio");
                         assert_eq!(resolved.get("HAYT_AUDIO_CUSHION_MS"), "20");
-                        // Invariant 10: Metal 4 never enables detached residency
-                        if resolved.get("HAYT_METAL4_CMD") != "0" {
-                            assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_DETACH"), "0");
+                        // Invariant 10: Detached residency always keeps periodic residency keepalive >= 250 ms
+                        if resolved.get("HAYT_METAL_RESIDENCY_DETACH") != "0" {
+                            assert!(resolved.get("HAYT_METAL_RESIDENCY_KEEP").parse::<u32>().unwrap_or(0) >= 250);
                         }
                         // Invariant 11: Hashes are deterministic 8-char hex
                         assert_eq!(resolved.intent_hash.len(), 8);
                         assert_eq!(resolved.effective_hash.len(), 8);
+                        // Invariant 12: Core MetalFX + streaming/descriptor baseline defaults are active
+                        assert_eq!(resolved.get("HAYT_FIDELITYFX_METALFX"), "temporal");
+                        assert_eq!(resolved.get("HAYT_MIPS_ON_CARD"), "1");
+                        assert_eq!(resolved.get("HAYT_PAGER_ARENA"), "1");
+                        assert_eq!(resolved.get("HAYT_VIEW_INLINE"), "all");
+                        assert_eq!(resolved.get("HAYT_SETTINGS_MENU"), "1");
+                        assert_eq!(resolved.get("HAYT_METAL_SHADOW_REFRESH"), "shown");
+                        assert_eq!(resolved.get("HAYT_METAL_SHARED_PSO"), "1");
                     }
                 }
             }
@@ -1403,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn metal4_clamps_explicit_residency_detach_and_host_caps_roundtrips() {
+    fn detached_residency_enforces_keepalive_and_host_caps_roundtrips() {
         let host = HostCaps {
             gpu_family: 9,
             ram_gb: 64,
@@ -1415,14 +1667,14 @@ mod tests {
         assert_eq!(parsed, host);
 
         let mut env = BTreeMap::new();
-        env.insert("HAYT_METAL4_CMD".to_owned(), "1".to_owned());
         env.insert("HAYT_METAL_RESIDENCY_DETACH".to_owned(), "1".to_owned());
+        env.insert("HAYT_METAL_RESIDENCY_KEEP".to_owned(), "0".to_owned());
         let resolved = resolve(&ResolveInput {
             host,
             explicit_env: env,
             ..Default::default()
         });
-        assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_DETACH"), "0");
+        assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_KEEP"), "250");
         assert!(resolved.fallback_count() >= 1);
     }
 
@@ -1563,5 +1815,39 @@ mod tests {
         assert_eq!(r.get("HAYT_METAL_ASPECT_16_9"), "0");
         assert_eq!(r.get("HAYT_METAL_HUD_SCALE"), "0.9");
         assert_eq!(r.get("HAYT_DUALSENSE_ADAPTIVE"), "1");
+    }
+
+    #[test]
+    fn rays_mode_derives_rt_and_standin_flags() {
+        let mut hw_env = BTreeMap::new();
+        hw_env.insert("HAYT_RAYS".to_owned(), "1".to_owned());
+        let hw = resolve(&ResolveInput {
+            host: HostCaps::default(),
+            explicit_env: hw_env,
+            ..Default::default()
+        });
+        assert_eq!(hw.get("HAYT_RAY_QUERIES"), "1");
+        assert_eq!(hw.get("HAYT_METAL_RT"), "only");
+        assert_eq!(hw.get("HAYT_METAL_RT_FREE"), "1");
+        assert_eq!(hw.get("HAYT_METAL_RT_REFIT"), "1");
+        assert_eq!(hw.get("HAYT_METAL_RT_COPY"), "1");
+        assert_eq!(hw.get("HAYT_METAL_RT_COMPACT"), "1");
+        assert_eq!(hw.get("HAYT_METAL_RT_ORDERED"), "1");
+        assert_eq!(hw.get("HAYT_RAY_SKIP"), "0");
+        assert_eq!(hw.get("HAYT_AMBIENT"), "");
+        assert_eq!(hw.get("HAYT_ALPHA_LIGHT"), "");
+
+        let mut off_env = BTreeMap::new();
+        off_env.insert("HAYT_RAYS".to_owned(), "0".to_owned());
+        let off = resolve(&ResolveInput {
+            host: HostCaps::default(),
+            explicit_env: off_env,
+            ..Default::default()
+        });
+        assert_eq!(off.get("HAYT_AMBIENT"), "estimate");
+        assert_eq!(off.get("HAYT_ALPHA_LIGHT"), "0");
+        assert_eq!(off.get("HAYT_RAY_SKIP"), "activate,shadow");
+        assert_eq!(off.get("HAYT_METAL_AMBIENT_RECIP"), "1");
+        assert_eq!(off.get("HAYT_METAL_RT_FREE"), "");
     }
 }

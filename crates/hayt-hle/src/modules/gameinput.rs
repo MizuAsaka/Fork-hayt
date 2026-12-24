@@ -40,7 +40,7 @@ pub(crate) mod sticks;
 #[cfg(windows)]
 pub fn stop_dualsense() {
     if dualsense::enabled() {
-        hayt_gpu::dualsense::stop();
+        hayt_metal_bridge::dualsense::stop();
     }
 }
 
@@ -988,7 +988,7 @@ impl Hub {
             static F11_HELD: AtomicBool = AtomicBool::new(false);
             let f11 = keys.iter().any(|k| k.virtual_key == 0x7A);
             if f11 && !F11_HELD.swap(true, Ordering::AcqRel) {
-                hayt_gpu::advisor::toggle();
+                hayt_metal_bridge::advisor::toggle();
             } else if !f11 {
                 F11_HELD.store(false, Ordering::Release);
             }
@@ -1010,7 +1010,7 @@ impl Hub {
         #[cfg(windows)]
         {
             if dualsense::enabled() {
-                hayt_gpu::dualsense::menu_active(taken);
+                hayt_metal_bridge::dualsense::menu_active(taken);
             }
             hayt_loader::ps5_rumble::set_active(connection != 0);
         }
@@ -2440,7 +2440,7 @@ mod host {
 
     /// The triggers `(right, left)` of a poll's buttons: the left button (bit 0) is RT, the right button (bit 1)
     /// LT, each a full press.
-    fn mouse_triggers(m: &hayt_gpu::MetalMouse) -> (f32, f32) {
+    fn mouse_triggers(m: &hayt_metal_bridge::MetalMouse) -> (f32, f32) {
         (f32::from(u8::from(m.buttons & 1 != 0)), f32::from(u8::from(m.buttons & 2 != 0)))
     }
 
@@ -2556,7 +2556,7 @@ mod host {
             }
             // Prefer native macOS AppKit relative mouse deltas + click-to-capture
             // + scroll wheel via the Metal bridge when active.
-            if let Some(m) = hayt_gpu::metal_poll_mouse() {
+            if let Some(m) = hayt_metal_bridge::metal_poll_mouse() {
                 if m.captured != self.was_captured {
                     self.was_captured = m.captured;
                     tracing::info!(captured = m.captured, "mouse look: cursor capture");
@@ -2725,7 +2725,7 @@ mod host {
             }
             if dualsense::enabled() {
                 let before = self.native.connection;
-                let route = self.native.pad(slot, hayt_gpu::dualsense::poll);
+                let route = self.native.pad(slot, hayt_metal_bridge::dualsense::poll);
                 if before != self.native.connection {
                     self.empty_until.fill(None);
                     if self.native.connection != 0 && let Some(xinput) = XINPUT.get() {
@@ -2851,7 +2851,7 @@ mod host {
             if self.native.connection != 0 {
                 // Never write to Wine's duplicate of the native pad.
                 if slot == 0 && dualsense::feedback_enabled() {
-                    hayt_gpu::dualsense::feedback(self.native.connection, levels);
+                    hayt_metal_bridge::dualsense::feedback(self.native.connection, levels);
                 }
                 return;
             }

@@ -61,7 +61,7 @@ mod title {
         OnceLock,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     };
-    use hayt_gpu::dualsense;
+    use hayt_metal_bridge::dualsense;
     use hayt_loader::LoadedImage;
 
     const SITE: u32 = 0x381_fee6;

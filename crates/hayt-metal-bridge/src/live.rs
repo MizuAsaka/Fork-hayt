@@ -7,7 +7,17 @@
 //! changes them between two presents and on the thread that presents.
 
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+static FRAME_RESET_HOOK: OnceLock<fn()> = OnceLock::new();
+static RESET_REFUSED_HOOK: OnceLock<fn() -> Option<String>> = OnceLock::new();
+
+/// Registers backend callbacks used when the settings menu checks or starts a frame reset.
+pub fn register_hooks(frame_reset: fn(), reset_refused: fn() -> Option<String>) {
+    let _ = FRAME_RESET_HOOK.set(frame_reset);
+    let _ = RESET_REFUSED_HOOK.set(reset_refused);
+}
 
 /// One of the bridge's options, by its number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,29 +74,27 @@ pub fn state(option: Live) -> Option<(u32, bool)> {
 /// render targets it gives up from here on may be released once nothing
 /// uses them (`HAYT_METAL_TARGET_EVICT`, `crate::metal::texture`).
 pub fn frame_reset_begins() {
-    #[cfg(windows)]
-    crate::metal::texture::frame_reset_begins();
+    if let Some(f) = FRAME_RESET_HOOK.get() {
+        f();
+    }
 }
 
 /// Asked by the settings menu before a change that makes the title reset
 /// its frame (a row marked "now, resets", the upscaler's mode): `Some` with
 /// a line for the panel when the change is refused, the device having too
 /// little memory left for the title's old and new render targets together
-/// (`HAYT_METAL_GOVERNOR=1`, `crate::metal::governor`). `None`: go on.
+/// (`HAYT_METAL_GOVERNOR=1`). `None`: go on.
 pub fn reset_refused() -> Option<String> {
-    #[cfg(windows)]
-    return crate::metal::governor::reset_refusal();
-    #[cfg(not(windows))]
-    None
+    RESET_REFUSED_HOOK.get().and_then(|f| f())
 }
 
 /// Whether anything asked waits for the bridge.
-pub(crate) fn pending() -> bool {
+pub fn pending() -> bool {
     PENDING.load(Ordering::Acquire)
 }
 
 /// What waits for the bridge: each option's number and the value asked.
-pub(crate) fn take() -> Vec<(u64, u64)> {
+pub fn take() -> Vec<(u64, u64)> {
     PENDING.store(false, Ordering::Release);
     (0..OPTIONS)
         .filter_map(|i| match ASKED[i].swap(NONE, Ordering::AcqRel) {
@@ -97,7 +105,7 @@ pub(crate) fn take() -> Vec<(u64, u64)> {
 }
 
 /// The bridge's answer for option `slot`.
-pub(crate) fn answered(slot: u64, value: u64, ok: bool) {
+pub fn answered(slot: u64, value: u64, ok: bool) {
     if let Some(a) = ANSWERED.get(slot as usize) {
         a.store((value as u32 & 0xFF) | if ok { 0x100 } else { 0 }, Ordering::Release);
     }

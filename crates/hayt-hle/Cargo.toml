@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 hayt-core.workspace = true
 hayt-gpu.workspace = true
+hayt-metal-bridge.workspace = true
 hayt-game.workspace = true
 hayt-loader.workspace = true
 hayt-pe.workspace = true

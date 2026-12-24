@@ -129,7 +129,7 @@ pub fn run(
         let low_guards = match std::env::var("HAYT_LOW_GUARDS").as_deref() {
             Ok("1") => true,
             Ok("0") => false,
-            _ => !hayt_gpu::wine_darwin(),
+            _ => !hayt_core::wine_darwin(),
         };
         if low_guards {
             hayt_hle::modules::xmem::low_guards::install();
@@ -152,7 +152,7 @@ pub fn run(
     match crate::tables::shaders(None) {
         Ok((defaults, origin)) => {
             println!("shader names   the switches' defaults for the title's programs are {origin}");
-            hayt_gpu::title_defaults::give(defaults);
+            hayt_core::title_defaults::give(defaults);
         }
         Err(why) => println!("shader names   {why}: the switches that name programs have no default"),
     }
@@ -160,10 +160,10 @@ pub fn run(
     if execute {
         check_startup_archive(&title_dir.join(crate::tables::startup_archive(None).0))?;
     }
-    if hayt_gpu::native_arm64_wine() {
+    if hayt_core::native_arm64_wine() {
         println!(
             "wine host      native arm64 ({})",
-            if hayt_gpu::crossarch() { "CrossArch" } else { "FEX" }
+            if hayt_core::crossarch() { "CrossArch" } else { "FEX" }
         );
     }
     // Rosetta cannot resume these when they fault partway.
@@ -175,7 +175,7 @@ pub fn run(
         "fault tracking {}",
         if hayt_gpu::fault_tracking() {
             "on"
-        } else if hayt_gpu::rosetta() {
+        } else if hayt_core::rosetta() {
             "off (title memory copied whole; HAYT_FAULT_TRACKING=1 turns it on, which also patches the stores Rosetta cannot resume)"
         } else {
             "off (title memory copied whole)"
@@ -221,7 +221,7 @@ pub fn run(
     if match std::env::var("HAYT_NOP_CLWB").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
-        _ => hayt_gpu::rosetta() || hayt_gpu::crossarch(),
+        _ => hayt_core::rosetta() || hayt_core::crossarch(),
     } {
         println!(
             "clwb loops     {} made NOPs",
@@ -894,11 +894,11 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // macOS port: a sampling profile of the process's threads
-    // (hayt_gpu::profile); off unless HAYT_TITLE_PROFILE names a file.
+    // (hayt_core::cpu_profile); off unless HAYT_TITLE_PROFILE names a file.
     let titled = std::iter::once((exe_name.as_ref(), image.base(), image.info().size_of_image as usize)).chain(
         dlls.iter().map(|(name, dll)| (name.as_str(), dll.base(), dll.info().size_of_image as usize)),
     );
-    if let Some(line) = hayt_gpu::profile::start(titled) {
+    if let Some(line) = hayt_core::cpu_profile::start(titled) {
         println!("profile        {line}");
     }
     // SAFETY: imports are bound; from here on we run title code.

@@ -6,7 +6,7 @@ mod speaker;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(windows)]
-use hayt_gpu::dualsense;
+use hayt_metal_bridge::dualsense;
 
 #[cfg(windows)]
 pub(super) fn requested() -> bool {

@@ -294,12 +294,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "mimalloc",
+ "miniz_oxide",
  "serde",
  "tempfile",
  "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "windows-sys",
 ]
 
 [[package]]
@@ -340,10 +343,10 @@ dependencies = [
  "hayt-core",
  "hayt-formats",
  "hayt-gpu",
+ "hayt-metal-bridge",
  "hayt-metal-proto",
  "hayt-pipeline",
  "hayt-shader",
- "mimalloc",
  "miniz_oxide",
  "rayon",
  "tempfile",
@@ -365,6 +368,7 @@ dependencies = [
  "hayt-game",
  "hayt-gpu",
  "hayt-loader",
+ "hayt-metal-bridge",
  "hayt-pe",
  "miniz_oxide",
  "opus-pure",
@@ -387,6 +391,16 @@ dependencies = [
  "iced-x86",
  "tempfile",
  "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "hayt-metal-bridge"
+version = "0.1.0"
+dependencies = [
+ "hayt-core",
+ "hayt-metal-proto",
  "tracing",
  "windows-sys",
 ]
@@ -443,6 +457,7 @@ dependencies = [
  "hayt-gpu",
  "hayt-hle",
  "hayt-loader",
+ "hayt-metal-bridge",
  "hayt-pe",
  "hayt-shader",
  "hayt-ultrawide",

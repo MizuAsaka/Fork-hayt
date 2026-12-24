@@ -253,17 +253,28 @@ pub(crate) fn place(id: u32) -> usize {
 /// mac: the current thread is taking an exception (called first thing by
 /// the runtime's vectored handlers): the sampler leaves it alone for a
 /// while. Two loads when the sampler is off; no lock, no system call.
+static PRESENTED_HOOK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
+
+/// Registers the presented frame counter callback (`hayt-gpu::queue::presented`).
+pub fn register_presented_hook(f: fn() -> u64) {
+    let _ = PRESENTED_HOOK.set(f);
+}
+
+#[cfg(windows)]
+pub(super) fn presented_frames() -> u64 {
+    PRESENTED_HOOK.get().map_or(0, |f| f())
+}
+
 #[inline]
-pub(crate) fn excepted() {
+pub fn excepted() {
     use std::sync::atomic::Ordering::Relaxed;
-    if !ON.load(Relaxed) {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        // SAFETY: a plain query (it reads the thread's own block).
-        let at = place(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
-        mark(at, ROUND.load(Relaxed) + 1, QUIET_ROUNDS.load(Relaxed));
+    if ON.load(Relaxed) {
+        #[cfg(windows)]
+        {
+            // SAFETY: a plain query (it reads the thread's own block).
+            let at = place(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
+            mark(at, ROUND.load(Relaxed) + 1, QUIET_ROUNDS.load(Relaxed));
+        }
     }
 }
 

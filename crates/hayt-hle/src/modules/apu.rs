@@ -271,7 +271,7 @@ pub(crate) fn promote_audio_thread(role: &'static str) {
             let output_rt = role == "audio-output" && std::env::var_os("HAYT_AUDIO_OUTPUT_RT").is_some_and(|v| v == "1");
             let realtime = (matches!(role, "apu-mixer" | "apu-caller" | "dsp-caller") || output_rt)
                 && std::env::var_os("HAYT_AUDIO_RT").is_none_or(|v| v != "0");
-            let (qos_ok, qos_status, qos_rc, rt_kr) = hayt_gpu::promote_current_thread_qos(realtime);
+            let (qos_ok, qos_status, qos_rc, rt_kr) = hayt_metal_bridge::promote_current_thread_qos(realtime);
             // SAFETY: plain query of calling thread's Windows TID.
             let tid = unsafe { GetCurrentThreadId() };
             tracing::info!(

@@ -4,7 +4,7 @@
 //! The additional brake shape follows a labelled capture from the same sources. Only named L2 effects can
 //! sustain a brake stop, and only for the vehicle token observed with them.
 
-use hayt_gpu::dualsense::BrakeHint;
+use hayt_metal_bridge::dualsense::BrakeHint;
 
 const HEAVY: [u8; 10] = [0, 0, 0, 2, 3, 5, 5, 3, 2, 2];
 const BRAKE: [u8; 10] = [0, 0, 0, 0, 0, 0, 2, 3, 2, 2];
@@ -129,7 +129,7 @@ pub(super) use title::{install, installed};
 mod title {
     use super::{Changes, OFF, effects};
     use std::sync::{Mutex, OnceLock, PoisonError};
-    use hayt_gpu::dualsense;
+    use hayt_metal_bridge::dualsense;
     use hayt_loader::LoadedImage;
 
     type Apply = unsafe extern "system" fn(*mut u8, *const u8) -> u8;

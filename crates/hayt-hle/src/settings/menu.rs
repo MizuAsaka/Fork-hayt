@@ -3,7 +3,7 @@
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
 //! on the closing poll, the title gets neutral input. GameInput filters
-//! individual held controls after that. Drawn by `hayt_gpu::overlay`.
+//! individual held controls after that. Drawn by `hayt_metal_bridge::overlay`.
 //!
 //! mac: a pad's View and Menu buttons together toggle it too
 //! (`crate::modules::gameinput`).
@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use super::options::{Page, Target, When};
-use hayt_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+use hayt_metal_bridge::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use super::{Pick, State, file, save_choice, state};
 
@@ -50,7 +50,7 @@ pub(super) struct Menu {
     open: bool,
     page: usize,
     dualsense: bool,
-    usb: hayt_gpu::dualsense::UsbStatus,
+    usb: hayt_metal_bridge::dualsense::UsbStatus,
     speaker: u32,
     /// Per page: the option the cursor is on and the first one shown (on the keys page, the first line shown).
     cursor: [usize; ALL_PAGES],
@@ -253,7 +253,7 @@ fn tabs(pages: &[Option<Page>], page: usize) -> Vec<(u16, String, bool)> {
 
 /// The options of page `page`, by index into the state's.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
-    use hayt_gpu::dualsense::{Control, Observer};
+    use hayt_metal_bridge::dualsense::{Control, Observer};
     (0..s.opts.len())
         .filter(|&i| Some(s.opts[i].def.page) == PAGES[page])
         .filter(|&i| {
@@ -286,7 +286,7 @@ pub fn input(held: u32) -> bool {
     if !s.drawn {
         return false;
     }
-    poll(s, held, hayt_gpu::dualsense::available())
+    poll(s, held, hayt_metal_bridge::dualsense::available())
 }
 
 fn poll(s: &mut State, held: u32, dualsense: bool) -> bool {
@@ -365,8 +365,8 @@ fn poll(s: &mut State, held: u32, dualsense: bool) -> bool {
     // Audio device discovery completes asynchronously after applying a
     // choice. Refresh the status even if the user hasn't moved the cursor.
     if s.menu.open {
-        let usb = hayt_gpu::dualsense::usb_status();
-        let speaker = hayt_gpu::dualsense::speaker_status();
+        let usb = hayt_metal_bridge::dualsense::usb_status();
+        let speaker = hayt_metal_bridge::dualsense::speaker_status();
         if act != 0 || (PAGES[s.menu.page] == Some(Page::DualSense) && (usb != s.menu.usb || speaker != s.menu.speaker)) {
             if speaker != s.menu.speaker {
                 s.menu.note = None;
@@ -391,7 +391,7 @@ fn close(s: &mut State) {
 // Keep the saved strength intact if driving support was disabled or could
 // not start for this build. Only an installed observer can apply live edits.
 fn inactive(target: Target) -> bool {
-    use hayt_gpu::dualsense::{Control, Observer};
+    use hayt_metal_bridge::dualsense::{Control, Observer};
     target == Target::DualSense(Control::Resistance) && !Observer::Vehicle.ready()
 }
 
@@ -472,9 +472,9 @@ fn act_on(s: &mut State, act: u32) {
             return;
         }
         if s.opts[o].def.target == Target::TestSpeaker {
-            if hayt_gpu::dualsense::test_speaker() {
+            if hayt_metal_bridge::dualsense::test_speaker() {
                 s.menu.note = Some("Test started. Listen for two rising notes on the controller.".into());
-            } else if hayt_gpu::dualsense::speaker_status() == 4 {
+            } else if hayt_metal_bridge::dualsense::speaker_status() == 4 {
                 s.menu.note = Some("Speaker busy. Wait a moment and try again.".into());
             }
         } else {
@@ -556,8 +556,8 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
-fn dualsense_heading(usb: hayt_gpu::dualsense::UsbStatus, temporary_volume: bool) -> (&'static str, Tone) {
-    if usb != hayt_gpu::dualsense::UsbStatus::SilentOutput {
+fn dualsense_heading(usb: hayt_metal_bridge::dualsense::UsbStatus, temporary_volume: bool) -> (&'static str, Tone) {
+    if usb != hayt_metal_bridge::dualsense::UsbStatus::SilentOutput {
         ("Native DualSense feedback. Changes take effect at once.", Tone::Dim)
     } else if temporary_volume {
         ("USB silent. Check controller mute, volume and headphone jack.", Tone::Later)
@@ -736,7 +736,7 @@ mod page_tests {
 
     #[test]
     fn silent_usb_hint_fits_and_clears_on_recovery() {
-        use hayt_gpu::dualsense::UsbStatus::*;
+        use hayt_metal_bridge::dualsense::UsbStatus::*;
         let normal = dualsense_heading(Off, false);
         for allowed in [false, true] {
             let (hint, tone) = dualsense_heading(SilentOutput, allowed);
@@ -764,7 +764,7 @@ mod page_tests {
         s.menu.route(true);
         act_on(&mut s, PREV_PAGE);
         assert!(inactive(def.target));
-        assert!(!inactive(Target::DualSense(hayt_gpu::dualsense::Control::Grip)));
+        assert!(!inactive(Target::DualSense(hayt_metal_bridge::dualsense::Control::Grip)));
         act_on(&mut s, CONFIRM);
         assert!(s.menu.edit.is_none());
         assert_eq!(s.opts[0].wanted, saved);
@@ -823,7 +823,7 @@ mod page_tests {
         assert_eq!(list.len(), 11);
         #[cfg(windows)]
         let list = {
-            use hayt_gpu::dualsense::{Control, Observer, ask, limiter_enabled};
+            use hayt_metal_bridge::dualsense::{Control, Observer, ask, limiter_enabled};
             ask(Control::Limiter, Some(1));
             assert!(!limiter_enabled()); // a saved preference cannot install the hook
             Observer::Limiter.installed();

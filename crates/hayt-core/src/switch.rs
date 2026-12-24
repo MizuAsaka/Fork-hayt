@@ -6,12 +6,12 @@ use std::ffi::OsStr;
 ///
 /// A switch used to be on whenever its variable existed, so `HAYT_D3D12_WARP=0` (typed to switch it off, or left
 /// over from comparing two runs) still selected the software adapter. Any other value keeps the old meaning.
-pub(crate) fn value_is_on(value: Option<&OsStr>) -> bool {
+pub fn value_is_on(value: Option<&OsStr>) -> bool {
     value.is_some_and(|v| v != "0")
 }
 
 /// Whether the environment variable `name` switches something on.
-pub(crate) fn on(name: &str) -> bool {
+pub fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 

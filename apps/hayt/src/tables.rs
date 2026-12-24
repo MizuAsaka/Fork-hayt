@@ -601,11 +601,11 @@ pub fn subrender(profile: Option<&'static Profile>) -> Result<(&'static hayt_gam
 }
 
 /// The defaults of the switches that name the title's shader programs
-/// (`hayt_gpu::title_defaults`): the profile's `[shaders]`, else the
+/// (`hayt_core::title_defaults`): the profile's `[shaders]`, else the
 /// built-in values.
-pub fn shaders(profile: Option<&Profile>) -> Result<(hayt_gpu::title_defaults::Defaults, Origin), String> {
+pub fn shaders(profile: Option<&Profile>) -> Result<(hayt_core::title_defaults::Defaults, Origin), String> {
     let found = from_profile(profile, "shaders", |p| {
-        Some(p.section::<sec::Shaders>("shaders")?.map(|s| hayt_gpu::title_defaults::Defaults {
+        Some(p.section::<sec::Shaders>("shaders")?.map(|s| hayt_core::title_defaults::Defaults {
             uav_size_level0: s.uav_size_level0,
             halves_whole_wave_lds: s.halves_whole_wave_lds,
             no_depth_write: s.no_depth_write,
@@ -613,14 +613,14 @@ pub fn shaders(profile: Option<&Profile>) -> Result<(hayt_gpu::title_defaults::D
             exposure: s.exposure.map(|e| (e.program, e.step_byte)),
         }))
     });
-    choose(found, hayt_gpu::title_defaults::built_in)
+    choose(found, hayt_core::title_defaults::built_in)
 }
 
 /// The same defaults for a command other than `run`, which has no
 /// executable to check a profile against: the `[shaders]` of the profile
 /// `HAYT_TITLE_PROFILE` or `title_profile` names (read, not checked), else
 /// the built-in values, so that a cache `translate` warms keys as a run's.
-pub fn shaders_for_tools(cfg: &hayt_core::Config) -> hayt_gpu::title_defaults::Defaults {
+pub fn shaders_for_tools(cfg: &hayt_core::Config) -> hayt_core::title_defaults::Defaults {
     let source = profile::source(std::env::var_os(profile::SWITCH), cfg.title_profile.as_deref(), &cfg.data_dir);
     if let profile::Source::File(path) = source {
         match profile::read(&path).and_then(|p| shaders(Some(&p))) {
@@ -628,7 +628,7 @@ pub fn shaders_for_tools(cfg: &hayt_core::Config) -> hayt_gpu::title_defaults::D
             Err(why) => tracing::warn!("{}: {why}: the shader switches take the built-in defaults", path.display()),
         }
     }
-    hayt_gpu::title_defaults::built_in()
+    hayt_core::title_defaults::built_in()
 }
 
 /// A patch site: its offset, the bytes there, the bytes put there.
@@ -873,7 +873,7 @@ arena = "arena"
         let (sub, origin) = subrender(Some(p)).unwrap();
         assert_eq!(origin, Origin::Profile);
         same("subrender", format!("{sub:?}"), format!("{:?}", hayt_game::subrender::subrender()));
-        assert_eq!(shaders(Some(p)).unwrap(), (hayt_gpu::title_defaults::built_in(), Origin::Profile));
+        assert_eq!(shaders(Some(p)).unwrap(), (hayt_core::title_defaults::built_in(), Origin::Profile));
         assert_eq!(hang_watchdog(Some(p)).0, hang_watchdog(None).0);
         assert_eq!(startup_archive(Some(p)).0, hayt_game::KNOWN_BUILD.startup_archive);
     }

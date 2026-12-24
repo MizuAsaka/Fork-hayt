@@ -134,18 +134,15 @@ fn auto_alerts_enabled() -> bool {
     })
 }
 
-#[cfg(windows)]
-fn metal_memory() -> MemorySnapshot {
-    crate::metal::governor::figures().map_or_default(|f| MemorySnapshot {
-        used: f.used,
-        target: f.target(),
-        budget: f.budget,
-    })
+static MEMORY_HOOK: OnceLock<fn() -> MemorySnapshot> = OnceLock::new();
+
+/// Registers the Metal governor memory snapshot callback used by the F11 advisor.
+pub fn register_memory_hook(f: fn() -> MemorySnapshot) {
+    let _ = MEMORY_HOOK.set(f);
 }
 
-#[cfg(not(windows))]
 fn metal_memory() -> MemorySnapshot {
-    MemorySnapshot::default()
+    MEMORY_HOOK.get().map_or(MemorySnapshot::default(), |f| f())
 }
 
 /// Toggles the `F11` Metal performance advisor panel.
@@ -166,7 +163,7 @@ pub fn toggle() -> bool {
 
 /// Records one presented frame, logging hitches above `HAYT_HITCH_MS` and
 /// refreshing the `F11` advisor panel when visible (or on auto-alert).
-pub(crate) fn record_frame(frame: u64, present_ms: f64) {
+pub fn record_frame(frame: u64, present_ms: f64) {
     let now = Instant::now();
     let mem = metal_memory();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());

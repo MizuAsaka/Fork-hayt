@@ -21,12 +21,12 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/metal/bridge/bridge-config.h has the same).
-pub(crate) const ABI: u64 = hayt_metal_proto::config::BRIDGE_ABI_VERSION;
+pub const ABI: u64 = hayt_metal_proto::config::BRIDGE_ABI_VERSION;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
-pub(crate) enum Call {
+pub enum Call {
     Init = 0,
     Nop = 1,
     Layer = 2,
@@ -38,7 +38,6 @@ pub(crate) enum Call {
     Wait = 8,
     Texture = 9,
     Sampler = 10,
-    #[cfg(all(test, hayt_dxc_metal))]
     Region = 11,
     Graphics = 12,
     Depth = 13,
@@ -65,52 +64,52 @@ pub(crate) enum Call {
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct ArchiveStatsArgs {
-    pub(crate) flush: u64,
-    pub(crate) enabled: u64,
-    pub(crate) hits: u64,
-    pub(crate) misses: u64,
-    pub(crate) shards_loaded: u64,
-    pub(crate) shards_written: u64,
-    pub(crate) add_failures: u64,
-    pub(crate) save_failures: u64,
-    pub(crate) rename_failures: u64,
-    pub(crate) compiler_mtl4: u64,
+pub struct ArchiveStatsArgs {
+    pub flush: u64,
+    pub enabled: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub shards_loaded: u64,
+    pub shards_written: u64,
+    pub add_failures: u64,
+    pub save_failures: u64,
+    pub rename_failures: u64,
+    pub compiler_mtl4: u64,
 }
 
 /// Alias `[src, src + size)` onto `[target, target + size)` in this task (`vm_remap`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct VmRemapArgs {
-    pub(crate) target: u64,
-    pub(crate) src: u64,
-    pub(crate) size: u64,
-    pub(crate) flags: u64,
-    pub(crate) ok: u64,
-    pub(crate) kr: u64,
-    pub(crate) out_addr: u64,
+pub struct VmRemapArgs {
+    pub target: u64,
+    pub src: u64,
+    pub size: u64,
+    pub flags: u64,
+    pub ok: u64,
+    pub kr: u64,
+    pub out_addr: u64,
 }
 
 /// Detach `[target, target + size)` back to fresh anonymous RW pages (`vm_detach`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct VmDetachArgs {
-    pub(crate) target: u64,
-    pub(crate) size: u64,
-    pub(crate) ok: u64,
+pub struct VmDetachArgs {
+    pub target: u64,
+    pub size: u64,
+    pub ok: u64,
 }
 
 /// macOS host memory counters via `sysctlbyname` (`host_memory`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct HostMemoryArgs {
-    pub(crate) ok: u64,
-    pub(crate) total: u64,
-    pub(crate) level: u64,
-    pub(crate) has_compressor: u64,
-    pub(crate) compressor: u64,
-    pub(crate) has_swap: u64,
-    pub(crate) swap: u64,
+pub struct HostMemoryArgs {
+    pub ok: u64,
+    pub total: u64,
+    pub level: u64,
+    pub has_compressor: u64,
+    pub compressor: u64,
+    pub has_swap: u64,
+    pub swap: u64,
 }
 
 /// `poll_mouse`'s: the AppKit mouse look's input since the last call: relative motion
@@ -120,17 +119,17 @@ pub(crate) struct HostMemoryArgs {
 /// (a Force Touch trackpad; a plain mouse sends none). `ok` 0 until the window's monitor is in.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct PollMouseArgs {
-    pub(crate) dx: f64,
-    pub(crate) dy: f64,
-    pub(crate) scroll_y: f64,
-    pub(crate) pressure: f64,
-    pub(crate) buttons: u64,
-    pub(crate) captured: u64,
-    pub(crate) stage: u64,
-    pub(crate) pressure_seen: u64,
-    pub(crate) pressure_capable: u64,
-    pub(crate) ok: u64,
+pub struct PollMouseArgs {
+    pub dx: f64,
+    pub dy: f64,
+    pub scroll_y: f64,
+    pub pressure: f64,
+    pub buttons: u64,
+    pub captured: u64,
+    pub stage: u64,
+    pub pressure_seen: u64,
+    pub pressure_capable: u64,
+    pub ok: u64,
 }
 
 /// `structure`'s (`HAYT_METAL_RT`, `super::rt`): Metal acceleration structures. `op` 0:
@@ -139,14 +138,14 @@ pub(crate) struct PollMouseArgs {
 /// tracing.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct StructureArgs {
-    pub(crate) op: u64,
-    pub(crate) count: u64,
-    pub(crate) descs: u64,
-    pub(crate) size: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct StructureArgs {
+    pub op: u64,
+    pub count: u64,
+    pub descs: u64,
+    pub size: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
 /// One structure to size: a bottom level of `count` geometries (the address of
@@ -155,14 +154,14 @@ pub(crate) struct StructureArgs {
 /// structure's bytes, its build's scratch and a refit's scratch.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct RtDesc {
-    pub(crate) top: u64,
-    pub(crate) count: u64,
-    pub(crate) geometries: u64,
-    pub(crate) usage: u64,
-    pub(crate) size: u64,
-    pub(crate) scratch: u64,
-    pub(crate) refit_scratch: u64,
+pub struct RtDesc {
+    pub top: u64,
+    pub count: u64,
+    pub geometries: u64,
+    pub usage: u64,
+    pub size: u64,
+    pub scratch: u64,
+    pub refit_scratch: u64,
 }
 
 /// `panel`'s: one of the layer's own panels to draw over every picture
@@ -171,17 +170,17 @@ pub(crate) struct RtDesc {
 /// tools/macos/build-metal-bridge.sh says what each `op` reads).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct PanelArgs {
-    pub(crate) op: u64,
-    pub(crate) slot: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) pitch: u64,
-    pub(crate) pixels: u64,
-    pub(crate) place: u64,
-    pub(crate) inset: u64,
-    pub(crate) value: u64,
-    pub(crate) ok: u64,
+pub struct PanelArgs {
+    pub op: u64,
+    pub slot: u64,
+    pub width: u64,
+    pub height: u64,
+    pub pitch: u64,
+    pub pixels: u64,
+    pub place: u64,
+    pub inset: u64,
+    pub value: u64,
+    pub ok: u64,
 }
 
 /// `memory`'s: the device's memory as the governor asks for it once a frame
@@ -193,19 +192,19 @@ pub(crate) struct PanelArgs {
 /// render-target and buffer heaps) and the residency set's allocated size.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct MemoryArgs {
-    pub(crate) target: u64,
-    pub(crate) detail: u64,
-    pub(crate) allocated: u64,
-    pub(crate) working_set: u64,
-    pub(crate) pruned: u64,
-    pub(crate) tex: u64,
-    pub(crate) tex_used: u64,
-    pub(crate) rt: u64,
-    pub(crate) rt_used: u64,
-    pub(crate) buf: u64,
-    pub(crate) buf_used: u64,
-    pub(crate) resident: u64,
+pub struct MemoryArgs {
+    pub target: u64,
+    pub detail: u64,
+    pub allocated: u64,
+    pub working_set: u64,
+    pub pruned: u64,
+    pub tex: u64,
+    pub tex_used: u64,
+    pub rt: u64,
+    pub rt_used: u64,
+    pub buf: u64,
+    pub buf_used: u64,
+    pub resident: u64,
 }
 
 /// `placed`'s: the title's alias pool as a placement heap
@@ -214,206 +213,206 @@ pub(crate) struct MemoryArgs {
 /// a texture of the description in `heap` at `offset`.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct PlacedArgs {
-    pub(crate) op: u64,
-    pub(crate) heap: u64,
-    pub(crate) offset: u64,
-    pub(crate) size: u64,
-    pub(crate) align: u64,
-    pub(crate) kind: u64,
-    pub(crate) format: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) depth: u64,
-    pub(crate) layers: u64,
-    pub(crate) levels: u64,
-    pub(crate) samples: u64,
-    pub(crate) usage: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct PlacedArgs {
+    pub op: u64,
+    pub heap: u64,
+    pub offset: u64,
+    pub size: u64,
+    pub align: u64,
+    pub kind: u64,
+    pub format: u64,
+    pub width: u64,
+    pub height: u64,
+    pub depth: u64,
+    pub layers: u64,
+    pub levels: u64,
+    pub samples: u64,
+    pub usage: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
 /// Request to set the calling Darwin thread's QoS class and optional Mach
 /// real-time time-constraint policy (`set_thread_qos`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct ThreadQosArgs {
-    pub(crate) qos_class: u64,
-    pub(crate) relative: u64,
-    pub(crate) rt_period_ns: u64,
-    pub(crate) rt_comp_ns: u64,
-    pub(crate) rt_constraint_ns: u64,
-    pub(crate) ok: u64,
-    pub(crate) qos_rc: u64,
-    pub(crate) rt_kr: u64,
+pub struct ThreadQosArgs {
+    pub qos_class: u64,
+    pub relative: u64,
+    pub rt_period_ns: u64,
+    pub rt_comp_ns: u64,
+    pub rt_constraint_ns: u64,
+    pub ok: u64,
+    pub qos_rc: u64,
+    pub rt_kr: u64,
 }
 
 /// A shared, untracked Metal buffer (`make_buffer`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct NewBufferArgs {
-    pub(crate) len: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) gpu: u64,
-    pub(crate) cpu: u64,
+pub struct NewBufferArgs {
+    pub len: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub gpu: u64,
+    pub cpu: u64,
 }
 
 /// A typed buffer view: a texture buffer over a buffer (`make_buffer_view`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct BufferViewArgs {
-    pub(crate) buffer: u64,
-    pub(crate) offset: u64,
-    pub(crate) width: u64,
-    pub(crate) format: u64,
-    pub(crate) bytes_per_texel: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct BufferViewArgs {
+    pub buffer: u64,
+    pub offset: u64,
+    pub width: u64,
+    pub format: u64,
+    pub bytes_per_texel: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
 /// A texture view: format, `MTLTextureType`, levels and slices, and a
 /// swizzle (`MTLTextureSwizzle` per channel in bytes 0-3; 0: identity).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct ViewArgs {
-    pub(crate) texture: u64,
-    pub(crate) format: u64,
-    pub(crate) kind: u64,
-    pub(crate) level: u64,
-    pub(crate) levels: u64,
-    pub(crate) slice: u64,
-    pub(crate) slices: u64,
-    pub(crate) swizzle: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct ViewArgs {
+    pub texture: u64,
+    pub format: u64,
+    pub kind: u64,
+    pub level: u64,
+    pub levels: u64,
+    pub slice: u64,
+    pub slices: u64,
+    pub swizzle: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
 #[repr(C)]
-pub(crate) struct InitArgs {
-    pub(crate) abi: u64,
-    pub(crate) ok: u64,
+pub struct InitArgs {
+    pub abi: u64,
+    pub ok: u64,
     /// PE words the library writes: the last serial finished, and the count
     /// of command buffers that ended in an error.
-    pub(crate) completion: u64,
-    pub(crate) errors: u64,
+    pub completion: u64,
+    pub errors: u64,
     /// A PE word the library adds each command buffer's GPU time to (ns).
-    pub(crate) gpu_ns: u64,
-    pub(crate) max_buffer: u64,
-    pub(crate) working_set: u64,
-    pub(crate) unified: u64,
-    pub(crate) max_samplers: u64,
+    pub gpu_ns: u64,
+    pub max_buffer: u64,
+    pub working_set: u64,
+    pub unified: u64,
+    pub max_samplers: u64,
     /// Bit 0: archive read-only (`HAYT_METAL_ARCHIVE_WRITE=0`); bit 1: offline prebuild mode.
-    pub(crate) flags: u64,
+    pub flags: u64,
     /// Host architecture flags: bit 0 = native arm64, bit 1 = Rosetta 2 translated.
-    pub(crate) host_flags: u64,
-    pub(crate) name: [u8; 64],
-    pub(crate) err: [u8; 128],
+    pub host_flags: u64,
+    pub name: [u8; 64],
+    pub err: [u8; 128],
     /// The folder for the library's shader cache, a POSIX path ending in
     /// NUL (empty: none, unless the environment names one).
-    pub(crate) cache: [u8; 512],
+    pub cache: [u8; 512],
 }
 
 #[repr(C)]
-pub(crate) struct LayerArgs {
-    pub(crate) hwnd: u64,
-    pub(crate) ok: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) err: [u8; 128],
+pub struct LayerArgs {
+    pub hwnd: u64,
+    pub ok: u64,
+    pub width: u64,
+    pub height: u64,
+    pub err: [u8; 128],
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct PresentArgs {
-    pub(crate) frame: u64,
-    pub(crate) refit: u64,
+pub struct PresentArgs {
+    pub frame: u64,
+    pub refit: u64,
     /// A texture handle to show, or 0 for the placeholder clear.
-    pub(crate) texture: u64,
+    pub texture: u64,
     /// A texture blended over it by its alpha, or 0.
-    pub(crate) overlay: u64,
-    pub(crate) ok: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) cpu_ns: u64,
-    pub(crate) waited_ns: u64,
+    pub overlay: u64,
+    pub ok: u64,
+    pub width: u64,
+    pub height: u64,
+    pub cpu_ns: u64,
+    pub waited_ns: u64,
     /// Pipelines queued and not made yet, and made so far this run (the FPS
     /// counter's shader rows).
-    pub(crate) pipes_left: u64,
-    pub(crate) pipes_done: u64,
+    pub pipes_left: u64,
+    pub pipes_done: u64,
     /// 1 when `texture` is the title's HDR10 plane (BT.2020 PQ): shown as it is
     /// on the HDR10 layer; 0 for an SDR picture (`HAYT_HDR`, `crate::hdr`).
-    pub(crate) pq: u64,
+    pub pq: u64,
 }
 
 /// `hdr_display`'s (entry 30): what HDR10 output can show, in nits; `on` 0 for
 /// SDR (`HAYT_HDR` unset, or no screen with headroom). Decided once in the library.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct DisplayArgs {
-    pub(crate) on: u64,
-    pub(crate) max_nits: f64,
-    pub(crate) paper_white: f64,
+pub struct DisplayArgs {
+    pub on: u64,
+    pub max_nits: f64,
+    pub paper_white: f64,
     /// The screens' headroom over SDR white now and at most (`NSScreen`).
-    pub(crate) headroom_now: f64,
-    pub(crate) headroom_most: f64,
+    pub headroom_now: f64,
+    pub headroom_most: f64,
 }
 
 /// `resident`'s: the buffer wrapped without residency that is to be resident.
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct ResidentArgs {
-    pub(crate) handle: u64,
+pub struct ResidentArgs {
+    pub handle: u64,
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct WrapArgs {
-    pub(crate) va: u64,
-    pub(crate) len: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) gpu: u64,
+pub struct WrapArgs {
+    pub va: u64,
+    pub len: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub gpu: u64,
 }
 
 #[repr(C)]
-pub(crate) struct ReleaseArgs {
-    pub(crate) handle: u64,
+pub struct ReleaseArgs {
+    pub handle: u64,
 }
 
 /// Set in `InitArgs::flags`: keep binary archives read-only.
-pub(crate) const INIT_ARCHIVE_READONLY: u64 = 1;
+pub const INIT_ARCHIVE_READONLY: u64 = 1;
 /// Set in `InitArgs::flags`: offline archive-only prebuild mode.
-pub(crate) const INIT_PREBUILD: u64 = 2;
+pub const INIT_PREBUILD: u64 = 2;
 
 /// Set in a pipeline's `kind`: its programs come from the library's IR cache
 /// only; `ok` 2 when one is not there.
-pub(crate) const ONLY_CACHED: u64 = 1 << 32;
+pub const ONLY_CACHED: u64 = 1 << 32;
 /// Set in `Call::Pipeline`'s `kind`: convert DXIL to Metal IR (`.ir` cache)
 /// only, without compiling a PSO.
-pub(crate) const WARM_IR_ONLY: u64 = 1 << 33;
+pub const WARM_IR_ONLY: u64 = 1 << 33;
 /// `GraphicsArgs::kind` flag: the bridge's wire coverage fragment program in place of the title's
 /// (`HAYT_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const WIRE_OVERLAY: u64 = 1 << 34;
+pub const WIRE_OVERLAY: u64 = 1 << 34;
 /// Set alongside [`WARM_IR_ONLY`] when the shader being warmed is a compute program.
-pub(crate) const WARM_IR_COMPUTE: u64 = 1 << 35;
+pub const WARM_IR_COMPUTE: u64 = 1 << 35;
 
 #[repr(C)]
-pub(crate) struct PipelineArgs {
+pub struct PipelineArgs {
     /// 0: compute; with [`ONLY_CACHED`].
-    pub(crate) kind: u64,
-    pub(crate) dxil: u64,
-    pub(crate) len: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) threads: [u64; 3],
-    pub(crate) convert_us: u64,
-    pub(crate) build_us: u64,
-    pub(crate) err: [u8; 256],
+    pub kind: u64,
+    pub dxil: u64,
+    pub len: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub threads: [u64; 3],
+    pub convert_us: u64,
+    pub build_us: u64,
+    pub err: [u8; 256],
 }
 
 /// A render pipeline: `kind` 1, vertex and fragment programs; 2, mesh and
@@ -425,13 +424,13 @@ pub(crate) struct PipelineArgs {
 /// `MTLVertexFormat`, byte offset, the title's slot, per instance, step rate.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct VertexInput {
-    pub(crate) name: [u8; 40],
-    pub(crate) format: u64,
-    pub(crate) offset: u64,
-    pub(crate) slot: u64,
-    pub(crate) instanced: u64,
-    pub(crate) step_rate: u64,
+pub struct VertexInput {
+    pub name: [u8; 40],
+    pub format: u64,
+    pub offset: u64,
+    pub slot: u64,
+    pub instanced: u64,
+    pub step_rate: u64,
 }
 
 impl Default for VertexInput {
@@ -441,35 +440,35 @@ impl Default for VertexInput {
 }
 
 #[repr(C)]
-pub(crate) struct GraphicsArgs {
-    pub(crate) kind: u64,
-    pub(crate) first: u64,
-    pub(crate) first_len: u64,
-    pub(crate) geometry: u64,
-    pub(crate) geometry_len: u64,
-    pub(crate) fragment: u64,
-    pub(crate) fragment_len: u64,
-    pub(crate) colors: [u64; 8],
-    pub(crate) depth: u64,
-    pub(crate) stencil: u64,
-    pub(crate) samples: u64,
-    pub(crate) alpha_to_coverage: u64,
-    pub(crate) topology: u64,
-    pub(crate) blend: [u64; 8],
-    pub(crate) inputs: u64,
-    pub(crate) input: [VertexInput; 16],
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) threads: [u64; 3],
-    pub(crate) convert_us: u64,
-    pub(crate) build_us: u64,
-    pub(crate) err: [u8; 256],
+pub struct GraphicsArgs {
+    pub kind: u64,
+    pub first: u64,
+    pub first_len: u64,
+    pub geometry: u64,
+    pub geometry_len: u64,
+    pub fragment: u64,
+    pub fragment_len: u64,
+    pub colors: [u64; 8],
+    pub depth: u64,
+    pub stencil: u64,
+    pub samples: u64,
+    pub alpha_to_coverage: u64,
+    pub topology: u64,
+    pub blend: [u64; 8],
+    pub inputs: u64,
+    pub input: [VertexInput; 16],
+    pub ok: u64,
+    pub handle: u64,
+    pub threads: [u64; 3],
+    pub convert_us: u64,
+    pub build_us: u64,
+    pub err: [u8; 256],
 }
 
 /// One render target's blend state as the library reads it: enabled,
 /// source, destination and operation for colour, then for alpha
 /// (`MTLBlendFactor`, `MTLBlendOperation`), and the `MTLColorWriteMask`.
-pub(crate) fn blend_word(enabled: bool, color: [u64; 3], alpha: [u64; 3], mask: u64) -> u64 {
+pub fn blend_word(enabled: bool, color: [u64; 3], alpha: [u64; 3], mask: u64) -> u64 {
     u64::from(enabled)
         | color[0] << 1
         | color[1] << 6
@@ -485,54 +484,54 @@ pub(crate) fn blend_word(enabled: bool, color: [u64; 3], alpha: [u64; 3], mask: 
 /// and the stencil compare.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct DepthArgs {
-    pub(crate) compare: u64,
-    pub(crate) write: u64,
-    pub(crate) stencil: u64,
-    pub(crate) front: [u64; 4],
-    pub(crate) back: [u64; 4],
-    pub(crate) read_mask: u64,
-    pub(crate) write_mask: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
+pub struct DepthArgs {
+    pub compare: u64,
+    pub write: u64,
+    pub stencil: u64,
+    pub front: [u64; 4],
+    pub back: [u64; 4],
+    pub read_mask: u64,
+    pub write_mask: u64,
+    pub ok: u64,
+    pub handle: u64,
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct SubmitArgs {
-    pub(crate) stream: u64,
-    pub(crate) words: u64,
-    pub(crate) ok: u64,
-    pub(crate) serial: u64,
-    pub(crate) bad: u64,
+pub struct SubmitArgs {
+    pub stream: u64,
+    pub words: u64,
+    pub ok: u64,
+    pub serial: u64,
+    pub bad: u64,
 }
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct WaitArgs {
-    pub(crate) serial: u64,
-    pub(crate) timeout_ms: u64,
-    pub(crate) done: u64,
+pub struct WaitArgs {
+    pub serial: u64,
+    pub timeout_ms: u64,
+    pub done: u64,
 }
 
 /// `MTLTextureType`, `MTLPixelFormat`, `MTLTextureUsage` and `MTLStorageMode`
 /// values as the library passes them on.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct TextureArgs {
-    pub(crate) kind: u64,
-    pub(crate) format: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) depth: u64,
-    pub(crate) layers: u64,
-    pub(crate) levels: u64,
-    pub(crate) samples: u64,
-    pub(crate) usage: u64,
-    pub(crate) storage: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct TextureArgs {
+    pub kind: u64,
+    pub format: u64,
+    pub width: u64,
+    pub height: u64,
+    pub depth: u64,
+    pub layers: u64,
+    pub levels: u64,
+    pub samples: u64,
+    pub usage: u64,
+    pub storage: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
 /// `MTLSamplerMinMagFilter`, `MTLSamplerMipFilter`, `MTLSamplerAddressMode`,
@@ -540,49 +539,48 @@ pub(crate) struct TextureArgs {
 /// values; LOD clamps as float bits.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
-pub(crate) struct SamplerArgs {
-    pub(crate) min: u64,
-    pub(crate) mag: u64,
-    pub(crate) mip: u64,
-    pub(crate) u: u64,
-    pub(crate) v: u64,
-    pub(crate) w: u64,
-    pub(crate) compare: u64,
-    pub(crate) reduction: u64,
-    pub(crate) anisotropy: u64,
-    pub(crate) lod_min: u64,
-    pub(crate) lod_max: u64,
-    pub(crate) lod_bias: u64,
-    pub(crate) border: u64,
-    pub(crate) normalized: u64,
-    pub(crate) ok: u64,
-    pub(crate) handle: u64,
-    pub(crate) resource_id: u64,
+pub struct SamplerArgs {
+    pub min: u64,
+    pub mag: u64,
+    pub mip: u64,
+    pub u: u64,
+    pub v: u64,
+    pub w: u64,
+    pub compare: u64,
+    pub reduction: u64,
+    pub anisotropy: u64,
+    pub lod_min: u64,
+    pub lod_max: u64,
+    pub lod_bias: u64,
+    pub border: u64,
+    pub normalized: u64,
+    pub ok: u64,
+    pub handle: u64,
+    pub resource_id: u64,
 }
 
-#[cfg(all(test, hayt_dxc_metal))]
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct RegionArgs {
-    pub(crate) texture: u64,
+pub struct RegionArgs {
+    pub texture: u64,
     /// 1 uploads from `memory`, 0 reads into it.
-    pub(crate) write: u64,
-    pub(crate) level: u64,
-    pub(crate) slice: u64,
-    pub(crate) x: u64,
-    pub(crate) y: u64,
-    pub(crate) z: u64,
-    pub(crate) width: u64,
-    pub(crate) height: u64,
-    pub(crate) depth: u64,
-    pub(crate) memory: u64,
-    pub(crate) row_bytes: u64,
-    pub(crate) image_bytes: u64,
-    pub(crate) ok: u64,
+    pub write: u64,
+    pub level: u64,
+    pub slice: u64,
+    pub x: u64,
+    pub y: u64,
+    pub z: u64,
+    pub width: u64,
+    pub height: u64,
+    pub depth: u64,
+    pub memory: u64,
+    pub row_bytes: u64,
+    pub image_bytes: u64,
+    pub ok: u64,
 }
 
 /// A NUL-ended byte array as text.
-pub(crate) fn text(bytes: &[u8]) -> String {
+pub fn text(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
@@ -595,7 +593,7 @@ type QueryMemory = unsafe extern "system" fn(*mut c_void, *const c_void, i32, *m
 /// The loaded library.
 #[cfg(windows)]
 #[derive(Clone, Copy)]
-pub(crate) struct Bridge {
+pub struct Bridge {
     handle: u64,
     unix_call: UnixCall,
 }
@@ -606,7 +604,7 @@ type DirectCall = unsafe extern "C" fn(*mut c_void) -> i32;
 /// The loaded native macOS Metal bridge (`arm64-unix/hayt_metal.dylib`).
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
-pub(crate) struct Bridge {
+pub struct Bridge {
     funcs: *const DirectCall,
 }
 
@@ -624,7 +622,7 @@ static SHARED: std::sync::OnceLock<Bridge> = std::sync::OnceLock::new();
 /// and optionally Mach `THREAD_TIME_CONSTRAINT_POLICY` (when `realtime` is
 /// true) through the Metal Unix bridge so Apple Silicon keeps it on P-cores.
 /// Returns `(ok, status, qos_rc, rt_kr)`.
-pub(crate) fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64) {
+pub fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64) {
     const QOS_CLASS_USER_INTERACTIVE: u64 = 0x21;
     let bridge = if let Some(&b) = SHARED.get() {
         b
@@ -662,7 +660,7 @@ fn wide(text: &str) -> Vec<u16> {
 #[cfg(windows)]
 impl Bridge {
     /// Loads the stub and finds its unix library.
-    pub(crate) fn load() -> Result<Bridge, String> {
+    pub fn load() -> Result<Bridge, String> {
         let path = std::env::var("HAYT_METAL_DLL").unwrap_or_else(|_| "hayt_metal.dll".into());
         // SAFETY: plain loader calls with NUL-ended names; the function
         // pointers have the types of Wine's exports.
@@ -725,13 +723,13 @@ impl Bridge {
     /// # Safety
     /// `T` is the struct entry `call` reads and writes, and every address
     /// in it is valid for what the entry does with it.
-    pub(crate) unsafe fn call<T>(&self, call: Call, args: &mut T) -> i32 {
+    pub unsafe fn call<T>(&self, call: Call, args: &mut T) -> i32 {
         // SAFETY: the caller passes the entry's struct.
         unsafe { (self.unix_call)(self.handle, call as u32, (args as *mut T).cast()) }
     }
 
     /// Runs [`Call::Nop`]: the cost of a call.
-    pub(crate) fn nop(&self) {
+    pub fn nop(&self) {
         // SAFETY: the entry reads nothing.
         unsafe { (self.unix_call)(self.handle, Call::Nop as u32, std::ptr::null_mut()) };
     }
@@ -741,7 +739,7 @@ impl Bridge {
 impl Bridge {
     /// Loads `arm64-unix/hayt_metal.dylib` directly via `dlopen` and binds
     /// its `__wine_unix_call_funcs` entry table.
-    pub(crate) fn load() -> Result<Bridge, String> {
+    pub fn load() -> Result<Bridge, String> {
         use std::ffi::{CStr, CString};
         use std::path::PathBuf;
 
@@ -817,14 +815,61 @@ impl Bridge {
     /// # Safety
     /// `T` is the struct entry `call` reads and writes, and every address
     /// in it is valid for what the entry does with it.
-    pub(crate) unsafe fn call<T>(&self, call: Call, args: &mut T) -> i32 {
+    pub unsafe fn call<T>(&self, call: Call, args: &mut T) -> i32 {
         // SAFETY: `call as usize` is within `__wine_unix_call_funcs` and `args` matches.
         unsafe { (*self.funcs.add(call as usize))((args as *mut T).cast()) }
     }
 
     /// Runs [`Call::Nop`]: the cost of a call.
-    pub(crate) fn nop(&self) {
+    pub fn nop(&self) {
         // SAFETY: `Call::Nop` ignores its argument pointer.
         unsafe { (*self.funcs.add(Call::Nop as usize))(std::ptr::null_mut()) };
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+static ACTIVE: std::sync::OnceLock<Bridge> = std::sync::OnceLock::new();
+
+/// Registers the initialized Metal bridge handle so input/UI/HDR callers can reach it
+/// without lazily initializing the GPU.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn register_active(bridge: Bridge) {
+    let _ = ACTIVE.set(bridge);
+}
+
+/// Returns the active initialized Metal bridge, if `hayt-gpu` has initialized Metal.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn active() -> Option<Bridge> {
+    ACTIVE.get().copied()
+}
+
+#[cfg(windows)]
+impl Bridge {
+    /// Polls relative mouse/trackpad motion since the last call.
+    pub fn poll_mouse(&self) -> Option<PollMouseArgs> {
+        let mut a = PollMouseArgs::default();
+        // SAFETY: `PollMouseArgs` matches entry 23 (`poll_mouse`).
+        unsafe { self.call(Call::PollMouse, &mut a) };
+        (a.ok != 0).then_some(a)
+    }
+
+    /// Sends or polls a DualSense control/state sample (entry 25).
+    pub fn dualsense_sample(&self, sample: &mut crate::dualsense::Sample) -> bool {
+        // SAFETY: entry 25 takes one value-only `Sample`, valid until it returns.
+        unsafe { self.call(Call::DualSense, sample) == 0 }
+    }
+
+    /// Sends one DualSense audio/haptics PCM block (entry 25).
+    pub fn pad_audio(&self, block: &mut crate::dualsense::PadAudio) {
+        // SAFETY: entry 25 consumes the value-only `PadAudio` block synchronously.
+        unsafe { self.call(Call::DualSense, block) };
+    }
+
+    /// Queries connected screen HDR10 / EDR display headroom (entry 30).
+    pub fn hdr_display(&self) -> DisplayArgs {
+        let mut a = DisplayArgs::default();
+        // SAFETY: `DisplayArgs` matches entry 30 (`hdr_display`).
+        unsafe { self.call(Call::HdrDisplay, &mut a) };
+        a
     }
 }

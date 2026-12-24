@@ -26,17 +26,31 @@ struct Hdr {
 }
 
 #[cfg(windows)]
+static DISPLAY_PROBE: std::sync::OnceLock<fn() -> Option<crate::bridge::DisplayArgs>> =
+    std::sync::OnceLock::new();
+
+/// Registers the lazy Metal backend HDR display query callback (`hayt-gpu::metal::hdr_display`).
+#[cfg(windows)]
+pub fn register_display_probe(f: fn() -> Option<crate::bridge::DisplayArgs>) {
+    let _ = DISPLAY_PROBE.set(f);
+}
+
+#[cfg(windows)]
 fn decided() -> Option<Hdr> {
     static HDR: std::sync::OnceLock<Option<Hdr>> = std::sync::OnceLock::new();
     *HDR.get_or_init(|| {
-        if !crate::switch::on("HAYT_HDR") {
+        if !hayt_core::switch::on("HAYT_HDR") {
             return None;
         }
-        if !crate::metal::on() {
+        if !crate::metal_on() {
             tracing::warn!("HAYT_HDR: HDR10 output needs the native Metal backend (HAYT_GPU=metal); staying SDR");
             return None;
         }
-        let Some(d) = crate::metal::hdr_display() else {
+        let d = DISPLAY_PROBE
+            .get()
+            .and_then(|f| f())
+            .or_else(|| crate::bridge::active().map(|b| b.hdr_display()));
+        let Some(d) = d else {
             tracing::warn!("HAYT_HDR: no Metal backend to ask the screen; staying SDR");
             return None;
         };
@@ -102,7 +116,7 @@ fn luminance(display: f32, asked: Option<&str>) -> [f32; 3] {
 /// With HDR on the title may hand its UI plane first, so neither order nor size
 /// tells the scene plane.
 #[cfg(any(windows, test))]
-pub(crate) fn scene_plane(colour_spaces: &[u32]) -> Option<usize> {
+pub fn scene_plane(colour_spaces: &[u32]) -> Option<usize> {
     colour_spaces.iter().position(|&c| c == HDR10)
 }
 

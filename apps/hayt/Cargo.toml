@@ -17,6 +17,7 @@ hayt-pe.workspace = true
 hayt-loader.workspace = true
 hayt-hle.workspace = true
 hayt-gpu.workspace = true
+hayt-metal-bridge.workspace = true
 hayt-shader = { workspace = true, features = ["host"] }
 hayt-game.workspace = true
 hayt-ultrawide.workspace = true
@@ -31,7 +32,7 @@ tracing.workspace = true
 # mac: mimalloc as the global allocator (Hayt's own allocations; the title keeps its own heaps). Build with
 # --no-default-features to measure against the Wine heap.
 default = ["mimalloc"]
-mimalloc = ["hayt-gpu/mimalloc"]
+mimalloc = ["hayt-core/mimalloc"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [

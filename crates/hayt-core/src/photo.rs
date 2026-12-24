@@ -104,7 +104,7 @@ impl PhotoRequests {
 
 static PHOTOS: PhotoRequests = PhotoRequests::new();
 
-pub(crate) fn claim_pending() -> Option<Sender<PhotoFrame>> {
+pub fn claim_pending() -> Option<Sender<PhotoFrame>> {
     PHOTOS.take()
 }
 
@@ -201,7 +201,7 @@ fn half_to_f32(bits: u16) -> f32 {
 fn pq_table(paper_white: f32) -> [f32; 1024] {
     std::array::from_fn(|i| {
         let p = (i as f32 / 1023.0).powf(1.0 / 78.84375);
-        ((p - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * p)).powf(1.0 / 0.1593017578125)
+        ((p - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * p)).powf(1.0 / 0.159_301_76)
             * (10_000.0 / paper_white)
     })
 }
@@ -209,8 +209,8 @@ fn pq_table(paper_white: f32) -> [f32; 1024] {
 fn hdr_to_sdr([r, g, b]: [f32; 3]) -> [u8; 3] {
     let rgb = [
         1.660_491 * r - 0.587_641 * g - 0.072_850 * b,
-        -0.124_550 * r + 1.132_900 * g - 0.008_349 * b,
-        -0.018_151 * r - 0.100_579 * g + 1.118_730 * b,
+        -0.124_550 * r + 1.132_9 * g - 0.008_349 * b,
+        -0.018_151 * r - 0.100_579 * g + 1.118_73 * b,
     ];
     let peak = rgb[0].max(rgb[1]).max(rgb[2]);
     const KNEE: f32 = 0.75;

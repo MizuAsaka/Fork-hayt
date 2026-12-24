@@ -539,6 +539,47 @@ fn ensure_host_runtime(repo_root: &Path, rt_bin: &Path) -> Result<()> {
     Ok(())
 }
 
+fn arm64_wine_runtime_env(
+    existing: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    const BASE_OVERRIDES: &str = "mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b";
+    let overrides = match existing("WINEDLLOVERRIDES") {
+        Some(prev) if !prev.is_empty() => format!("{BASE_OVERRIDES};{prev}"),
+        _ => BASE_OVERRIDES.to_owned(),
+    };
+    vec![
+        (
+            "LMISXH_AKMOCL_EFLAGS",
+            existing("LMISXH_AKMOCL_EFLAGS").unwrap_or_else(|| "0".to_owned()),
+        ),
+        (
+            "WINEMSYNC",
+            existing("WINEMSYNC").unwrap_or_else(|| "1".to_owned()),
+        ),
+        (
+            "FEX_MULTIBLOCK",
+            existing("FEX_MULTIBLOCK").unwrap_or_else(|| "1".to_owned()),
+        ),
+        (
+            "FEX_DISKCACHE",
+            existing("FEX_DISKCACHE").unwrap_or_else(|| "1".to_owned()),
+        ),
+        (
+            "FEX_DISABLEL2CACHE",
+            existing("FEX_DISABLEL2CACHE").unwrap_or_else(|| "1".to_owned()),
+        ),
+        (
+            "FEX_DISKCACHEMAXFILESIZE",
+            existing("FEX_DISKCACHEMAXFILESIZE").unwrap_or_else(|| "4294967296".to_owned()),
+        ),
+        (
+            "WINEDEBUG",
+            existing("WINEDEBUG").unwrap_or_else(|| "-all".to_owned()),
+        ),
+        ("WINEDLLOVERRIDES", overrides),
+    ]
+}
+
 fn prepare_saves_folder(repo_root: &Path, resolved: &ResolvedConfig) -> Option<PathBuf> {
     if resolved.get("HAYT_SAVES_FOLDER") == "0" || !resolved.get("HAYT_DATA_DIR").is_empty() {
         return None;
@@ -916,7 +957,9 @@ fn main() -> Result<ExitCode> {
                 cmd.arg("--").args(&title_args);
             }
             cmd.env("WINEPREFIX", &prefix)
-                .env("WINEMSYNC", "1")
+                .envs(arm64_wine_runtime_env(|k| {
+                    std::env::var(k).ok().filter(|v| !v.is_empty())
+                }))
                 .env("WINEDLLPATH", &bridge_dir)
                 .env(
                     "HAYT_METAL_DLL",
@@ -924,13 +967,24 @@ fn main() -> Result<ExitCode> {
                 )
                 .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
+            let cache_dir = resolved.get("HAYT_CACHE_DIR");
+            if cache_dir.starts_with('/') {
+                cmd.env("HAYT_CACHE_DIR", to_wine_path(Path::new(cache_dir)));
+            }
             if resolved.get("HAYT_MSC_LIB").is_empty()
                 && let Some(msc) = &msc_lib
             {
                 cmd.env("HAYT_MSC_LIB", msc);
             }
             if let Some(saves_dir) = prepare_saves_folder(&repo_root, &resolved) {
-                cmd.env("HAYT_DATA_DIR", saves_dir);
+                let wine_saves = to_wine_path(&saves_dir);
+                cmd.env("HAYT_DATA_DIR", &wine_saves);
+                if std::env::var("HAYT_CONTROLS_FILE")
+                    .map(|v| v.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    cmd.env("HAYT_CONTROLS_FILE", format!("{wine_saves}\\controls.ini"));
+                }
             }
             if let Some(log_path) = log {
                 if let Some(parent) = log_path.parent() {
@@ -966,17 +1020,32 @@ fn main() -> Result<ExitCode> {
             let resolved =
                 resolve_cli_config(&repo_root, &profile, None, None, kv, &[], true)?;
             println!("{}", resolved.manifest_line());
+            let target = if exe.is_file()
+                && exe
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                exe.parent().unwrap_or(&exe).to_path_buf()
+            } else {
+                exe.clone()
+            };
             let host_rt = repo_root.join("target/release/hayt-rt");
             let msc_lib = find_msc_lib(&repo_root);
+            let bridge_override = std::env::var("BRIDGE_DIR").ok();
+            let (bridge_dir, is_fsr4) =
+                select_bridge_dir(&repo_root, &resolved, bridge_override.as_deref());
+            let dylib = bridge_dir.join("arm64-unix/hayt_metal.dylib");
             if dry_run {
                 println!(
-                    "prewarm: binary={} mode={} exe={} profile={} force={} compute_only={} msc_lib={}",
+                    "prewarm: binary={} mode={} exe={} target={} profile={} force={} compute_only={} dylib={} msc_lib={}",
                     host_rt.display(),
                     mode,
                     exe.display(),
+                    target.display(),
                     resolved.profile_name,
                     force,
                     compute_only,
+                    dylib.display(),
                     msc_lib
                         .as_ref()
                         .map(|p| p.display().to_string())
@@ -984,13 +1053,17 @@ fn main() -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::SUCCESS);
             }
+            ensure_metal_bridge(&repo_root, &bridge_dir, is_fsr4)?;
             ensure_host_runtime(&repo_root, &host_rt)?;
             let mut cmd = Command::new(&host_rt);
-            cmd.arg("translate")
-                .arg("--cache")
-                .arg("--pipelines")
-                .arg(&exe)
+            cmd.arg("translate").arg("--cache");
+            if mode != "only" {
+                cmd.arg("--pipelines");
+            }
+            cmd.arg(&target)
                 .current_dir(&repo_root)
+                .env("HAYT_METAL_DYLIB", &dylib)
+                .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
             if resolved.get("HAYT_MSC_LIB").is_empty()
                 && let Some(msc) = &msc_lib
@@ -1188,5 +1261,36 @@ mod tests {
         let root = workspace_root();
         let missing = root.join("target/nonexistent-bridge-dir-for-test");
         assert!(bridge_needs_rebuild(&root, &missing));
+    }
+
+    #[test]
+    fn arm64_wine_runtime_env_sets_crossarch_and_wine_defaults() {
+        let defaults: BTreeMap<_, _> = arm64_wine_runtime_env(|_| None).into_iter().collect();
+        assert_eq!(defaults["LMISXH_AKMOCL_EFLAGS"], "0");
+        assert_eq!(defaults["WINEMSYNC"], "1");
+        assert_eq!(defaults["FEX_MULTIBLOCK"], "1");
+        assert_eq!(defaults["FEX_DISKCACHE"], "1");
+        assert_eq!(defaults["FEX_DISABLEL2CACHE"], "1");
+        assert_eq!(defaults["FEX_DISKCACHEMAXFILESIZE"], "4294967296");
+        assert_eq!(defaults["WINEDEBUG"], "-all");
+        assert_eq!(
+            defaults["WINEDLLOVERRIDES"],
+            "mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b"
+        );
+
+        let overridden: BTreeMap<_, _> = arm64_wine_runtime_env(|k| match k {
+            "LMISXH_AKMOCL_EFLAGS" => Some("1".to_owned()),
+            "WINEDEBUG" => Some("+loaddll".to_owned()),
+            "WINEDLLOVERRIDES" => Some("foo=n".to_owned()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+        assert_eq!(overridden["LMISXH_AKMOCL_EFLAGS"], "1");
+        assert_eq!(overridden["WINEDEBUG"], "+loaddll");
+        assert_eq!(
+            overridden["WINEDLLOVERRIDES"],
+            "mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b;foo=n"
+        );
     }
 }

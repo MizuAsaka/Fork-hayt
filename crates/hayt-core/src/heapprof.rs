@@ -89,7 +89,7 @@ impl Shard {
         let mut spins = 0u32;
         while self.lock.compare_exchange_weak(false, true, std::sync::atomic::Ordering::Acquire, Relaxed).is_err() {
             spins += 1;
-            if spins % 64 == 0 {
+            if spins.is_multiple_of(64) {
                 std::thread::yield_now();
             } else {
                 std::hint::spin_loop();
@@ -272,7 +272,7 @@ unsafe impl GlobalAlloc for HeapProfile {
 }
 
 /// Whether the profile is on.
-pub(crate) fn on() -> bool {
+pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
@@ -310,8 +310,16 @@ fn image() -> (usize, usize) {
     (0, 0)
 }
 
+static REPORT_HOOK: std::sync::OnceLock<fn(f64)> = std::sync::OnceLock::new();
+
+/// Registers an optional periodic callback invoked alongside heap profile logs
+/// (used by `hayt-gpu` to report descriptor view counts).
+pub fn register_report_hook(f: fn(f64)) {
+    let _ = REPORT_HOOK.set(f);
+}
+
 /// The profile's lines, every ten seconds (called at each present).
-pub(crate) fn tick() {
+pub fn tick() {
     if !ON.load(Relaxed) {
         return;
     }
@@ -329,9 +337,10 @@ pub(crate) fn tick() {
     }
     let seconds = now.duration_since(last.at).as_secs_f64();
     last.at = now;
-    // The view table's line with it (its per-frame figures are per second here).
-    #[cfg(windows)]
-    crate::descriptor::log_views(seconds);
+    // Optional runtime callback (e.g. descriptor view counts from `hayt-gpu`).
+    if let Some(hook) = REPORT_HOOK.get() {
+        hook(seconds);
+    }
     let mib = |b: i64| b as f64 / 1048576.0;
     let bytes = LIVE[0].load(Relaxed);
     let classes: Vec<String> = CLASSES

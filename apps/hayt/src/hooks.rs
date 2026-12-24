@@ -326,7 +326,7 @@ extern "system" fn scaled_size(context: usize, width: *mut i32, height: *mut i32
     let base = RESIZE_BASE.load(Ordering::Acquire);
     let percent = if base != 0 && (x, y) == (1920, 1080) {
         let allocating = width as usize == base + TARGET_WIDTH && height as usize == base + TARGET_WIDTH + 4;
-        hayt_gpu::frame_budget::balanced_size(allocating, || {
+        hayt_core::frame_budget::balanced_size(allocating, || {
             // SAFETY: `resize_matches` checked this whole function: it sets the title's resize flag and returns.
             let request: extern "system" fn() = unsafe { std::mem::transmute(base + REQUEST_RESIZE) };
             request();
@@ -505,7 +505,7 @@ pub fn render_mode(base: usize, image_size: usize) {
         return;
     }
     if RENDER_PERCENT.set(percent).is_ok() && place_group(base, &group) {
-        if percent == 58 && hayt_gpu::frame_budget::adaptive() {
+        if percent == 58 && hayt_core::frame_budget::adaptive() {
             if resize_matches(base, image_size) {
                 if std::env::var("HAYT_FRAME_BUDGET_OVERLAPS").as_deref() != Ok("0") {
                     tracing::info!(placed = install_overlaps(base), "render target overlap index");
