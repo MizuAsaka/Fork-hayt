@@ -37,6 +37,13 @@ static dispatch_queue_t visual_shot_io_queue(void)
 static int visual_shot_enabled(void)
 {
     if (__builtin_expect(!visual_shot_inited, 0)) {
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set && !g_bridge_cfg.visual_shot_enabled) {
+            visual_shot_on = 0;
+            visual_shot_inited = 1;
+            return 0;
+        }
+#endif
         const char *d = getenv("HAYT_VISUAL_SHOT_DIR");
         const char *t = getenv("HAYT_VISUAL_SHOT_TRIGGER");
         if (d && d[0] == '/' && strlen(d) < sizeof(visual_shot_dir_buf) &&

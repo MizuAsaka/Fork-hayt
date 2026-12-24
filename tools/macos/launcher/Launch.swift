@@ -706,7 +706,7 @@ struct Settings: Codable {
               let so = modified(root.appendingPathComponent("\(dir)/\(unix)/hayt_metal.so")),
               fm.fileExists(atPath: runtime.appendingPathComponent("build/fsr412_native_1080").path) else { return false }
         let built = min(dll, so)
-        for source in ["tools/macos/build-build-metal-bridge.sh", "tools/macos/fsr4/build.sh",
+        for source in ["tools/macos/build-metal-bridge.sh", "tools/macos/fsr4/build.sh",
                        "tools/metal/fg-projection/projected.h"] {
             if let changed = modified(root.appendingPathComponent(source)), changed > built { return false }
         }
@@ -793,7 +793,7 @@ struct Settings: Codable {
         let so = root.appendingPathComponent("target/metal-arm64/aarch64-unix/hayt_metal.so")
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
         if let built = modified(dll),
-           let changed = modified(root.appendingPathComponent("tools/macos/build-build-metal-bridge.sh")),
+           let changed = modified(root.appendingPathComponent("tools/macos/build-metal-bridge.sh")),
            changed > built { return false }
         return fm.fileExists(atPath: dll.path) && fm.fileExists(atPath: so.path)
     }

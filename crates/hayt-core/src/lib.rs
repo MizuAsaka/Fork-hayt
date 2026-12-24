@@ -11,6 +11,7 @@ pub mod logging;
 pub mod pad;
 pub mod policy;
 pub mod profile;
+pub mod run_config;
 
 pub use config::{Config, normalize_host_path};
 pub use policy::{PolicyError, ensure_outside_repo};

@@ -17,7 +17,7 @@ if [ -z "$mingw_cc" ] && command -v brew >/dev/null 2>&1; then
     mingw_cc="$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
 fi
 [ -x "$mingw_cc" ] || { echo "msc-pool.sh: x86_64-w64-mingw32-gcc not found" >&2; exit 1; }
-sh tools/macos/build-build-metal-bridge.sh "$tmp/out" "$mingw_cc"
+sh tools/macos/build-metal-bridge.sh "$tmp/out" "$mingw_cc"
 test -f "$tmp/out/x86_64-unix/hayt_metal.so"
 test -f "$tmp/out/arm64-unix/hayt_metal.dylib"
 test -x "$tmp/out/x86_64-unix/hayt-msc-worker"
@@ -28,7 +28,7 @@ nm -gU "$tmp/out/arm64-unix/hayt_metal.dylib" | grep -q ___wine_unix_call_funcs
 file "$tmp/out/x86_64-unix/hayt-msc-worker" | grep -q 'x86_64'
 
 # 3. Compile-time Metal 3 fallback (-DHAYT_HAVE_MTL4=0) compiles with zero errors on x86_64 and arm64.
-sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-build-metal-bridge.sh > "$tmp/bridge.m"
+sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-metal-bridge.sh > "$tmp/bridge.m"
 /usr/bin/clang -include "$tmp/out/hayt-family.h" -arch x86_64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -DHAYT_HAVE_MTL4=0 \
     -iquote tools/metal/frame-replay -iquote tools/metal/bridge -I. \
     -c "$tmp/bridge.m" -o "$tmp/bridge-m3.o"

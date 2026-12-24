@@ -3,7 +3,7 @@
 // coalescing, TBDR fragment-only render pipelining, render-pass UAV barrier
 // splits, and MTL4CounterHeap GPU timestamp accounting.
 //
-// Included by tools/macos/build-build-metal-bridge.sh immediately before submit().
+// Included by tools/macos/build-metal-bridge.sh immediately before submit().
 
 #if HAYT_HAVE_MTL4
 

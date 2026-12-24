@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed -n '/^# 8\. The native Metal bridge/,/^# Leave the running app/p' setup.sh > "$work/build-step"
 # Substitute a compiler failure in the actual optional helper build.
-sed -n '/^guard=/,/^fi$/p' tools/macos/build-build-metal-bridge.sh | sed 's|/usr/bin/clang|./clang|' > "$work/guard-step"
+sed -n '/^guard=/,/^fi$/p' tools/macos/build-metal-bridge.sh | sed 's|/usr/bin/clang|./clang|' > "$work/guard-step"
 cd "$work"
 mkdir -p tools/macos/fsr4 tools/metal/{bridge,frame-replay,fg-projection} bin
 touch tools/metal/bridge/{dualsense.m,dualsense-volume.m,dualsense-usb.h} tools/metal/frame-replay/frame-capture.h
@@ -25,7 +25,7 @@ test ! -e out/x86_64-unix/dualsense-volume
 grep -q 'Temporary DualSense volume is unavailable' error
 if grep -q -- -Werror flags; then exit 1; fi
 
-cat > tools/macos/build-build-metal-bridge.sh <<'SH'
+cat > tools/macos/build-metal-bridge.sh <<'SH'
 set -eu
 echo "$1" >> builds
 mkdir -p "$1/x86_64-windows" "$1/x86_64-unix"
@@ -35,7 +35,7 @@ if [ "$1" = target/metal ] && [ "$FAIL" = metal ]; then exit 1; fi
 echo complete > "$1/x86_64-unix/hayt_metal.so"
 echo complete > "$1/x86_64-windows/hayt_metal.dll"
 SH
-echo 'sh tools/macos/build-build-metal-bridge.sh target/metal-fsr4' > tools/macos/fsr4/install.sh
+echo 'sh tools/macos/build-metal-bridge.sh target/metal-fsr4' > tools/macos/fsr4/install.sh
 run_setup() {
     : > builds
     BREW="$work" FAIL=$1 /bin/zsh -efuc 'say() { :; }; die() { exit 1; }; source ./build-step' 2>error

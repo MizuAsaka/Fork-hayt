@@ -43,7 +43,7 @@ Every launcher ends in `tools/macos/hayt.sh`, which takes `hayt.exe`'s arguments
 ### The launchers
 
 - `tools/macos/play-main-mac.sh <exe> [hayt arguments]` sets the launcher's defaults and runs `hayt.sh run`. Each default has a comment in the script saying what it does and what it measured; any switch you set before running it wins. With `HAYT_GPU=metal` it also sets the native Metal defaults and reads the lighting mode `RAYS` asks for: `tools/macos/rays.sh` (hardware ray tracing with `RAYS=1` or custom tracing replacements), `tools/macos/rays-compute.sh` with `RAYS=compute` (the title's own ray programs and eight bundled compute helpers), or neither with `RAYS=0` (the default without custom tracing replacements).
-- `tools/macos/repro-native.sh <exe>` sets `HAYT_GPU=metal`, the bridge built by `tools/macos/build-build-metal-bridge.sh` into `target/metal`, and the Series S profile (`HAYT_CONSOLE=series-x` for Series X), then calls `play-main-mac.sh`.
+- `tools/macos/repro-native.sh <exe>` sets `HAYT_GPU=metal`, the bridge built by `tools/macos/build-metal-bridge.sh` into `target/metal`, and the Series S profile (`HAYT_CONSOLE=series-x` for Series X), then calls `play-main-mac.sh`.
 - `tools/macos/bench-native.sh` and `tools/macos/score-bench.sh` time a run; see [REPRODUCE.md](REPRODUCE.md).
 
 [tuning.md](tuning.md) says which launcher to pick and what each setting trades.
@@ -214,7 +214,7 @@ is a local text file of normalized peak amplitudes, one per line. All waveforms 
 Build both halves of the bridge together (ABI 33). With the controller paired in macOS or attached by USB, run
 
 ```bash
-sh tools/macos/build-build-metal-bridge.sh target/metal /opt/homebrew/bin/x86_64-w64-mingw32-gcc
+sh tools/macos/build-metal-bridge.sh target/metal /opt/homebrew/bin/x86_64-w64-mingw32-gcc
 HAYT_DUALSENSE=1 tools/macos/repro-native.sh "$GAME"
 ```
 
@@ -565,7 +565,7 @@ This is opt-in on the supported Series build. Setup and the launcher updater bui
 speaker bridge alongside the standard bridge. For a manual developer build, run
 
 ```sh
-sh tools/macos/build-build-metal-bridge.sh target/metal-speaker-trial /opt/homebrew/bin/x86_64-w64-mingw32-gcc --speaker-trial
+sh tools/macos/build-metal-bridge.sh target/metal-speaker-trial /opt/homebrew/bin/x86_64-w64-mingw32-gcc --speaker-trial
 bash "Build Launcher.command"
 ```
 

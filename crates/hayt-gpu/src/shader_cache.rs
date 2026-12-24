@@ -12,8 +12,10 @@
 //! `hayt translate --cache` fills the same cache ahead of a run, through
 //! [`host_shader`].
 //!
-//! The entry is our own encoding of [`HostShader`]; this file's text is part
-//! of the key, so changing the encoding invalidates every entry.
+//! The entry is our own encoding of [`HostShader`]; its key hashes
+//! [`SHADER_CACHE_FORMAT_VERSION`], the shader translator source hash, and
+//! the resolved shader-option bitmask from `hayt_core::run_config` so moving
+//! non-shader defaults never invalidates user shader caches.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -65,7 +67,14 @@ fn build() -> &'static [u8; 32] {
                 "HAYT_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
-        key(hayt_shader::SOURCE_HASH, ENCODING, limit, host_wave32())
+        let shader_opts = hayt_core::run_config::resolve_from_process(None).shader_option_bitmask();
+        key(
+            hayt_shader::SOURCE_HASH,
+            SHADER_CACHE_FORMAT_VERSION,
+            shader_opts,
+            limit,
+            host_wave32(),
+        )
     })
 }
 
@@ -88,12 +97,14 @@ fn host_wave32() -> bool {
 }
 
 /// This file, whose `encode` and `decode` define the entries.
-const ENCODING: &[u8] = include_bytes!("shader_cache.rs");
+/// Bump whenever the on-disk [`HostShader`] encoding format changes.
+const SHADER_CACHE_FORMAT_VERSION: u32 = 1;
 
-fn key(translator: &str, encoding: &[u8], limit: u32, wave32: bool) -> [u8; 32] {
+fn key(translator: &str, format_version: u32, shader_opts: u64, limit: u32, wave32: bool) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(translator.as_bytes());
-    h.update(blake3::hash(encoding).as_bytes());
+    h.update(&format_version.to_le_bytes());
+    h.update(&shader_opts.to_le_bytes());
     h.update(&limit.to_le_bytes());
     h.update(&[u8::from(wave32)]);
     *h.finalize().as_bytes()

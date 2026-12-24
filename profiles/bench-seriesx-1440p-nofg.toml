@@ -1,0 +1,16 @@
+name = "bench-seriesx-1440p-nofg"
+description = "Standardized A/B benchmark profile: Series X 1440p + RT with Frame Generation OFF and stats ON"
+
+[intent]
+console = "series-x"
+output = "2560x1440"
+virtual_4k_ui = true
+upscaler = "metalfx"
+upscaler_mode = "balanced"
+frame_generation = false
+lighting = "1"
+frame_rate = 120
+
+[experimental_overrides]
+HAYT_SHADER_CLEAN_PASSES = "223"
+HAYT_METAL_STATS = "1"

@@ -1,0 +1,10 @@
+name = "series-s-1080p-rt"
+description = "Series S 1080p with hardware ray tracing"
+
+[intent]
+console = "series-s"
+output = "1920x1080"
+upscaler = "metalfx"
+upscaler_mode = "balanced"
+frame_generation = true
+lighting = "1"

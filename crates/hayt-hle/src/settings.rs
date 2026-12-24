@@ -22,8 +22,8 @@ type Pick = Option<usize>;
 
 fn launch_pick(target: Target, saved: Pick, explicit: impl Fn(&str) -> bool) -> Pick {
     match target {
-        Target::FrameGeneration if explicit("HAYT_METALFX_FG_EXPLICIT") => None,
-        Target::FrameGenerationClean if explicit("HAYT_METALFX_FG_CLEAN_EXPLICIT") => None,
+        Target::FrameGeneration if explicit("HAYT_METALFX_FG") => None,
+        Target::FrameGenerationClean if explicit("HAYT_METALFX_FG_CLEAN") => None,
         _ => saved,
     }
 }
@@ -31,8 +31,8 @@ fn launch_pick(target: Target, saved: Pick, explicit: impl Fn(&str) -> bool) -> 
 #[test]
 fn explicit_frame_options_override_only_their_own_saved_choice() {
     use Target::{FrameCounter, FrameGeneration, FrameGenerationClean};
-    let fg = |key: &str| key == "HAYT_METALFX_FG_EXPLICIT";
-    let clean = |key: &str| key == "HAYT_METALFX_FG_CLEAN_EXPLICIT";
+    let fg = |key: &str| key == "HAYT_METALFX_FG";
+    let clean = |key: &str| key == "HAYT_METALFX_FG_CLEAN";
     for saved in [None, Some(0), Some(1)] {
         assert_eq!(launch_pick(FrameGeneration, saved, fg), None);
         assert_eq!(launch_pick(FrameGeneration, saved, clean), saved);

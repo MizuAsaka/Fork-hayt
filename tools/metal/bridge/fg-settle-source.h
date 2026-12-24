@@ -15,7 +15,17 @@ static int fg_settle_mode(void)
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("HAYT_METALFX_FG_SETTLE");
-        mode = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "swap") ? 2 : 0;
+        if (e && !strcmp(e, "swap")) {
+            mode = 2;
+        }
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        else if (g_bridge_cfg_set) {
+            mode = g_bridge_cfg.fg_settle ? 1 : 0;
+        }
+#endif
+        else {
+            mode = !e ? 0 : !strcmp(e, "1") ? 1 : 0;
+        }
     }
     return mode;
 }

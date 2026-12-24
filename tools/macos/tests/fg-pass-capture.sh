@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 WINCC="${WINDOWS_CC:-$(command -v x86_64-w64-mingw32-gcc 2>/dev/null || echo /opt/homebrew/bin/x86_64-w64-mingw32-gcc)}"
 if [ -x "$WINCC" ]; then
-    sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" "$WINCC"
+    sh "$ROOT/tools/macos/build-metal-bridge.sh" "$TMP/out" "$WINCC"
 fi
 
 cat > "$TMP/fg_pass_test.m" <<'OBJC'

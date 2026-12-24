@@ -599,6 +599,12 @@ static NTSTATUS archive_stats(void *p)
     return 0;
 }
 
+static NTSTATUS configure_ct(void *p)
+{
+    hayt_bridge_cfg_apply((struct hayt_bridge_config *)p);
+    return 0;
+}
+
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     init_ct,
     nop_ct,
@@ -631,4 +637,5 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     vm_detach,
     host_memory,
     hdr_display,
+    configure_ct,
 };

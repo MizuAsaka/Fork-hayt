@@ -1,5 +1,5 @@
 #pragma once
-// Native ARM64 Wine 12 + ARM64EC bridge helpers for tools/macos/build-build-metal-bridge.sh.
+// Native ARM64 Wine 12 + ARM64EC bridge helpers for tools/macos/build-metal-bridge.sh.
 // Included inside the Objective-C translation unit after NTSTATUS, u64, and
 // stream opcode constants (K_PASS, K_END_PASS, K_BARRIER) are defined.
 

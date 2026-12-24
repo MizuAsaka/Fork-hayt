@@ -303,6 +303,7 @@ name = "hayt-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "serde",
  "tempfile",
  "thiserror",

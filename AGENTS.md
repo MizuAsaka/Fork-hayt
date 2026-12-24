@@ -132,8 +132,8 @@ To quit: the game's own menu, or close the window. If it hangs:
 ## If you change the code
 
 - Build: `tools/macos/hayt.sh --version` (it sets the compiler variables the build needs). After any change to
-  `tools/macos/build-build-metal-bridge.sh`, build the bridge again:
-  `sh tools/macos/build-build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
+  `tools/macos/build-metal-bridge.sh`, build the bridge again:
+  `sh tools/macos/build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
 - Do not run `cargo fmt` on whole crates: the tree is not rustfmt-clean and it would rewrite hundreds of files.
   Format only the lines you touch.
 - **Strict, in everything you write for this repository** (code, comments, docs, tests, commit messages, pull

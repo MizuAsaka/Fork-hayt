@@ -113,6 +113,8 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        let manifest = hayt_core::run_config::resolve_from_process(None).manifest_line();
+        tracing::info!("{manifest}");
     }
     // A title that relaunched itself: the old process must be gone first.
     hayt_hle::modules::lifecycle::wait_for_previous();

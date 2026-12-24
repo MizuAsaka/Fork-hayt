@@ -83,7 +83,7 @@ fi
 # A clean environment has neither a compiler cache nor a default FSR runtime.
 # Exercise cold bridge selection with a stub, without invoking a compiler.
 rm "$root/target/metal-arm64/aarch64-unix/hayt_metal.so"
-cat > "$root/tools/macos/build-build-metal-bridge.sh" <<'STUB'
+cat > "$root/tools/macos/build-metal-bridge.sh" <<'STUB'
 test "$2" = arm64ec-w64-mingw32-clang
 STUB
 case "$(run_repro HAYT_WINE_ARM64=1 HAYT_FSR4=1)" in

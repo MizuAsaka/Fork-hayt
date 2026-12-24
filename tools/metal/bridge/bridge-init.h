@@ -484,7 +484,14 @@ static int present_filter_mode = -1;
 static int present_filter(void)
 {
     if (present_filter_mode < 0) {
-        present_filter_mode = present_filter_env();
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            present_filter_mode = (int)g_bridge_cfg.present_filter;
+        } else
+#endif
+        {
+            present_filter_mode = present_filter_env();
+        }
         if (present_filter_mode) fprintf(stderr, "hayt_metal: present filter %s\n", present_filter_mode == 1 ? "linear" : "metalfx");
     }
     return present_filter_mode;

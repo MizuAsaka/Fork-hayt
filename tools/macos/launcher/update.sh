@@ -91,7 +91,7 @@ if [[ -d target/metal ]]; then
         fi
         flag=""
         if [[ $bridge == target/metal-speaker-trial ]]; then flag=--speaker-trial; fi
-        if (cd "$stage" && sh tools/macos/build-build-metal-bridge.sh "$bridge" "$(command -v x86_64-w64-mingw32-gcc)" "$flag"); then
+        if (cd "$stage" && sh tools/macos/build-metal-bridge.sh "$bridge" "$(command -v x86_64-w64-mingw32-gcc)" "$flag"); then
             stage_bridge "$bridge"
         elif [[ $bridge == target/metal ]]; then
             fail "The Metal bridge failed to build."
@@ -114,7 +114,7 @@ if [[ ! -L target && ! -L target/metal-fsr4 &&
       ! -L target/metal-fsr4/x86_64-unix && ! -L target/metal-fsr4/x86_64-windows &&
       -s target/metal-fsr4/x86_64-windows/hayt_metal.dll && -d $fsr/src ]]; then
     mkdir -p "$stage/target"
-    if (cd "$stage" && HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 sh tools/macos/build-build-metal-bridge.sh target/metal-fsr4 \
+    if (cd "$stage" && HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 sh tools/macos/build-metal-bridge.sh target/metal-fsr4 \
             "$(command -v x86_64-w64-mingw32-gcc)") >/dev/null 2>&1; then
         stage_bridge target/metal-fsr4
     else
@@ -131,7 +131,7 @@ if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-
     done
     if [[ -n $arm64_cc ]]; then
         mkdir -p "$stage/target"
-        if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-build-metal-bridge.sh target/metal-arm64 "$arm64_cc") >/dev/null 2>&1; then
+        if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-metal-bridge.sh target/metal-arm64 "$arm64_cc") >/dev/null 2>&1; then
             mkdir -p "$backup/target/metal-arm64/aarch64-unix" "$backup/target/metal-arm64/aarch64-windows" \
                      target/metal-arm64/aarch64-unix target/metal-arm64/aarch64-windows
             paths+=(target/metal-arm64/aarch64-unix/hayt_metal.so target/metal-arm64/aarch64-windows/hayt_metal.dll)
@@ -144,7 +144,7 @@ if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-
           ! -L target/metal-arm64-fsr4/aarch64-windows ]]; then
         mkdir -p "$stage/target"
         if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 \
-                sh tools/macos/build-build-metal-bridge.sh target/metal-arm64-fsr4 "$arm64_cc") >/dev/null 2>&1; then
+                sh tools/macos/build-metal-bridge.sh target/metal-arm64-fsr4 "$arm64_cc") >/dev/null 2>&1; then
             mkdir -p "$backup/target/metal-arm64-fsr4/aarch64-unix" "$backup/target/metal-arm64-fsr4/aarch64-windows" \
                      target/metal-arm64-fsr4/aarch64-unix target/metal-arm64-fsr4/aarch64-windows
             paths+=(target/metal-arm64-fsr4/aarch64-unix/hayt_metal.so target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll)

@@ -144,12 +144,12 @@ if [ "$passed" = 0 ]; then
     exit 1
 fi
 if [ -x "$cc" ]; then
-    HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-build-metal-bridge.sh" "$repo/target/metal-fsr4" "$cc"
+    HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-metal-bridge.sh" "$repo/target/metal-fsr4" "$cc"
     # The bridge reads this folder at run time: the launchers and the updater take it from here.
     printf '%s\n' "$root" > "$repo/target/metal-fsr4/fsr4-root"
 fi
 if [ -x "$arm64_cc" ] && { [ -d "$repo/target/metal-arm64" ] || [ -x "$repo/target/wine-arm64/bin/wine" ] || [ -x "$HOME/Library/Caches/hayt-macos-arm64/target/wine-arm64/bin/wine" ]; }; then
-    HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-build-metal-bridge.sh" "$repo/target/metal-arm64-fsr4" "$arm64_cc"
+    HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-metal-bridge.sh" "$repo/target/metal-arm64-fsr4" "$arm64_cc"
     printf '%s\n' "$root" > "$repo/target/metal-arm64-fsr4/fsr4-root"
 fi
 case " $modes " in *" lite-rg "*) ;; *) echo "fsr4: this is the port's v3.2 release, without the reduced-grid modes (lite-rg, full-rg) of v4.7" ;; esac

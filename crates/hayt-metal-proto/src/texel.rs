@@ -131,7 +131,7 @@ pub fn fold(
     }
     let start = offset - offset % u64::from(align);
     let gap = offset - start;
-    if gap % u64::from(element) != 0 {
+    if !gap.is_multiple_of(u64::from(element)) {
         return Err(Refused::Unaligned);
     }
     let misalign = gap / u64::from(element);
@@ -161,7 +161,7 @@ pub fn gap(offset: u64, element: u32, align: u32) -> Option<u32> {
         return None;
     }
     let gap = offset % u64::from(align);
-    if gap % u64::from(element) != 0 || gap / u64::from(element) > 0xff {
+    if !gap.is_multiple_of(u64::from(element)) || gap / u64::from(element) > 0xff {
         return None;
     }
     Some((gap / u64::from(element)) as u32)

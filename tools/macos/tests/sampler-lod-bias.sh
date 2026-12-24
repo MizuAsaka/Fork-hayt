@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-lod-bias.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" none >/dev/null
+HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-metal-bridge.sh" "$TMP/out" none >/dev/null
 
 {
     cat <<'HDR'
@@ -21,7 +21,7 @@ HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct sampler_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct sampler_args /p' "$ROOT/tools/macos/build-metal-bridge.sh"
     cat <<'OBJC'
 static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u; }
 

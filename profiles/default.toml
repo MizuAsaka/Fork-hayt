@@ -1,0 +1,10 @@
+name = "default"
+description = "Balanced Series S 1080p profile with stand-in lighting (safe across Apple 7-10)"
+
+[intent]
+console = "series-s"
+output = "1920x1080"
+upscaler = "metalfx"
+upscaler_mode = "balanced"
+frame_generation = true
+lighting = "0"

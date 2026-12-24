@@ -66,7 +66,8 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 40
+#include "bridge-config.h"
+#define ABI HAYT_BRIDGE_ABI_VERSION
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;

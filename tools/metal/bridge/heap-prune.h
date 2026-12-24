@@ -1,5 +1,5 @@
 // The bridge's heap pools' memory policy: empty heaps given back, the budget and the governor's target, and
-// how many empty heaps each pool keeps. Included by tools/macos/build-build-metal-bridge.sh where these stood.
+// how many empty heaps each pool keeps. Included by tools/macos/build-metal-bridge.sh where these stood.
 // Bytes of empty heaps given back since the start (the governor's line, entry 20).
 static _Atomic u64 pruned_bytes;
 static void prune_heap_pool_locked(NSMutableArray<id<MTLHeap>> *pool, NSUInteger keep)

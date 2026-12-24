@@ -22,7 +22,7 @@ Other memory sizes work but were not measured: results will differ. 16 GB Macs n
    Porting Toolkit `.dmg` left unopened in `~/Downloads`, llvm-mingw) and run `./setup.sh` (about an hour the first time).
 2. Build the native Metal bridge once into `target/metal`:
    ```bash
-   sh tools/macos/build-build-metal-bridge.sh target/metal /path/to/llvm-mingw/bin/x86_64-w64-mingw32-clang
+   sh tools/macos/build-metal-bridge.sh target/metal /path/to/llvm-mingw/bin/x86_64-w64-mingw32-clang
    ```
 3. Build the executable once, so a run does not spend its time compiling:
    ```bash

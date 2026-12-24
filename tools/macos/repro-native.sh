@@ -11,7 +11,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # capture code are compiled into the same library as the upscaler adapter.
 fsr_stale() {
     local input
-    for input in "$REPO/tools/macos/build-build-metal-bridge.sh" "$REPO/tools/macos/fsr4/build.sh" \
+    for input in "$REPO/tools/macos/build-metal-bridge.sh" "$REPO/tools/macos/fsr4/build.sh" \
                  "$REPO/tools/macos/fsr4/simd_kernels.py" "$REPO/tools/metal/fsr4"/* \
                  "$REPO/tools/metal/bridge"/dualsense*.m "$REPO/tools/metal/bridge"/*.h \
                  "$REPO/tools/metal/bridge/msc-worker.c" \
@@ -94,7 +94,7 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
     bridge_root="$REPO/target/$BRIDGE_DIR"
     if [ "$BRIDGE_DIR" = metal-arm64 ] && { [ ! -f "$bridge_root/$WIN_SUB/hayt_metal.dll" ] ||
        [ ! -f "$bridge_root/$UNIX_SUB/hayt_metal.so" ] ||
-       [ "$REPO/tools/macos/build-build-metal-bridge.sh" -nt "$bridge_root/$UNIX_SUB/hayt_metal.so" ] ||
+       [ "$REPO/tools/macos/build-metal-bridge.sh" -nt "$bridge_root/$UNIX_SUB/hayt_metal.so" ] ||
        [ "$REPO/tools/metal/bridge/arm64-wine.h" -nt "$bridge_root/$UNIX_SUB/hayt_metal.so" ]; }; then
         if [ -n "${HAYT_METAL_CC:-}" ]; then
             CC_WIN="$HAYT_METAL_CC"
@@ -107,7 +107,7 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
         else
             CC_WIN="arm64ec-w64-mingw32-clang"
         fi
-        HAYT_BRIDGE_ARCH=arm64 sh "$REPO/tools/macos/build-build-metal-bridge.sh" "$bridge_root" "$CC_WIN" || exit 1
+        HAYT_BRIDGE_ARCH=arm64 sh "$REPO/tools/macos/build-metal-bridge.sh" "$bridge_root" "$CC_WIN" || exit 1
     fi
     d HAYT_METAL_DLL "Z:$(echo "$REPO" | tr '/' '\\')\\target\\$BRIDGE_DIR\\$WIN_SUB\\hayt_metal.dll"
     d HAYT_METAL_DYLIB "$bridge_root/arm64-unix/hayt_metal.dylib"
@@ -128,7 +128,7 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
         fi
     fi
 else
-    BRIDGE_DIR="${BRIDGE_DIR:-metal}"                       # a folder under target/ made by tools/macos/build-build-metal-bridge.sh
+    BRIDGE_DIR="${BRIDGE_DIR:-metal}"                       # a folder under target/ made by tools/macos/build-metal-bridge.sh
     d HAYT_METAL_DLL "Z:$(echo "$REPO" | tr '/' '\\')\\target\\$BRIDGE_DIR\\x86_64-windows\\hayt_metal.dll"
     d HAYT_METAL_DYLIB "$REPO/target/$BRIDGE_DIR/arm64-unix/hayt_metal.dylib"
     export WINEDLLPATH="$REPO/target/$BRIDGE_DIR:${WINEDLLPATH:-}"

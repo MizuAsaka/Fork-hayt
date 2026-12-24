@@ -1,7 +1,7 @@
 // Inline Metal 4 FX (`MTL4FXTemporalScaler`, `MTL4FXSpatialScaler`,
 // `MTL4FXFrameInterpolator`) and native Metal 4 presentation (`present_mtl4_body`).
 //
-// Included by tools/macos/build-build-metal-bridge.sh between mtl4-cmd-state.h and
+// Included by tools/macos/build-metal-bridge.sh between mtl4-cmd-state.h and
 // mtl4-cmd-submit.h. All macOS 26+ APIs are guarded by HAYT_HAVE_MTL4FX and
 // @available(macOS 26.0, *) so both x86_64 and arm64 compile cleanly at 15.0.
 
@@ -62,8 +62,15 @@ static int present_when_done(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAYT_MTL4_PRESENT_WHEN_DONE");
-        on = e && strcmp(e, "1") == 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.mtl4_present_when_done != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_MTL4_PRESENT_WHEN_DONE");
+            on = e && strcmp(e, "1") == 0;
+        }
         if (on) fprintf(stderr, "hayt_metal: presents wait for their frame before they go to the GPU (HAYT_MTL4_PRESENT_WHEN_DONE)\n");
     }
     return on;

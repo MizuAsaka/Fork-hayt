@@ -28,7 +28,7 @@ cp tools/macos/repro-native.sh "$stage/tools/macos/"
 cp setup.sh .hayt-root "$live/"
 touch "$live/Hayt.app/old" "$live/tools/local" "$live/hayt.toml" "$live/target/save"
 if command -v x86_64-w64-mingw32-gcc >/dev/null; then
-    cp tools/macos/build-build-metal-bridge.sh "$stage/tools/macos/"
+    cp tools/macos/build-metal-bridge.sh "$stage/tools/macos/"
     mkdir -p "$stage/tools/metal/"{bridge,frame-replay,fg-projection}
     cp tools/metal/fg-projection/projected.h "$stage/tools/metal/fg-projection/"
     cp tools/metal/frame-replay/*capture.h "$stage/tools/metal/frame-replay/"

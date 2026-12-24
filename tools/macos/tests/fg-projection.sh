@@ -6,8 +6,8 @@ tmp=$(mktemp -d)
 trap 'rm -f "$tmp/test"; rmdir "$tmp"' EXIT
 {
     # The bridge compiler pre-includes this generated header.
-    sed -n "/^cat > .*hayt-family.h.*'HEADER'$/,/^HEADER$/ {/^cat >/d; /^HEADER$/!p; }" tools/macos/build-build-metal-bridge.sh
-    sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-build-metal-bridge.sh
+    sed -n "/^cat > .*hayt-family.h.*'HEADER'$/,/^HEADER$/ {/^cat >/d; /^HEADER$/!p; }" tools/macos/build-metal-bridge.sh
+    sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-metal-bridge.sh
     cat <<'TEST'
 #include <assert.h>
 #define OP(kind, words) ((u64)(kind) | ((u64)(words) << 16))

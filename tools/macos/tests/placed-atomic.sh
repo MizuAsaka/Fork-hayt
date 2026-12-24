@@ -31,7 +31,7 @@ static u64 hand_out(id obj) { abort(); }
 }
 @end
 OBJC
-    bridge="$root/tools/macos/build-build-metal-bridge.sh"
+    bridge="$root/tools/macos/build-metal-bridge.sh"
     sed -n '/^static int format_supports_shader_atomic(/,/^}/p
             /^static MTLTextureUsage sanitize_texture_usage(/,/^}/p
             /^struct placed_args {/,/^}/p' "$bridge"

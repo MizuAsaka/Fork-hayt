@@ -6,7 +6,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 for name in fg fg4; do
-    file="$ROOT/tools/macos/build-build-metal-bridge.sh"
+    file="$ROOT/tools/macos/build-metal-bridge.sh"
     if [ "$name" = fg4 ]; then file="$ROOT/tools/metal/bridge/mtl4-fx.h"; fi
     # A non-split interpolator must never inherit a split texture.
     grep -q 'e->ui_fmt == (u64)ui_fmt' "$file"

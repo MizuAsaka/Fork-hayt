@@ -1,5 +1,5 @@
 // The Metal layer on a window (make_layer), the FPS overlay's numbers (fill_fps_hud) and the present pipelines
-// (make_present_pipeline), moved out of tools/macos/build-build-metal-bridge.sh to keep that file under the repository's
+// (make_present_pipeline), moved out of tools/macos/build-metal-bridge.sh to keep that file under the repository's
 // 512 KiB limit.
 // Included once, at the same place, inside the bridge source.
 

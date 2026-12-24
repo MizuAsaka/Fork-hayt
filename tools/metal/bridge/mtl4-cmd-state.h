@@ -2,7 +2,7 @@
 // fault circuit breaker, disjoint blit hazard tracking, RT descriptors,
 // cross-queue interop helpers, and MTL4CounterHeap GPU timestamp pool.
 //
-// Included by tools/macos/build-build-metal-bridge.sh before submit(). All macOS 26+ APIs
+// Included by tools/macos/build-metal-bridge.sh before submit(). All macOS 26+ APIs
 // are guarded by HAYT_HAVE_MTL4 and @available(macOS 26.0, *) so both
 // -arch x86_64 and -arch arm64 compile cleanly at -mmacosx-version-min=15.0.
 
@@ -83,8 +83,15 @@ static int mtl4_fg_async_q_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAYT_MTL4_FG_ASYNC_Q");
-        on = (e && !strcmp(e, "1")) ? 1 : 0;
+#ifdef HAYT_BRIDGE_CONFIG_VERSION
+        if (g_bridge_cfg_set) {
+            on = g_bridge_cfg.mtl4_fg_async_q != 0 ? 1 : 0;
+        } else
+#endif
+        {
+            const char *e = getenv("HAYT_MTL4_FG_ASYNC_Q");
+            on = (e && !strcmp(e, "1")) ? 1 : 0;
+        }
     }
     return on;
 }

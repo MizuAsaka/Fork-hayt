@@ -685,7 +685,7 @@ Fixes that depend on the chip are marked by Apple GPU family (M1 is 7, M2 is 8, 
 
 | Symptom | Try |
 |---|---|
-| Input stops right after an update, or the mouse does nothing | Build the Metal bridge again (`sh tools/macos/build-build-metal-bridge.sh target/metal <mingw compiler>`). A bridge older than the program reads the wrong fields |
+| Input stops right after an update, or the mouse does nothing | Build the Metal bridge again (`sh tools/macos/build-metal-bridge.sh target/metal <mingw compiler>`). A bridge older than the program reads the wrong fields |
 | A crash some seconds into the start after an update | The same: rebuild the bridge |
 | Skin or other surfaces in one flat colour, `BCPack requests fail` in the log | The BCPack tables did not load: unset `HAYT_BCPACK_TABLES`, or check the file it names (section 6) |
 | Very slow first minutes | The in-game `Pipelines` row shows pending Metal pipelines. This queue can grow as you encounter new scenes, even after the shader pack scan finishes. |

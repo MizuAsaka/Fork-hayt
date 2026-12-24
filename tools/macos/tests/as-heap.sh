@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/hayt-as-heap.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/out" none >/dev/null
+HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-metal-bridge.sh" "$TMP/out" none >/dev/null
 
 {
     cat <<'HDR'
@@ -20,7 +20,7 @@ HAYT_BRIDGE_ARCH=arm64 sh "$ROOT/tools/macos/build-build-metal-bridge.sh" "$TMP/
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct structure_args /p' "$ROOT/tools/macos/build-build-metal-bridge.sh"
+    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct structure_args /p' "$ROOT/tools/macos/build-metal-bridge.sh"
     sed -n '/^struct memory_args /p' "$ROOT/tools/metal/bridge/heap-pools.h"
     cat <<'OBJC'
 int main(int argc, char **argv) {

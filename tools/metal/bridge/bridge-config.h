@@ -1,0 +1,68 @@
+// Typed resolved Metal bridge configuration matching crates/hayt-metal-proto/src/config.rs.
+// Passed once after Call::Init via Call::Configure (entry 31, ABI 41).
+// Verified byte-for-byte by tools/tests/bridge-abi-parity.sh.
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#define HAYT_BRIDGE_ABI_VERSION 41u
+#define HAYT_BRIDGE_CONFIG_VERSION 1u
+
+struct hayt_bridge_config {
+    uint64_t version;
+    uint64_t size_bytes;
+    uint64_t ok;
+    uint64_t flags;
+    uint64_t metal4_cmd;
+    uint64_t mtl4_fx;
+    uint64_t mtl4_compiler;
+    uint64_t mtl4_blit_coalesce;
+    uint64_t mtl4_fg_async_q;
+    uint64_t mtl4_present_when_done;
+    uint64_t mtl4_reset_after_stall;
+    uint64_t fg_enabled;
+    uint64_t fg_settle;
+    uint64_t fg_scene;
+    uint64_t fg_hitch_skip;
+    uint64_t fg_ui_split;
+    uint64_t fg_spacing;
+    uint64_t fg_flow_div;
+    uint64_t hdr_enabled;
+    uint64_t wire_overlay;
+    uint64_t wire_overlay_once;
+    uint64_t wire_overlay_spread;
+    uint64_t target_evict_any;
+    uint64_t governor;
+    uint64_t buf_heap_mb;
+    uint64_t tex_heap_mb;
+    uint64_t kept_mips_mb;
+    uint64_t rt_positions_mb;
+    uint64_t rt_top_refit;
+    uint64_t present_filter;
+    uint64_t residency_part;
+    uint64_t residency_detach;
+    uint64_t no_app_nap;
+    uint64_t visual_shot_enabled;
+    uint64_t reserved[4];
+};
+
+_Static_assert(sizeof(struct hayt_bridge_config) == 38 * sizeof(uint64_t),
+               "hayt_bridge_config ABI size mismatch");
+
+static struct hayt_bridge_config g_bridge_cfg;
+static int g_bridge_cfg_set = 0;
+
+static inline int hayt_bridge_cfg_apply(struct hayt_bridge_config *cfg)
+{
+    if (!cfg || cfg->version != HAYT_BRIDGE_CONFIG_VERSION
+        || cfg->size_bytes != sizeof(struct hayt_bridge_config)) {
+        if (cfg) cfg->ok = 0;
+        return 0;
+    }
+    memcpy(&g_bridge_cfg, cfg, sizeof(g_bridge_cfg));
+    g_bridge_cfg_set = 1;
+    cfg->ok = 1;
+    return 1;
+}

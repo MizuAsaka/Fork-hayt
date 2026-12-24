@@ -1,5 +1,5 @@
 //! mac: the calls into `hayt_metal.so`, the unix side of the Metal
-//! backend (built with the stub DLL by tools/macos/build-build-metal-bridge.sh).
+//! backend (built with the stub DLL by tools/macos/build-metal-bridge.sh).
 //!
 //! Wine loads the stub `hayt_metal.dll` as a builtin DLL and binds the
 //! library to it, when the library's folder is on `WINEDLLPATH`. The stub
@@ -20,8 +20,8 @@ use std::ffi::c_void;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 
 /// The library's version of the entries, structs and stream commands;
-/// raised with any change (tools/macos/build-build-metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 40;
+/// raised with any change (tools/metal/bridge/bridge-config.h has the same).
+pub(crate) const ABI: u64 = hayt_metal_proto::config::BRIDGE_ABI_VERSION;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +59,7 @@ pub(crate) enum Call {
     VmDetach = 28,
     HostMemory = 29,
     HdrDisplay = 30,
+    Configure = 31,
 }
 
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
@@ -167,7 +168,7 @@ pub(crate) struct RtDesc {
 /// `panel`'s: one of the layer's own panels to draw over every picture
 /// presented, or an option changed while the title runs
 /// (`crate::overlay::mac`, `crate::live`; the entry's comment in
-/// tools/macos/build-build-metal-bridge.sh says what each `op` reads).
+/// tools/macos/build-metal-bridge.sh says what each `op` reads).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct PanelArgs {
@@ -781,7 +782,7 @@ impl Bridge {
             .ok_or_else(|| {
                 let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
                 format!(
-                    "arm64-unix/hayt_metal.dylib not found (tried: {}; set HAYT_METAL_DYLIB or rebuild tools/macos/build-build-metal-bridge.sh)",
+                    "arm64-unix/hayt_metal.dylib not found (tried: {}; set HAYT_METAL_DYLIB or rebuild tools/macos/build-metal-bridge.sh)",
                     tried.join(", ")
                 )
             })?;

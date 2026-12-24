@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-bridge="$root/tools/macos/build-build-metal-bridge.sh"
+bridge="$root/tools/macos/build-metal-bridge.sh"
 source_dir="$root/tools/metal/frame-replay"
 binary="$root/target/frame-replay"
 rebuild=0

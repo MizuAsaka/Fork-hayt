@@ -13,7 +13,7 @@ test "$(shasum -a 256 < "$cache" | cut -d' ' -f1)" = e073d4e55f0ea3d7a8878c3fabc
 optimized="$work/uniform"
 {
     printf '%s\n' '#import <Foundation/Foundation.h>' '#include <dlfcn.h>' 'typedef uint64_t u64;'
-    sed -n '/^#define ONLY_CACHED /p; /^#define ABI /p; /^struct init_args /p; /^struct pipeline_args /p; /^struct release_args /p' "$root/tools/macos/build-build-metal-bridge.sh"
+    sed -n '/^#define ONLY_CACHED /p; /^#define ABI /p; /^struct init_args /p; /^struct pipeline_args /p; /^struct release_args /p' "$root/tools/macos/build-metal-bridge.sh"
     cat <<'OBJC'
 int main(int argc, char **argv) {
     @autoreleasepool {

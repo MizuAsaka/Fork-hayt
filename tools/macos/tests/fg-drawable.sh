@@ -22,7 +22,7 @@ trap 'rm -f "$work/check"; rmdir "$work"' EXIT
 typedef unsigned long long u64;
 static uint64_t now_ns(void) { return 42; }
 OBJC
-    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/macos/build-build-metal-bridge.sh
+    sed -n '/^static BOOL fg_drawable_fallback(void)/,/^}/p' tools/macos/build-metal-bridge.sh
     cat <<'OBJC'
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
 OBJC
     sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable) {$/ {
         /^        if (!drawable) {$/!p
-    }' tools/macos/build-build-metal-bridge.sh
+    }' tools/macos/build-metal-bridge.sh
     cat <<'OBJC'
             BOOL rescue = enabled && want_fg && layer.first && !layer.second;
             assert(layer.calls == (want_fg ? 2 : 1));

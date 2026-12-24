@@ -21,6 +21,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+pub mod config;
 pub mod native;
 pub mod registry;
 

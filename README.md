@@ -106,7 +106,7 @@ leaves Metal pipeline creation to gameplay.
 When updating an existing build, rebuild the bridge for ABI 32 before running.
 
 ```sh
-sh tools/macos/build-build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+sh tools/macos/build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
 ```
 
 ## Tune before you play

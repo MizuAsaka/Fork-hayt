@@ -1,0 +1,29 @@
+name = "seriesx-1440p-high-rt"
+description = "Series X 1440p RT with validated High title settings (reflections, GI, RT shadows, 1024x512 water)"
+
+[intent]
+console = "series-x"
+output = "2560x1440"
+virtual_4k_ui = true
+upscaler = "metalfx"
+upscaler_mode = "balanced"
+frame_generation = true
+lighting = "1"
+
+[title_set]
+reflection_quality = "2"
+global_illumination_quality = "2"
+rt_directional_shadows = "2"
+water_reflection_res_x = "1024"
+water_reflection_res_y = "512"
+
+[experimental_overrides]
+HAYT_SHADER_CLEAN_PASSES = "223"
+HAYT_METALFX_CALM = "0.8"
+HAYT_METALFX_CALM_EDGES = "1"
+HAYT_METALFX_RIM = "1"
+HAYT_METALFX_SOFT_LIGHT = "1"
+HAYT_WIRE_OVERLAY = "1"
+HAYT_WIRE_OVERLAY_ONCE = "1"
+HAYT_WIRE_OVERLAY_SPREAD = "1"
+HAYT_MTL4_FG_ASYNC_Q = "1"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds Hayt's ARM64 native Metal bridge (tools/metal/bridge/bridge.m):
-#   sh tools/macos/build-build-metal-bridge.sh OUTPUT_DIR [ARM64EC_CC|none]
+#   sh tools/macos/build-metal-bridge.sh OUTPUT_DIR [ARM64EC_CC|none]
 # Writes:
 #   OUTPUT_DIR/aarch64-unix/hayt_metal.so
 #   OUTPUT_DIR/arm64-unix/hayt_metal.dylib

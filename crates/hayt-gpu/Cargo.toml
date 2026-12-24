@@ -12,6 +12,7 @@ blake3.workspace = true
 miniz_oxide.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
+hayt-core.workspace = true
 hayt-formats.workspace = true
 hayt-shader = { workspace = true, features = ["host"] }
 hayt-metal-proto = { path = "../hayt-metal-proto" }
@@ -40,7 +41,6 @@ mimalloc = ["dep:mimalloc"]
 workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-hayt-core.workspace = true
 hayt-pipeline.workspace = true
 
 [target.'cfg(windows)'.dependencies]
