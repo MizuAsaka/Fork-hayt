@@ -504,7 +504,7 @@ static id mtl4_get_frame_interpolator(
     if (internal_prev) {
         if (@available(macOS 27.0, *)) {
             if ([d respondsToSelector:@selector(setRequiresPrevColorTexture:)]) {
-                d.requiresPrevColorTexture = NO;
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(d, @selector(setRequiresPrevColorTexture:), NO);
                 eff_int = 1;
             }
         }
@@ -520,7 +520,7 @@ static id mtl4_get_frame_interpolator(
         if (eff_int) {
             if (@available(macOS 27.0, *)) {
                 if ([d respondsToSelector:@selector(setRequiresPrevColorTexture:)])
-                    d.requiresPrevColorTexture = YES;
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(d, @selector(setRequiresPrevColorTexture:), YES);
             }
             eff_int = 0;
         }

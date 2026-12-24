@@ -335,31 +335,37 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/smoke.m" -o "$TMP/smoke"
 
-HAYT_METAL4_CMD=1 HAYT_METAL_GPU_TIMES=1 HAYT_METAL_NO_CACHE=1 \
-    "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/smoke.log" 2>&1 || {
-    cat "$TMP/smoke.log"
-    exit 1
-}
+gpu_fam=$("$TMP/out/gpu-family" 2>/dev/null || echo 0)
+macos_major=$(sw_vers -productVersion | cut -d. -f1)
+if [ "${gpu_fam:-0}" -ge 1007 ] && [ "${macos_major:-0}" -ge 26 ]; then
+    HAYT_METAL4_CMD=1 HAYT_METAL_GPU_TIMES=1 HAYT_METAL_NO_CACHE=1 \
+        "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/smoke.log" 2>&1 || {
+        cat "$TMP/smoke.log"
+        exit 1
+    }
 
-grep '^software TLAS sizes:' "$TMP/smoke.log" || true
-grep -q 'Metal 4 command path active' "$TMP/smoke.log"
-if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/smoke.log"; then
-    cat "$TMP/smoke.log"
-    exit 1
-fi
+    grep '^software TLAS sizes:' "$TMP/smoke.log" || true
+    grep -q 'Metal 4 command path active' "$TMP/smoke.log"
+    if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/smoke.log"; then
+        cat "$TMP/smoke.log"
+        exit 1
+    fi
 
-# 4. Live Metal 4 queue-replacement test (HAYT_MTL4_TEST_QUEUE_REPLACE=1).
-HAYT_METAL4_CMD=1 HAYT_MTL4_TEST_QUEUE_REPLACE=1 HAYT_METAL_NO_CACHE=1 \
-    "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/recover.log" 2>&1 || {
-    cat "$TMP/recover.log"
-    exit 1
-}
+    # 4. Live Metal 4 queue-replacement test (HAYT_MTL4_TEST_QUEUE_REPLACE=1).
+    HAYT_METAL4_CMD=1 HAYT_MTL4_TEST_QUEUE_REPLACE=1 HAYT_METAL_NO_CACHE=1 \
+        "$TMP/smoke" "$TMP/out/arm64-unix/hayt_metal.dylib" > "$TMP/recover.log" 2>&1 || {
+        cat "$TMP/recover.log"
+        exit 1
+    }
 
-grep -q 'mtl4 replaced command queue #1 (reason=test-replace, at_serial=1, probe=ran)' "$TMP/recover.log"
-grep -qE 'gen=2 probe_ms=[0-9]+ ev=[0-9]+->[0-9]+/[0-9]+ xev=[0-9]+->[0-9]+/[0-9]+' "$TMP/recover.log"
-if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/recover.log"; then
-    cat "$TMP/recover.log"
-    exit 1
+    grep -q 'mtl4 replaced command queue #1 (reason=test-replace, at_serial=1, probe=ran)' "$TMP/recover.log"
+    grep -qE 'gen=2 probe_ms=[0-9]+ ev=[0-9]+->[0-9]+/[0-9]+ xev=[0-9]+->[0-9]+/[0-9]+' "$TMP/recover.log"
+    if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/recover.log"; then
+        cat "$TMP/recover.log"
+        exit 1
+    fi
+else
+    echo "mtl4-cmd.sh: no Metal 4 GPU device (gpu_fam=${gpu_fam:-0}, macos=${macos_major:-0}); skipping live GPU smoke (build + recovery logic still verified)"
 fi
 
 # 5. Deterministic stale-generation fault filtering test (retired-queue callbacks must not cascade).

@@ -42,7 +42,6 @@ int main(int argc, char **argv)
 
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
-        assert(device != nil);
 
         NSString *inside = [@(repo_dir) stringByAppendingPathComponent:@"target/should-not-write"];
         assert(!external_cache_path(inside));
@@ -77,6 +76,10 @@ int main(int argc, char **argv)
         assert(compiler_xpc_default_jobs(16, 64ull << 30, 51ull << 30, 0) == 8);
         assert(compiler_xpc_default_jobs(16, 64ull << 30, 51ull << 30, 1) == 12);
 
+        if (!device) {
+            puts("archive-batch: no Metal device; path and XPC checks passed, skipping GPU archive tests");
+            return 0;
+        }
         NSError *err = nil;
         id<MTLLibrary> lib = [device newLibraryWithSource:@"kernel void basic() {}\nkernel void basic2(device int *a [[buffer(0)]]) { a[0] = 1; }\n" options:nil error:&err];
         assert(lib != nil);

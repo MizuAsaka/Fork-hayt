@@ -39,7 +39,11 @@ jobs:
         run: cargo test --workspace --exclude hayt-gpu --locked
       - name: Clean-room benchmark suite unit tests
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/bench -p "test_*.py" -v
+      - name: Install MinGW-w64 for Windows cross-check
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
       - name: Windows runtime cross-compilation check
+        env:
+          AR_x86_64_pc_windows_gnullvm: x86_64-w64-mingw32-ar
         run: cargo check --workspace --target x86_64-pc-windows-gnullvm
 
   macos:

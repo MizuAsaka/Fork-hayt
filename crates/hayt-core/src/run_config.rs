@@ -358,6 +358,56 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_TITLE_SET", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_APP", category: SettingCategory::UserIntent, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_APP_NAME", category: SettingCategory::UserIntent, default_value: "Hayt", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ULTRAWIDE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_ASPECT_16_9", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_FIDELITYFX_METALFX", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_CLEAN", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_FPS_OVERLAY", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_HUD_SCALE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DEPTH_OF_FIELD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HEAT_HAZE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_VIGNETTE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DARK_EDGES", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ALPHA_LIGHT", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_AMBIENT", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_KEYS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PROMPTS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SETTINGS_MENU", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HOST_PADS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_ONE_PAD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PAD_RUMBLE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_STICK_DEADZONE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_STEER_RAMP", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MOUSE_DEADZONE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MOUSE_PAD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MOUSE_SENS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_ADAPTIVE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_AUDIO", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_AUDIO_MODE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_BOOST", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_BRAKE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_CONTROLLER_SPEAKER", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_EARLY_BRAKE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_EFFECTS", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_FEEDBACK", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_GAIN", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_GRIP", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_LIGHT_MODE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_MAP", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_NOTCH", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_PULSES", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_RESISTANCE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SCANNER", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SPEAKER", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SPEAKER_LEVEL", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SPEED_LIMITER", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SPLIT", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_SWIPES", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_TOUCHPAD", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_TRACE", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_TRIGGER", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_USB_DETAIL", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DUALSENSE_USB_VOLUME", category: SettingCategory::UserIntent, default_value: "", affects_shader_cache: false },
 
     // 2. Hardware Policy
     SettingSpec { key: "HAYT_METAL_MTL4_COMPILER", category: SettingCategory::HardwarePolicy, default_value: "1", affects_shader_cache: false },
@@ -479,6 +529,31 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_AMBIENT_NOISE_MOVES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_AMBIENT_SMOOTH", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SAVES_FOLDER", category: SettingCategory::DiagnosticOrExperimental, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUPPORT_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_BUDGET_GB", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_HITCH_MS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_NO_CACHE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_TEX_MIP_DROP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_INIT_PROBE_RAYS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PREWARM", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PREWARM_WINDOW", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PREWARM_FORCE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PREBUILD_COMPUTE_ONLY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MSC_LIB", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LLVM_MINGW", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CONFIG", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_REPO_ROOT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WINE_ARM64", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WINE_RUNTIME", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_BVH_BRANCH", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_COMPUTE_PACK", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DIAGNOSTICS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_RAYS_PLUS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_RAY_SKIP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WAIT_FOR_CULL", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SHADER_REPLACE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SHADER_REPLACE_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SKIP_LAUNCHER_BUILD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
 ];
 
 /// One resolved setting value with category and provenance.
@@ -1394,5 +1469,30 @@ mod tests {
         assert!(!r.has_conflicts());
         assert_eq!(r.get("HAYT_PROFILE"), "seriesx-1440p-rt");
         assert_eq!(r.get("HAYT_CPU_PROFILE"), "/tmp/cpu.txt");
+    }
+
+    #[test]
+    fn ultrawide_and_launcher_switches_pass_strict_without_conflicts() {
+        let mut seen = BTreeSet::new();
+        for spec in REGISTRY {
+            assert!(seen.insert(spec.key), "duplicate REGISTRY key: {}", spec.key);
+        }
+        let mut env = BTreeMap::new();
+        env.insert("HAYT_ULTRAWIDE".to_owned(), "1".to_owned());
+        env.insert("HAYT_OUTPUT".to_owned(), "3440x1440".to_owned());
+        env.insert("HAYT_METAL_ASPECT_16_9".to_owned(), "0".to_owned());
+        env.insert("HAYT_METAL_HUD_SCALE".to_owned(), "0.9".to_owned());
+        env.insert("HAYT_DUALSENSE_ADAPTIVE".to_owned(), "1".to_owned());
+        let r = resolve(&ResolveInput {
+            host: HostCaps::default(),
+            explicit_env: env,
+            ..Default::default()
+        });
+        assert!(!r.has_conflicts(), "unexpected conflicts: {:?}", r.diagnostics);
+        assert_eq!(r.get("HAYT_ULTRAWIDE"), "1");
+        assert_eq!(r.get("HAYT_OUTPUT"), "3440x1440");
+        assert_eq!(r.get("HAYT_METAL_ASPECT_16_9"), "0");
+        assert_eq!(r.get("HAYT_METAL_HUD_SCALE"), "0.9");
+        assert_eq!(r.get("HAYT_DUALSENSE_ADAPTIVE"), "1");
     }
 }

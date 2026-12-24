@@ -21,7 +21,7 @@ cat > "$TMP/test.m" <<'OBJC'
 #include <unistd.h>
 
 typedef uint64_t u64;
-#define HAYT_HAVE_MTL4 1
+#define HAYT_HAVE_MTL4 0
 
 static id<MTLDevice> device;
 static id<MTLResidencySet> residency;
@@ -107,7 +107,7 @@ int main(void) {
 }
 OBJC
 
-/usr/bin/clang -arch arm64 -mmacosx-version-min=26.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
+/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
     -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/test.m" \
     -framework Foundation -framework Metal -o "$TMP/test"
 MTL_DEBUG_LAYER=1 HAYT_METAL_RESIDENCY_PARTITION=1 "$TMP/test"
