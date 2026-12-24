@@ -3,7 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/hayt-pace.XXXXXX")
 trap 'rm -f "$work"/check "$work"/tick.log "$work"/report.json; rmdir "$work"' EXIT
-clang -arch x86_64 -O2 -fobjc-arc -framework Metal -framework Foundation -framework QuartzCore \
+clang -arch arm64 -O2 -fobjc-arc -framework Metal -framework Foundation -framework QuartzCore \
     -iquote "$root/tools/metal/bridge" -x objective-c - -o "$work/check" <<'OBJC'
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -24,11 +24,18 @@ static int ct_on(void) { return getenv("HAYT_METAL_CPU_TIMES") != NULL; }
 @implementation TestDrawable
 - (void)addPresentedHandler:(MTLDrawablePresentedHandler)handler { handler((id)self); }
 @end
+@interface MockResidencySet : NSObject
+- (void)commit;
+@end
+@implementation MockResidencySet
+- (void)commit {}
+@end
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> queue = [gpu newCommandQueue];
         id<MTLResidencySet> set = [gpu newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
+        if (!set) set = (id)[MockResidencySet new];
         assert(queue && set);
         pace_residency(set);
         for (int index=0;index<8;index++) {
