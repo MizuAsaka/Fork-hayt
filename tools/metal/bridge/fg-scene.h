@@ -33,7 +33,7 @@ static BOOL fg_scene_on(void)
     static int on = -1;
     if (on < 0) { const char *e = getenv("WINMAC_METALFX_FG_SCENE"); on = !e || strcmp(e, "0") != 0; }
     if (!on || fg_scene_failed || !fg_scene_out.pq || !mfx_fg_enabled || !fg_project_enabled || fg_project_failed
-        || fg_settle_mode() != 1 || !fg_settle_pso || fg_split_refusals >= 8) return NO;
+        || fg_settle_mode() != 1 || !fg_settle_pso) return NO;
     if (!fg_scene_pso) {
         NSError *e = nil;
         id<MTLFunction> f = [[device newLibraryWithSource:FG_SCENE_SOURCE options:nil error:&e] newFunctionWithName:@"wmScene"];

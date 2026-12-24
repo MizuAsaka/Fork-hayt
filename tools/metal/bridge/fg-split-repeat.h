@@ -5,6 +5,10 @@
 // A split picture whose HUD MetalFX cannot take has only the projection. After eight refusals in a row it is given to
 // MetalFX whole, HUD included, as without the split.
 static unsigned fg_split_refusals;
+static void fg_split_refusals_reset(void)
+{
+    fg_split_refusals = 0;
+}
 static void fg_split_refused(BOOL asked, BOOL projected)
 {
     if (projected) fg_split_refusals = 0;

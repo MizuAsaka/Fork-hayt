@@ -1224,6 +1224,7 @@ static BOOL present_mtl4_body_impl(
                                 cur_c, prev_c, src, out_c, fg_depth_r32f, fg_motion_snap,
                                 mv_sx, mv_sy, fov_d, fg_snap_depth_rev != 0, reset_fg, fg_retain, fg_async, settle, unsplit, layered);
                             BOOL repeated = !projected && ((split && !mfx_split) || (unsplit && fg_split_refusals < 8));
+                            if (reset_fg) fg_split_refusals_reset();
                             fg_split_refused(((split && !mfx_split) || unsplit) && !reset_fg && !risky, projected);
                             fg_made_note(projected ? FG_MADE_HERE : repeated ? FG_MADE_REPEATED : FG_MADE_METALFX);
                             if (repeated) {
