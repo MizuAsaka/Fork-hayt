@@ -213,6 +213,19 @@ struct CommunityTests {
         precondition(decoded.isNew(now: decoded.created!.addingTimeInterval(86400)))
         precondition(!decoded.isNew(now: decoded.created!.addingTimeInterval(5 * 86400)))
 
+        // Local folder/path switches (_DIR/_PATH) survive applying shared and saved configs (#640).
+        var withPaths = mine
+        withPaths.extra["WINMAC_DATA_DIR"] = "/opt/local/data"
+        withPaths.extra["WINMAC_SHADERS_DIR"] = "/opt/local/shaders"
+        let appliedPaths = ConfigMapping.apply(m5.switches, to: withPaths)
+        precondition(appliedPaths.extra["WINMAC_DATA_DIR"] == "/opt/local/data"
+                     && appliedPaths.extra["WINMAC_SHADERS_DIR"] == "/opt/local/shaders",
+                     "shared config apply must keep local _DIR/_PATH switches")
+        let savedPaths = SavedConfig(name: "Saved", from: applied).apply(to: withPaths)
+        precondition(savedPaths.extra["WINMAC_DATA_DIR"] == "/opt/local/data"
+                     && savedPaths.extra["WINMAC_SHADERS_DIR"] == "/opt/local/shaders",
+                     "saved config apply must keep local _DIR/_PATH switches")
+
         print("Community tests passed")
     }
 }
