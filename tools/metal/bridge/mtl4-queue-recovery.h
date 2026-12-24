@@ -10,7 +10,7 @@
 #ifndef RES_BUCKET_MAX
 static inline void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
 {
-    if (residency && !detach_on()) [q addResidencySet:residency];
+    if (residency) [q addResidencySet:residency];
 }
 #endif
 
@@ -154,15 +154,27 @@ static void mtl4_recovery_init(void) API_AVAILABLE(macos(26.0))
                                          options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     if (mtl4_mark_buf) {
         memset(mtl4_mark_buf.contents, 0, 256);
+#ifdef RES_BUCKET_STATIC
+        make_resident_in(mtl4_mark_buf, RES_BUCKET_STATIC);
+#else
         make_resident(mtl4_mark_buf);
+#endif
     }
     if (mtl4_mark_src) {
         memset(mtl4_mark_src.contents, 0, (size_t)(MTL4_CMD_RING * sizeof(u64)));
+#ifdef RES_BUCKET_STATIC
+        make_resident_in(mtl4_mark_src, RES_BUCKET_STATIC);
+#else
         make_resident(mtl4_mark_src);
+#endif
     }
     if (mtl4_probe_src) {
         memset(mtl4_probe_src.contents, 0, 32);
+#ifdef RES_BUCKET_STATIC
+        make_resident_in(mtl4_probe_src, RES_BUCKET_STATIC);
+#else
         make_resident(mtl4_probe_src);
+#endif
     }
 }
 
@@ -351,7 +363,7 @@ static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fata
     }
 
     if (mtl4_queue) {
-        if (residency && !detach_on()) [(id<MTL4CommandQueue>)mtl4_queue removeResidencySet:residency];
+        residency_detach_m4_queue((id<MTL4CommandQueue>)mtl4_queue);
         if (mtl4_retired_queues) [mtl4_retired_queues addObject:mtl4_queue];
     }
     mtl4_queue = new_q;
@@ -481,7 +493,7 @@ static void mtl4_check_disp_queue_health_locked(
     if (dp >= 2 && mtl4_disp_ev && mtl4_disp_val > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = mtl4_disp_val;
     pthread_mutex_lock(&mtl4_disp_commit_lock);
     if (*disp_q_slot) {
-        if (residency && !detach_on()) [(id<MTL4CommandQueue>)*disp_q_slot removeResidencySet:residency];
+        residency_detach_m4_queue((id<MTL4CommandQueue>)*disp_q_slot);
         if (mtl4_retired_queues) [mtl4_retired_queues addObject:*disp_q_slot];
     }
     *disp_q_slot = new_dq;

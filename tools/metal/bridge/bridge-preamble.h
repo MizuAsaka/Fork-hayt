@@ -432,6 +432,7 @@ static int native_lod_bias_on(void)
 
 static int mtl4_cmd_active(void);
 static void mtl4_cmd_init(void);
+static void mtl4_atexit_cleanup(void);
 static int mtl4_fx_enabled(void);
 static void mtl4_fg_project_release(void);
 static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb);

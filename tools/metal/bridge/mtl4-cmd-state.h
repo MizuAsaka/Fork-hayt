@@ -966,7 +966,8 @@ static void mtl4_fx_init(void);
 
 static void mtl4_atexit_cleanup(void)
 {
-    if (atomic_load(&mtl4_gpu_halted)) mtl4_wake_all_waiters();
+    atomic_store(&mtl4_gpu_halted, 1);
+    mtl4_wake_all_waiters();
     mtl4_release_residency_on_halt();
 }
 
@@ -1044,7 +1045,6 @@ static void mtl4_cmd_init(void)
         mtl4_recovery_init();
         mtl4_fx_init();
         mtl4_cmd_is_active = 1;
-        atexit(mtl4_atexit_cleanup);
         fprintf(stderr, "hayt_metal: Metal 4 command path active (HAYT_METAL4_CMD=1, ring=%d, tbdr=%d, coalesce=%d, gpu_times=%d, fx4=%d, fg_async_q=%d, recovery=%d, trail=%d)\n",
                 MTL4_CMD_RING, mtl4_tbdr_pipe_on(), mtl4_blit_coalesce_mode(), gt_env_level(), mtl4_fx_enabled(),
                 mtl4_fg_async_q_on(), mtl4_queue_recovery_on(), mtl4_gpu_trail_on());
@@ -1054,6 +1054,14 @@ static void mtl4_cmd_init(void)
 }
 
 #else
+
+static void mtl4_atexit_cleanup(void)
+{
+    if (@available(macOS 15.0, *)) {
+        if (queue) residency_detach_m3_queue(queue);
+    }
+    residency_end_all_on_halt();
+}
 
 static int mtl4_cmd_active(void) { return 0; }
 static void mtl4_cmd_init(void) {}

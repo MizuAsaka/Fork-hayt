@@ -34,6 +34,9 @@ sh tools/tests/config-resolver.sh
 step "Clean-room benchmark suite unit tests"
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/bench -p "test_*.py" -v
 
+step "Bailout-safe live smoke harness self-tests"
+PYTHONDONTWRITEBYTECODE=1 python3 tools/tests/live-smoke.py --self-test
+
 step "Swift launcher unit test suites (BindingTests, Updates, CommunityTests, Launcher)"
 swiftc tools/macos/launcher/Bindings.swift tools/macos/tests/BindingTests.swift -o "$TMP/binding-tests"
 "$TMP/binding-tests"

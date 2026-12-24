@@ -428,7 +428,7 @@ if (( has_crossarch )); then
 else
   say "configuring FEX Wine prefix (target/wineprefix-arm64-play)"
   configure_prefix "$ROOT/target/wineprefix-arm64-play" "xtajit64.dll"
-  warn "FEX is ready now. To upgrade to Apple CrossArchitecture.framework later, download Game Porting Toolkit 4.0 beta 4+ from https://developer.apple.com/download/all/?q=game%20porting%20toolkit into ~/Downloads and re-run tools/macos/setup-arm64.sh."
+  warn "FEX is ready now. To upgrade to Apple CrossArchitecture.framework later, download Game Porting Toolkit 4.0 beta 4+ from https://developer.apple.com/download/all/?q=game%20porting%20toolkit into ~/Downloads and re-run ./setup.sh."
 fi
 
 # 9. Build native ARM64 Metal bridge and verify arm64ec hayt.exe starts under ARM64 Wine.

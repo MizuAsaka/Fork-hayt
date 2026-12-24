@@ -206,7 +206,9 @@ struct CommunityPresets: View {
                 }.help("Load the newest configs")
             }
             if !store.online {
-                Text("The community list cannot be reached, so the built-in configs are shown. Prefer and share need a connection.")
+                Text(store.client.base == nil
+                     ? "Showing built-in configs. Set HAYT_COMMUNITY_URL to connect a community preset server."
+                     : "The community list cannot be reached, so the built-in configs are shown. Prefer and share need a connection.")
                     .font(.callout).foregroundStyle(.orange)
             }
             if store.configs.isEmpty && !store.loading {
@@ -261,7 +263,9 @@ struct CommunityPresets: View {
                 }
                 Spacer()
                 Menu {
-                    Button("Copy link") { copy(store.client.link(c.id).absoluteString) }
+                    if let url = store.client.link(c.id) {
+                        Button("Copy link") { copy(url.absoluteString) }
+                    }
                     if store.online && !c.mine { Button("Report…") { reporting = c } }
                     if c.mine { Button("Remove from community", role: .destructive) { Task { await store.unshare(c) } } }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -344,7 +348,7 @@ struct CommunityPresets: View {
                 Spacer()
                 Menu {
                     Button("Rename…") { newName = c.name; renaming = c }
-                    if let id = c.sharedID { Button("Copy community link") { copy(store.client.link(id).absoluteString) } }
+                    if let id = c.sharedID, let url = store.client.link(id) { Button("Copy community link") { copy(url.absoluteString) } }
                     Button("Delete", role: .destructive) { store.remove(c) }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).fixedSize()

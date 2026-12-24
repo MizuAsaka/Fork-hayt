@@ -216,6 +216,17 @@ impl HostCaps {
             self.runtime.as_str()
         )
     }
+
+    pub fn to_spec(&self) -> String {
+        format!(
+            "gpu=apple{},ram={},macos={},runtime={},fsr4={}",
+            self.gpu_family,
+            self.ram_gb,
+            self.macos_major,
+            self.runtime.as_str(),
+            if self.fsr4_installed { 1 } else { 0 },
+        )
+    }
 }
 
 fn detect_gpu_family(repo_root: &Path, selected_bridge_dir: Option<&Path>) -> Option<u32> {
@@ -473,10 +484,11 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_SYNC_SCRATCH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DUALSENSE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_RESIDENCY_PART", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_RESIDENCY_DETACH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RESIDENCY_DETACH", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: false },
 
     // 4. Diagnostic / Experimental / Paths
     SettingSpec { key: "HAYT_PROFILE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_HOST_CAPS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_ALLOW_UNKNOWN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MTL4_FG_ASYNC_Q", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MTL4_PRESENT_WHEN_DONE", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
@@ -1188,6 +1200,27 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         });
     }
 
+    // Metal 4 command queues require attached residency sets (detaching causes silent GPU drops on macOS 26/27).
+    if entries
+        .get("HAYT_METAL4_CMD")
+        .is_some_and(|e| e.value != "0")
+        && entries
+            .get("HAYT_METAL_RESIDENCY_DETACH")
+            .is_some_and(|e| e.value != "0")
+    {
+        set(
+            &mut entries,
+            "HAYT_METAL_RESIDENCY_DETACH",
+            "0",
+            ValueSource::Fallback("mtl4-requires-attached-residency"),
+        );
+        diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Warning,
+            key: "HAYT_METAL_RESIDENCY_DETACH".to_owned(),
+            message: "forced to 0 when HAYT_METAL4_CMD=1 (Metal 4 command queues require attached residency sets)".to_owned(),
+        });
+    }
+
     // Apple 7/8 safety: warn if user explicitly disabled converter bounds checks
     if h.gpu_family <= 8
         && entries
@@ -1266,10 +1299,18 @@ pub fn resolve_from_process(repo_root: Option<&Path>) -> ResolvedConfig {
         (Some(root), Some(name)) if !name.is_empty() => load_profile(root, name).ok(),
         _ => None,
     };
-    let host = match repo_root {
+    let mut host = match repo_root {
         Some(root) => HostCaps::detect(root, None),
         None => HostCaps::default(),
     };
+    if let Some(spec) = explicit_env
+        .get("HAYT_HOST_CAPS")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        && let Ok(parsed) = HostCaps::parse_override(spec, &host)
+    {
+        host = parsed;
+    }
     resolve(&ResolveInput {
         host,
         profile_name,
@@ -1348,13 +1389,41 @@ mod tests {
                         // Invariant 9: ARM64 audio pacing is always active
                         assert_eq!(resolved.get("HAYT_SLEEP_DIRECT"), "audio");
                         assert_eq!(resolved.get("HAYT_AUDIO_CUSHION_MS"), "20");
-                        // Invariant 10: Hashes are deterministic 8-char hex
+                        // Invariant 10: Metal 4 never enables detached residency
+                        if resolved.get("HAYT_METAL4_CMD") != "0" {
+                            assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_DETACH"), "0");
+                        }
+                        // Invariant 11: Hashes are deterministic 8-char hex
                         assert_eq!(resolved.intent_hash.len(), 8);
                         assert_eq!(resolved.effective_hash.len(), 8);
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn metal4_clamps_explicit_residency_detach_and_host_caps_roundtrips() {
+        let host = HostCaps {
+            gpu_family: 9,
+            ram_gb: 64,
+            macos_major: 27,
+            runtime: WineRuntime::Arm64CrossArch,
+            fsr4_installed: true,
+        };
+        let parsed = HostCaps::parse_override(&host.to_spec(), &HostCaps::default()).unwrap();
+        assert_eq!(parsed, host);
+
+        let mut env = BTreeMap::new();
+        env.insert("HAYT_METAL4_CMD".to_owned(), "1".to_owned());
+        env.insert("HAYT_METAL_RESIDENCY_DETACH".to_owned(), "1".to_owned());
+        let resolved = resolve(&ResolveInput {
+            host,
+            explicit_env: env,
+            ..Default::default()
+        });
+        assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_DETACH"), "0");
+        assert!(resolved.fallback_count() >= 1);
     }
 
     #[test]

@@ -1,1 +1,3 @@
-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4dzdDqzF54vvPcf7MDDSGOKsilhKfIVrAYdT56La0A
+# Allowed SSH public keys for verifying mirror release tags (OpenSSH allowed_signers format).
+# Example:
+# release namespaces="git" ssh-ed25519 AAAA...

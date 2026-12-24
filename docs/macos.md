@@ -1,6 +1,8 @@
 # Hayt on macOS
 
-This is the reference for running Hayt on Apple Silicon Macs: how the pieces fit, setup, controls, the patches applied to Wine, what D3DMetal, Metal and Rosetta 2 do differently from a Windows PC and how Hayt works around it, and the switches that change that behaviour.
+> **Note (ARM64-only runtime):** Hayt ships an **ARM64-only native pipeline** (`./setup.sh`, `hayt run`, ARM64 Wine 12 + CrossArch/FEX, `arm64ec-pc-windows-msvc`, and the native ARM64 Metal bridge). See [docs/macos-arm64.md](macos-arm64.md) and [docs/config-architecture.md](config-architecture.md) for current setup and launch instructions. Sections below referencing CrossOver Wine, Rosetta 2, or D3DMetal are preserved as historical architecture reference.
+
+This is the reference for running Hayt on Apple Silicon Macs: how the pieces fit, controls, Wine patches, Metal behaviour, and runtime switches.
 
 Related pages:
 

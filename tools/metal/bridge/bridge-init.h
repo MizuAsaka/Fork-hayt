@@ -34,6 +34,11 @@ static NTSTATUS init(void *p)
             fence = [device newFence];
             if (residency_init_sets()) {
                 residency_attach_m3_queue(queue);
+                static int atexit_registered = 0;
+                if (!atexit_registered) {
+                    atexit_registered = 1;
+                    atexit(mtl4_atexit_cleanup);
+                }
                 if (keep_ms() > 1) { pthread_t th; if (!pthread_create(&th, NULL, keep_worker, NULL)) pthread_detach(th); }
             }
             a->cache[sizeof a->cache - 1] = 0;

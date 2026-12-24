@@ -466,8 +466,7 @@ struct CommunityError: LocalizedError {
 }
 
 struct CommunityClient {
-    static let defaultBase = URL(string: "https://hayt.sahib.win")!
-    var base: URL = ProcessInfo.processInfo.environment["HAYT_COMMUNITY_URL"].flatMap(URL.init(string:)) ?? defaultBase
+    var base: URL? = ProcessInfo.processInfo.environment["HAYT_COMMUNITY_URL"].flatMap(URL.init(string:))
     var defaults: UserDefaults = .standard
     var session: URLSession = .shared
 
@@ -480,7 +479,10 @@ struct CommunityClient {
         return id
     }
 
-    private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) -> URLRequest {
+    private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) throws -> URLRequest {
+        guard let base else {
+            throw CommunityError(message: "Community server is not configured (set HAYT_COMMUNITY_URL).")
+        }
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var r = URLRequest(url: components.url!, timeoutInterval: 12)
@@ -515,7 +517,7 @@ struct CommunityClient {
         if let family = hw.family { q.append(URLQueryItem(name: "family", value: String(family))) }
         if onlyThisMac { q += [URLQueryItem(name: "onlyFamily", value: "1"), URLQueryItem(name: "onlyRam", value: "1")] }
         if mine { q.append(URLQueryItem(name: "mine", value: "1")) }
-        return try await send(request("v1/configs", query: q), as: Page.self).configs
+        return try await send(try request("v1/configs", query: q), as: Page.self).configs
     }
 
     struct Upload: Encodable {
@@ -533,27 +535,27 @@ struct CommunityClient {
     }
 
     func upload(_ config: Upload) async throws -> Uploaded {
-        try await send(request("v1/configs", method: "POST", body: try JSONEncoder().encode(config)), as: Uploaded.self)
+        try await send(try request("v1/configs", method: "POST", body: try JSONEncoder().encode(config)), as: Uploaded.self)
     }
 
     struct Preference: Decodable { let prefers: Int; let preferred: Bool }
 
     func prefer(_ id: String, _ on: Bool) async throws -> Preference {
-        try await send(request("v1/configs/\(id)/prefer", method: on ? "PUT" : "DELETE"), as: Preference.self)
+        try await send(try request("v1/configs/\(id)/prefer", method: on ? "PUT" : "DELETE"), as: Preference.self)
     }
 
     func report(_ id: String, reason: String) async throws {
         struct Done: Decodable { let reported: Bool }
-        _ = try await send(request("v1/configs/\(id)/report", method: "POST",
-                                   body: try JSONEncoder().encode(["reason": reason])), as: Done.self)
+        _ = try await send(try request("v1/configs/\(id)/report", method: "POST",
+                                       body: try JSONEncoder().encode(["reason": reason])), as: Done.self)
     }
 
     func delete(_ id: String) async throws {
         struct Done: Decodable { let deleted: String }
-        _ = try await send(request("v1/configs/\(id)", method: "DELETE"), as: Done.self)
+        _ = try await send(try request("v1/configs/\(id)", method: "DELETE"), as: Done.self)
     }
 
-    func link(_ id: String) -> URL { URL(string: base.absoluteString + "/#" + id)! }
+    func link(_ id: String) -> URL? { base.flatMap { URL(string: $0.absoluteString + "/#" + id) } }
 }
 
 // MARK: - Built-in sets
@@ -561,8 +563,8 @@ struct CommunityClient {
 /// Shown when the server cannot be reached: the first configs, as in tools/community/seed.sql.
 let builtinConfigs: [CommunityConfig] = [
     CommunityConfig(
-        id: "c_m5prorays1", name: "1080p Balanced, FSR 4 Lite, hardware rays", author: "sahib453 (maintainer)",
-        note: "The maintainer’s test setup: 1920 × 1080 output, Balanced render scale (58%), FSR 4 Lite upscaling and hardware rays. Measured with frame generation off, then on.",
+        id: "c_m5prorays1", name: "1080p Balanced, FSR 4 Lite, hardware rays", author: "Hayt default",
+        note: "Reference Apple M5 Pro setup: 1920 × 1080 output, Balanced render scale (58%), FSR 4 Lite upscaling and hardware rays. Measured with frame generation off, then on.",
         hardware: .init(chip: "M5 Pro", family: 10, ramGB: 24, macos: "27.2"),
         switches: ["RAYS": "1", "HAYT_FIDELITYFX_METALFX": "temporal", "HAYT_FSR4": "412", "HAYT_FSR4_MODE": "lite",
                    "HAYT_OUTPUT": "1920x1080", "HAYT_UPSCALER_MODE": "balanced"],

@@ -922,6 +922,7 @@ fn main() -> Result<ExitCode> {
                     "HAYT_METAL_DLL",
                     bridge_dir.join("aarch64-windows/hayt_metal.dll"),
                 )
+                .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
             if resolved.get("HAYT_MSC_LIB").is_empty()
                 && let Some(msc) = &msc_lib

@@ -327,7 +327,7 @@ static void residency_attach_m3_queue(id<MTLCommandQueue> q)
 #if HAYT_HAVE_MTL4
 static void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
 {
-    if (!q || detach_on()) return;
+    if (!q) return;
     int n = res_bucket_count();
     id<MTLResidencySet> list[RES_BUCKET_MAX];
     NSUInteger c = 0;
@@ -339,7 +339,7 @@ static void residency_attach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(maco
 
 static void residency_detach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0))
 {
-    if (!q || detach_on()) return;
+    if (!q) return;
     int n = res_bucket_count();
     for (int i = 0; i < n; i++) {
         if (res_buckets[i].set) [q removeResidencySet:res_buckets[i].set];

@@ -1,32 +1,31 @@
-# Native ARM64 Wine + ARM64EC on Apple Silicon (Optional)
+# Native ARM64 Wine 12 + ARM64EC on Apple Silicon
 
-By default, Hayt runs under CrossOver Wine via Rosetta 2 (`./setup.sh`, see [docs/macos.md](macos.md)). That remains the default and is completely untouched.
+Hayt is an **ARM64-only** native compatibility layer for Apple Silicon Macs (M1–M5, Apple GPU families 7–10) with **no Rosetta 2 or CrossOver Wine dependency**. Hayt's own runtime (`hayt-rt.exe`), GPU command translation, descriptor sync, texture hashing/staging, DirectStorage workers, and Metal bridge (`target/metal-arm64/aarch64-unix/hayt_metal.so`) all execute as native ARM64 code inside ARM64 Wine 12. The x86-64 title runs in-process via **Apple CrossArchitecture.framework** (GPTK 4.0 beta 4+, recommended) or **FEX-darwin**.
 
-If you are on **macOS 27 or newer** and want Hayt's own runtime, GPU command translation, descriptor sync, texture hashing/staging, DirectStorage workers, and Metal bridge to execute as **native ARM64 code** (zero Rosetta 2), you can opt in with `HAYT_WINE_ARM64=1`. The x86-64 title runs in-process inside ARM64 Wine 12 via either **Apple CrossArchitecture.framework** (GPTK 4.0 beta 4+, recommended) or **FEX-darwin**.
-
-| Component | Default (`./setup.sh`) | Opt-in Native ARM64 (`HAYT_WINE_ARM64=1`) |
-|---|---|---|
-| Wine host | CrossOver x86_64 Wine (Rosetta 2) | Upstream Wine 12 (`arm64`, zero Rosetta) |
-| x86-64 translation | Rosetta 2 | Apple `CrossArchitecture.framework` (GPTK 4.0 beta 4+) or FEX-darwin |
-| `hayt.exe` | `x86_64-pc-windows-gnullvm` | `arm64ec-pc-windows-msvc` (auto-enabled) |
-| Metal bridge | `target/metal/x86_64-unix/hayt_metal.so` | `target/metal-arm64/aarch64-unix/hayt_metal.so` |
-| Metal Shader Converter | D3DMetal (`x86_64`-only) | Standalone Apple MSC (`/usr/local/lib/libmetalirconverter.dylib`, universal `arm64`) |
+| Component | Hayt Native ARM64 Pipeline (`./setup.sh`) |
+|---|---|
+| Wine host | Upstream Wine 12 (`arm64`, zero Rosetta 2) |
+| x86-64 translation | Apple `CrossArchitecture.framework` (GPTK 4.0 beta 4+) or FEX-darwin |
+| Guest runtime | `target/arm64ec-pc-windows-msvc/release/hayt-rt.exe` |
+| Host CLI | `target/release/hayt` (`hayt run`, `hayt config`, `hayt prewarm`, `hayt doctor`) |
+| Metal bridge | `target/metal-arm64/aarch64-unix/hayt_metal.so` + `aarch64-windows/hayt_metal.dll` |
+| Metal Shader Converter | Standalone Apple MSC (`/usr/local/lib/libmetalirconverter.dylib`, universal `arm64`) |
 
 ---
 
 ## Quick start (guided setup)
 
-If you use `Hayt.app`, open **System → Native ARM64 Wine** for the guided checklist and one-click installer, then switch **Performance → Wine runtime** once installed.
+If you use `Hayt.app`, build it via `Build Launcher.command` and follow the guided setup check.
 
-From the command line, run the guided setup script from the top of the repository:
+From the command line, run the setup script from the top of the repository:
 
 ```sh
-tools/macos/setup-arm64.sh
+./setup.sh
 ```
 
-Just like `./setup.sh`, **you can run it as many times as you like**: completed steps are skipped automatically. It installs Homebrew tools, sets up Rust `arm64ec-pc-windows-msvc`, downloads and checksum-verifies `llvm-mingw`, fetches Microsoft's ARM64EC SDK import libraries, checks your signing certificate and provisioning profile, builds ARM64 Wine 12 + FEX, stages Apple CrossArchitecture.framework if GPTK 4.0 beta 4+ is in `~/Downloads`, builds `target/metal-arm64`, and smoke-tests `hayt.exe --version`.
+**You can run `./setup.sh` as many times as you like**: completed steps are skipped automatically. It installs Homebrew tools, sets up Rust `arm64ec-pc-windows-msvc`, downloads and checksum-verifies `llvm-mingw`, fetches Microsoft's ARM64EC SDK import libraries, checks your signing certificate and provisioning profile, builds ARM64 Wine 12 + FEX, stages Apple CrossArchitecture.framework if GPTK 4.0 beta 4+ is in `~/Downloads`, builds `target/metal-arm64`, builds `hayt` and `hayt-rt.exe`, and verifies the pipeline.
 
-Whenever an Apple sign-in step is missing, the script stops with exact numbered instructions (including **your Mac's exact Provisioning UDID**) and picks up right where it left off when you run `tools/macos/setup-arm64.sh` again.
+Whenever an Apple sign-in step is missing, the script stops with exact numbered instructions (including **your Mac's exact Provisioning UDID**) and picks up right where it left off when you run `./setup.sh` again.
 
 ### What Apple requires you to download yourself
 

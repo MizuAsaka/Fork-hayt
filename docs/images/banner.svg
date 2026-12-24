@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="Hayt: a program window drawn above a stack of layers, Hayt, Wine with D3DMetal, Metal, and Apple Silicon">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="Hayt: a program window drawn above a stack of layers, Hayt, ARM64 Wine 12 with CrossArch or FEX, Metal, and Apple Silicon">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0f1222"/>
@@ -21,7 +21,7 @@
     <text x="96" y="172" font-size="88" font-weight="700" fill="#ffffff" letter-spacing="-2">Hayt</text>
     <rect x="100" y="196" width="120" height="6" rx="3" fill="url(#accent)"/>
     <text x="98" y="250" font-size="26" fill="#c9cce0">Xbox Series titles you own, on Apple Silicon Macs</text>
-    <text x="98" y="290" font-size="20" fill="#8a8fb0">Native Metal backend · CrossOver Wine · Rosetta 2</text>
+    <text x="98" y="290" font-size="20" fill="#8a8fb0">Native Metal backend · ARM64 Wine 12 · ARM64EC</text>
   </g>
 
   <!-- A program window -->
@@ -44,7 +44,7 @@
     <rect x="830" y="220" width="320" height="30" rx="7" fill="#5b8cff"/>
     <text x="990" y="241" fill="#0f1222">Hayt</text>
     <rect x="830" y="256" width="320" height="30" rx="7" fill="#7a7cff"/>
-    <text x="990" y="277" fill="#0f1222">Wine + D3DMetal</text>
+    <text x="990" y="277" fill="#0f1222">ARM64 Wine 12 (CrossArch / FEX)</text>
     <rect x="830" y="292" width="320" height="30" rx="7" fill="#9b6bff"/>
     <text x="990" y="313" fill="#0f1222">Metal</text>
     <rect x="830" y="328" width="320" height="30" rx="7" fill="#3a4170"/>

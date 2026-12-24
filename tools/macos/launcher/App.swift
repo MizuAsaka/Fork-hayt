@@ -440,11 +440,11 @@ struct Launcher: View {
                     Button("View session") { page = .session }
                 }
             }
-            heading("Community")
+            heading("Issues & Feedback")
             Panel {
-                Text("Ask questions, share results and follow development with other players on the Hayt community server on Fluxer.")
+                Text("Report bugs, check known issues, or follow development on the Hayt GitHub repository.")
                     .fixedSize(horizontal: false, vertical: true)
-                Link("Join the community on Fluxer ↗", destination: URL(string: "https://fluxer.gg/z1ZmC3sG")!)
+                Link("Report an issue on GitHub ↗", destination: URL(string: "https://github.com/dartersfloss/hayt/issues")!)
             }
         }
     }

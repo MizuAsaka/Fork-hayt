@@ -1,8 +1,8 @@
--- The first configs: the sets from PR #390 and the maintainer's test setup. Controller and mouse switches are
+-- Initial seed presets. Controller and mouse switches are
 -- left out: the launcher keeps each player's own. Apply once after schema.sql.
 INSERT OR IGNORE INTO configs (id, name, author, note, chip, family, ram_gb, macos, fps, switches, owner, ip, created_at, verified) VALUES
-('c_m5prorays1', '1080p Balanced, FSR 4 Lite, hardware rays', 'sahib453 (maintainer)',
- 'The maintainer''s test setup: 1920 × 1080 output, Balanced render scale (58%), FSR 4 Lite upscaling and hardware rays. Measured with frame generation off, then on.',
+('c_m5prorays1', '1080p Balanced, FSR 4 Lite, hardware rays', 'Hayt default',
+ 'Reference Apple M5 Pro setup: 1920 × 1080 output, Balanced render scale (58%), FSR 4 Lite upscaling and hardware rays. Measured with frame generation off, then on.',
  'M5 Pro', 10, 24, '27.2', NULL,
  '{"RAYS":"1","HAYT_FIDELITYFX_METALFX":"temporal","HAYT_FSR4":"412","HAYT_FSR4_MODE":"lite","HAYT_OUTPUT":"1920x1080","HAYT_UPSCALER_MODE":"balanced"}',
  'seed', 'seed', unixepoch(), 1),
