@@ -1,15 +1,12 @@
 #!/bin/zsh
-# Guided, one-command setup for optional Native ARM64 Wine 12 + ARM64EC on
-# Apple Silicon Macs (see docs/macos-arm64.md).
+# Guided, one-command setup for Hayt on Apple Silicon Macs (Native ARM64 Wine 12 + ARM64EC + Metal).
 #
-#   tools/macos/setup-arm64.sh
+#   ./setup.sh
 #
 # Safe to run again at any time: finished steps are skipped, and whenever Apple
 # requires a manual sign-in download (Metal Shader Converter, provisioning
 # profile, or optional GPTK 4.0 beta 4 .dmg) this script prints exact numbered
 # instructions and picks up where it left off on the next run.
-#
-# Existing Rosetta setups (./setup.sh) are left untouched.
 set -eu
 ROOT="${0:A:h}"
 cd "$ROOT"
@@ -25,10 +22,10 @@ die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
 [[ $(uname -m) == arm64 ]] || die "this needs an Apple Silicon Mac (M1 or newer)"
 macos_major="${$(sw_vers -productVersion)%%.*}"
 if (( macos_major < 27 )); then
-  die "native ARM64 Wine requires macOS 27 or newer (for Apple's cross-architecture-support entitlement). On macOS ${macos_major}, use ./setup.sh (Rosetta 2) instead."
+  die "Hayt requires macOS 27 or newer for Native ARM64 Wine (Apple's cross-architecture-support entitlement)."
 fi
 xcode-select -p > /dev/null 2>&1 || die "Xcode Command Line Tools are missing. Install them with: xcode-select --install"
-command -v brew > /dev/null || die "Homebrew is missing. Install it from https://brew.sh and run tools/macos/setup-arm64.sh again"
+command -v brew > /dev/null || die "Homebrew is missing. Install it from https://brew.sh and run ./setup.sh again"
 
 ALIAS="$HOME/Library/Caches/hayt-macos-arm64"
 mkdir -p "$ALIAS" "$ROOT/target"
@@ -37,7 +34,7 @@ WINE_DIR="$ALIAS/target/wine-arm64"
 
 if [[ ! -x $WINE_DIR/bin/wine ]]; then
   free_gb=$(( $(df -Pk "$ROOT" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
-  (( free_gb >= 20 )) || die "first-time ARM64 Wine + FEX setup needs about 20 GB free and this disk has ${free_gb} GB. Free some space and run tools/macos/setup-arm64.sh again"
+  (( free_gb >= 20 )) || die "first-time ARM64 Wine + FEX setup needs about 20 GB free and this disk has ${free_gb} GB. Free some space and run ./setup.sh again"
 fi
 
 # 2. Homebrew tools and Rust arm64ec target.
@@ -458,19 +455,17 @@ if [[ -d $fsr_root/src && -d $fsr_root/build/fsr412_native_1080 ]] &&
     || warn "the ARM64 FSR 4 bridge failed to build; MetalFX temporal upscales until sh tools/macos/fsr4/install.sh succeeds"
 fi
 
-say "building and smoke-testing Hayt (arm64ec-pc-windows-msvc)"
+say "building native Hayt host CLI (hayt)"
 [[ -f hayt.toml ]] || cp hayt.example.toml hayt.toml
-version_out=$(HAYT_WINE_ARM64=1 HAYT_GPU=metal HAYT_MSC_LIB="$MSC_LIB" HAYT_LLVM_MINGW="$LLVM_MINGW" tools/macos/hayt.sh --version) || {
-  [[ -n "$version_out" ]] && print -r -- "$version_out" >&2
-  die "Hayt failed to build or start under native ARM64 Wine. Run: HAYT_WINE_ARM64=1 HAYT_GPU=metal tools/macos/hayt.sh --version"
-}
+cargo build --release -p hayt-cli || die "failed to build hayt CLI"
+"$ROOT/target/release/hayt" doctor || true
 
 print
-print -P "%F{green}ARM64 setup finished.%f ($version_out)"
+print -P "%F{green}Hayt ARM64 setup finished.%f"
 if (( has_crossarch )); then
-  print "Translator: Apple CrossArchitecture.framework (set HAYT_ARM64_TRANSLATOR=fex to use FEX instead)."
+  print "Translator: Apple CrossArchitecture.framework (use --runtime fex to select FEX instead)."
 else
-  print "Translator: FEX-darwin (drop GPTK 4.0 beta 4+ .dmg in ~/Downloads and re-run setup-arm64.sh for CrossArchitecture)."
+  print "Translator: FEX-darwin (drop GPTK 4.0 beta 4+ .dmg in ~/Downloads and re-run ./setup.sh for CrossArchitecture)."
 fi
-print "Start the title on Native ARM64 Wine + Native Metal with:"
-print "  HAYT_WINE_ARM64=1 tools/macos/repro-native.sh \"/path/to/<the game's executable>.exe\""
+print "Start a title on Native ARM64 Wine + Native Metal with:"
+print "  ./target/release/hayt run \"/path/to/<title>.exe\""

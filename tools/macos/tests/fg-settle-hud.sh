@@ -10,8 +10,8 @@ cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 {
-    sed -n "/^cat > .*hayt-family.h.*'HEADER'$/,/^HEADER$/ {/^cat >/d; /^HEADER$/!p; }" tools/macos/build-metal-bridge.sh
-    sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/ { /^OBJC$/!p; }' tools/macos/build-metal-bridge.sh
+    cat tools/metal/bridge/hayt-family.h
+    cat tools/metal/bridge/bridge.m
     cat <<'TEST'
 #include <assert.h>
 #if HAYT_HAVE_MTL4

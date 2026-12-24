@@ -1,7 +1,7 @@
 import Foundation
 
-/// The saves folder of tools/macos/saves-folder.sh: saves, F10 settings and controls.ini in one folder outside every
-/// Wine prefix, so Rosetta 2 and native ARM64 Wine share them. hayt.sh points the game at it.
+/// The saves folder of tools/macos/saves-folder.sh: saves, F10 settings and controls.ini in one folder outside the
+/// Wine prefix. The `hayt` CLI points the title at it.
 enum SavesFolder {
     static func support(_ environment: [String: String] = [:]) -> URL {
         environment["HAYT_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }

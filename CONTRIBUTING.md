@@ -1,46 +1,36 @@
 # Contributing to Hayt
 
-Thank you for wanting to help. Hayt runs an Xbox Series title on an Apple Silicon Mac from a copy the player owns. There is work here for people who know Rust, graphics, Wine, macOS or none of these yet.
+Thank you for contributing to Hayt. Every pull request is held to strict clean-room, reproducibility, and multi-tier testing standards.
 
-## Assets
+## Clean-Room Policy
 
-Nothing from a game, and nothing from Apple's Game Porting Toolkit (D3DMetal, the Metal shader converter), is ever committed: Apple's licence does not allow sharing it, and game files belong to their owners. The only binary-like exceptions are listed in [docs/asset-policy.md](docs/asset-policy.md). `cargo xtask policy` checks the tree; run `cargo xtask install-hooks` once to run it before every commit.
+- **Never commit** title assets, executables, DLLs, shaders, binary dumps, screenshots, retail build numbers, executable hashes, third-party benchmark mod packs/tracks, or local user paths (`/Users/<name>/...`).
+- Run `cargo xtask policy` before every commit. It enforces file-size caps, disallowed asset extensions, and leaked local user path checks.
+- Normal open-source attribution, license notices, and links to upstream OSS projects belong in `NOTICE` and docs.
 
-## Getting started
+## Configuration & Bridge Discipline
 
-Follow the [README](README.md) to set up your Mac, then check that both test runs pass before you change anything:
+- All user-facing `HAYT_*` environment variables must be registered in `crates/hayt-core/src/run_config.rs` with explicit metadata and precedence layer handling.
+- Hardware-specific behavior (Apple GPU families 7–10, RAM tiers, macOS versions) must live in `HardwarePolicy` (`crates/hayt-core/src/run_config.rs`), not scattered across shell scripts or ad-hoc `getenv()` checks.
+- Bridge-visible configuration fields belong in `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` and `tools/metal/bridge/bridge-config.h`). Run `sh tools/tests/bridge-abi-parity.sh` whenever touching either file.
 
-```bash
-cargo test --workspace
-```
+## 4-Tier Regression Test Pyramid
 
-```bash
-WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast
-```
+| Tier | Scope | Command |
+|---|---|---|
+| **Tier 1** | Asset/path policy, strict Clippy, workspace unit tests, bench unit tests, Windows cross-check | `cargo xtask policy && cargo clippy -p xtask -p hayt-core -p hayt-metal-proto -p hayt-cli -- -D warnings && cargo test --workspace --exclude hayt-gpu` |
+| **Tier 2** | Exhaustive 96-case `HostCaps` policy matrix + clean-room synthetic shader-lowering tests | `hayt test --tier2` |
+| **Tier 3** | ARM64 Metal bridge build, ABI 41 parity, CLI config resolver, Swift launcher tests + Xcode SwiftUI type-check, synthetic Metal tests | `sh tools/tests/run-host.sh` (or `hayt test --tier3`) |
+| **Tier 4** | Local interleaved A/B benchmarks, visual SSIM/PSNR/tile diff, burst flicker checks | `hayt bench ab ...` (see [docs/BENCHMARKING.md](docs/BENCHMARKING.md)) |
 
-Read [docs/macos.md](docs/macos.md) for how the Mac side works and [docs/architecture.md](docs/architecture.md) for the layer itself.
+## PR Triage Labels & Trusted Reviewer Commands
 
-## Where help is needed
+Trusted reviewers listed in `.github/trusted-reviewers.txt` can comment on a PR with:
 
-- **Picture correctness on Metal.** Metal and the console GPU disagree in small ways. A test that passes on Windows and fails on the Mac usually points at one; fix it in the translator or the GPU layer and add a test.
-- **Speed.** Rosetta, Wine and Metal each cost time. Profiling the frame loop and finding where it goes is valuable.
-- **Memory on 16 GB Macs.**
-- **Setup and packaging.** A faster or sturdier `setup.sh`, or a Mac app around it.
-- **Testing on other Macs.** Results from M1 to M4 machines and other macOS versions: open an issue with your Mac model, macOS version and the output of both test runs.
+- `/review-ok` — adds `reviewed-code`
+- `/tested f7-8`, `/tested f9`, `/tested f10` — records verified hardware family test coverage
+- `/needs-ab` — requests interleaved A/B benchmark evidence before merge
+- `/ready` — marks `ready-for-maintainer`
+- `/superseded` — marks the PR superseded
 
-## Making a change
-
-1. Fork the repository and make a branch.
-2. Keep each commit to one fix, with a short subject that says what it changes, such as `gpu: keep the clamp's budget per list`.
-3. Put new behaviour behind a `HAYT_*` switch and say how it was measured.
-4. Add or update a test when you change behaviour. GPU behaviour is best tested under Wine, as in the second command above.
-5. Run `cargo clippy` and both test runs. Do **not** run `cargo fmt` over whole crates: the tree is not rustfmt-clean and a formatter run buries a change in thousands of unrelated lines. Format only the lines you wrote.
-6. Open a pull request that says what changed, why, and how you tested it.
-
-## Reporting a problem
-
-Open an issue with your Mac model, macOS version, Game Porting Toolkit version, and the full output of the command that failed in a code block. Never attach game files, saves, frame recordings or logs that contain game data.
-
-## Licence
-
-GPL-3.0-or-later. By contributing you agree that your work is shared under the same licence.
+Pushing new commits to a PR (`synchronize`) automatically clears stale `reviewed-code`, `tested-*`, and `ready-for-maintainer` labels and adds `retest-needed`.

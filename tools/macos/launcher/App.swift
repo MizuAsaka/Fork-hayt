@@ -77,33 +77,15 @@ struct Launcher: View {
                             .background(item == page ? mint.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
                     }.buttonStyle(.plain).foregroundStyle(item == page ? mint : .white.opacity(0.78))
                 }
-                // Links, not pages: the community server, then Support with its two ways to give attached under it.
-                Link(destination: URL(string: "https://fluxer.gg/z1ZmC3sG")!) {
+                Divider().padding(.vertical, 8)
+                Link(destination: URL(string: "https://github.com/dartersfloss/hayt")!) {
                     HStack(spacing: 10) {
-                        Image(systemName: "person.2").frame(width: 22)
-                        Text("Community")
+                        Image(systemName: "chevron.left.forwardslash.chevron.right").frame(width: 22)
+                        Text("Source")
                         Spacer()
                         Image(systemName: "arrow.up.right").font(.caption)
                     }.padding(12).contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.78))
-                Divider().padding(.vertical, 8)
-                HStack(spacing: 10) {
-                    Image(systemName: "heart.fill").foregroundStyle(.red).frame(width: 22)
-                    Text("Support").bold()
-                }.padding(.horizontal, 12).padding(.bottom, 4)
-                VStack(spacing: 6) {
-                    Link(destination: URL(string: "https://buymeacoffee.com/sahib453")!) {
-                        Label("Buy Me a Coffee", systemImage: "cup.and.saucer.fill").font(.headline)
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity).frame(height: 44)
-                            .background(Color(red: 1, green: 0.867, blue: 0), in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain).help("Buy the maintainer a coffee")
-                    Link(destination: URL(string: "https://github.com/sponsors/sahib453")!) {
-                        Label("GitHub Sponsors", systemImage: "heart.fill").font(.headline).foregroundStyle(.white)
-                            .frame(maxWidth: .infinity).frame(height: 44)
-                            .background(.red, in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain).help("Sponsor the project on GitHub")
-                }.padding(.leading, 12)
                 Divider().padding(.vertical, 12)
                 HStack {
                     Label(s.status, systemImage: "circle.fill").foregroundStyle(s.running ? mint : .secondary)
@@ -139,7 +121,7 @@ struct Launcher: View {
                             Spacer()
                             if release.mirror == nil {
                                 Link("Release notes",
-                                     destination: URL(string: "https://github.com/sahib453/Hayt/releases/latest")!)
+                                     destination: URL(string: "https://github.com/dartersfloss/hayt/releases/latest")!)
                             }
                             Button("Later") { updater.available = nil }
                             Button("Update & Restart") { updater.install() }
@@ -368,7 +350,7 @@ struct Launcher: View {
                     Button("Change…") { s.chooseSavesFolder() }.disabled(s.running)
                 }
                 Text(s.savesShared
-                     ? "Saves, in-game settings and controls, shared by Rosetta 2 and Native ARM64 Wine. Changing the folder copies everything into the new one and leaves the old one as it is; when two copies differ, the newest saves are used and the other copy goes to Backups in the folder."
+                     ? "Saves, in-game settings and controls for Hayt. Changing the folder copies everything into the new one and leaves the old one as it is; when two copies differ, the newest saves are used and the other copy goes to Backups in the folder."
                      : "HAYT_DATA_DIR, HAYT_SAVES_FOLDER=0 or data_dir in hayt.toml keeps saves elsewhere, so this folder is not used.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

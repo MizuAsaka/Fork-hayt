@@ -6,7 +6,7 @@ cd "$1"
 zip=$2
 tag=$3
 # A release from a mirror (mirror-update.sh) names the mirror and the commit whose signed tag it verified.
-source=${4:-https://github.com/sahib453/Hayt.git}
+source=${4:-https://github.com/dartersfloss/hayt.git}
 expected=${5:-}
 fail() { echo "$*" >&2; exit 1; }
 [[ -f .hayt-root && -x setup.sh && -d Hayt.app && ! -L Hayt.app ]] ||
@@ -35,9 +35,9 @@ mkdir -p "$backup/target"
 ditto -x -k "$zip" "$work"
 stage="$work/Hayt"
 app="$stage/Hayt.app"
-[[ -f $stage/.hayt-root && -x $stage/setup.sh && -x $stage/tools/macos/repro-native.sh &&
+[[ -f $stage/.hayt-root && -x $stage/setup.sh && -f $stage/apps/hayt-cli/Cargo.toml &&
    $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") == "${tag#v}" &&
-   $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == com.sahib453.hayt.launcher ]] ||
+   $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == dev.hayt.launcher ]] ||
     fail "The release is incomplete or has the wrong version."
 codesign --verify --strict "$app"
 paths=(Hayt.app)
@@ -69,59 +69,14 @@ else
         paths+=("${entry##*/}")
     done
 fi
-# Back up any retired optional outputs with the rest of the update. On
-# rollback the old helper and speaker bridge must match the old sources.
+# Back up any retired optional outputs with the rest of the update.
 retire=()
-stage_bridge() {
-    local bridge=$1 arch helper="$1/x86_64-unix/dualsense-volume"
-    for arch in x86_64-unix x86_64-windows; do
-        mkdir -p "$backup/$bridge/$arch" "$bridge/$arch"
-    done
-    paths+=("$bridge/gpu-family" "$bridge/x86_64-unix/hayt_metal.so" "$bridge/x86_64-windows/hayt_metal.dll")
-    if [[ -x $stage/$helper ]]; then paths+=("$helper"); else retire+=("$helper"); fi
-}
-if [[ -d target/metal ]]; then
-    [[ ! -L target && ! -L target/metal ]] || fail "Update the linked Metal bridge manually."
-    mkdir "$stage/target"
-    for bridge in target/metal target/metal-speaker-trial; do
-        if [[ -L $bridge || -L $bridge/x86_64-unix || -L $bridge/x86_64-windows ]]; then
-            [[ $bridge != target/metal ]] || fail "Update the linked Metal bridge manually."
-            echo "Update the linked DualSense speaker bridge manually." >&2
-            continue
-        fi
-        flag=""
-        if [[ $bridge == target/metal-speaker-trial ]]; then flag=--speaker-trial; fi
-        if (cd "$stage" && sh tools/macos/build-metal-bridge.sh "$bridge" "$(command -v x86_64-w64-mingw32-gcc)" "$flag"); then
-            stage_bridge "$bridge"
-        elif [[ $bridge == target/metal ]]; then
-            fail "The Metal bridge failed to build."
-        else
-            echo "The optional DualSense speaker bridge failed to build. Run Setup to retry." >&2
-            retire+=("$bridge/gpu-family" "$bridge/x86_64-unix/dualsense-volume"
-                     "$bridge/x86_64-unix/hayt_metal.so" "$bridge/x86_64-windows/hayt_metal.dll")
-        fi
-    done
-fi
-# The optional FSR 4 bridge, where it is installed: built again from the new sources against the same runtime
-# folder. If it cannot be built the update goes on, and the launcher offers to install FSR 4 again.
 fsr="$HOME/Library/Application Support/fsr4-native-macos"
-# install.sh notes the folder it used beside the bridge. An install from before that used the folder above.
-if [[ ! -L target && ! -L target/metal-fsr4 && -f target/metal-fsr4/fsr4-root && ! -L target/metal-fsr4/fsr4-root ]]; then
-    IFS= read -r noted < target/metal-fsr4/fsr4-root || true
+if [[ ! -L target && ! -L target/metal-arm64-fsr4 && -f target/metal-arm64-fsr4/fsr4-root && ! -L target/metal-arm64-fsr4/fsr4-root ]]; then
+    IFS= read -r noted < target/metal-arm64-fsr4/fsr4-root || true
     [[ $noted != /* ]] || fsr=$noted
 fi
-if [[ ! -L target && ! -L target/metal-fsr4 &&
-      ! -L target/metal-fsr4/x86_64-unix && ! -L target/metal-fsr4/x86_64-windows &&
-      -s target/metal-fsr4/x86_64-windows/hayt_metal.dll && -d $fsr/src ]]; then
-    mkdir -p "$stage/target"
-    if (cd "$stage" && HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 sh tools/macos/build-metal-bridge.sh target/metal-fsr4 \
-            "$(command -v x86_64-w64-mingw32-gcc)") >/dev/null 2>&1; then
-        stage_bridge target/metal-fsr4
-    else
-        echo "The FSR 4 bridge was not rebuilt. Install FSR 4 again from System." >&2
-    fi
-fi
-# The optional Native ARM64 Metal bridge, where it is installed: rebuilt from the new sources if llvm-mingw is present.
+# Rebuild the Native ARM64 Metal bridge (and optional ARM64 FSR 4 bridge) when installed and llvm-mingw is present.
 if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-arm64 &&
       ! -L target/metal-arm64/aarch64-unix && ! -L target/metal-arm64/aarch64-windows ]]; then
     arm64_cc=""
@@ -134,9 +89,9 @@ if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-
         if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-metal-bridge.sh target/metal-arm64 "$arm64_cc") >/dev/null 2>&1; then
             mkdir -p "$backup/target/metal-arm64/aarch64-unix" "$backup/target/metal-arm64/aarch64-windows" \
                      target/metal-arm64/aarch64-unix target/metal-arm64/aarch64-windows
-            paths+=(target/metal-arm64/aarch64-unix/hayt_metal.so target/metal-arm64/aarch64-windows/hayt_metal.dll)
+            paths+=(target/metal-arm64/gpu-family target/metal-arm64/aarch64-unix/hayt_metal.so target/metal-arm64/aarch64-windows/hayt_metal.dll)
         else
-            echo "The ARM64 Metal bridge was not rebuilt. Re-run ARM64 setup from System." >&2
+            echo "The ARM64 Metal bridge was not rebuilt. Re-run ./setup.sh from System." >&2
         fi
     fi
     if [[ -s target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll && -d $fsr/src && -n $arm64_cc &&
@@ -147,7 +102,7 @@ if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-
                 sh tools/macos/build-metal-bridge.sh target/metal-arm64-fsr4 "$arm64_cc") >/dev/null 2>&1; then
             mkdir -p "$backup/target/metal-arm64-fsr4/aarch64-unix" "$backup/target/metal-arm64-fsr4/aarch64-windows" \
                      target/metal-arm64-fsr4/aarch64-unix target/metal-arm64-fsr4/aarch64-windows
-            paths+=(target/metal-arm64-fsr4/aarch64-unix/hayt_metal.so target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll)
+            paths+=(target/metal-arm64-fsr4/gpu-family target/metal-arm64-fsr4/aarch64-unix/hayt_metal.so target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll)
         else
             echo "The ARM64 FSR 4 bridge was not rebuilt. Install FSR 4 again from System." >&2
         fi

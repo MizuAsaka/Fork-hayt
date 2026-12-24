@@ -45,7 +45,10 @@ static void pace_residency(id<MTLResidencySet> s) { [s commit]; }
 int main(void) {
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
-        assert(device != nil);
+        if (!device) {
+            puts("residency-partition: no Metal device; skipping");
+            return 0;
+        }
         assert(res_partition_on() == 1);
         assert(res_bucket_count() == 3);
         assert(residency_init_sets() == 1);

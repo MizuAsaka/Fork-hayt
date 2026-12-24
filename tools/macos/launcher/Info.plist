@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Hayt</string>
-<key>CFBundleIdentifier</key><string>com.sahib453.hayt.launcher</string>
+<key>CFBundleIdentifier</key><string>dev.hayt.launcher</string>
 <key>CFBundleName</key><string>Hayt</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Hayt.icns</string>

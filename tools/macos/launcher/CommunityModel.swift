@@ -190,7 +190,7 @@ enum ConfigMapping {
         "HAYT_METAL_HITCH_MS", "HAYT_GPU", "RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
     ]
 
-    /// The Wine runtime choice (Rosetta or native ARM64) depends on what this Mac has installed: kept on apply.
+    /// The ARM64 Wine translator choice (CrossArch or FEX) depends on what this Mac has installed: kept on apply.
     static let runtimeKey = "HAYT_WINE_RUNTIME"
 
     static func shareable(_ key: String) -> Bool {

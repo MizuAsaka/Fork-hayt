@@ -2,7 +2,6 @@ import SwiftUI
 
 private struct Prerequisites: Sendable {
     let tools: Bool
-    let rosetta: Bool
     let brew: Bool
     let metal: Bool
     let freeGB: Int?
@@ -163,7 +162,6 @@ private struct Prerequisites: Sendable {
         }
         let bytes = try? root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
         return Self(tools: succeeds("/usr/bin/xcode-select", ["-p"]),
-                    rosetta: succeeds("/usr/bin/arch", ["-x86_64", "/usr/bin/true"]),
                     brew: Settings.baseEnvironment["PATH"]!.split(separator: ":").contains {
                         fm.isExecutableFile(atPath: String($0) + "/brew")
                     }, metal: succeeds("/usr/bin/xcrun", ["-f", "metal"]), freeGB: bytes.map { $0 >> 30 },
@@ -215,7 +213,7 @@ struct SetupGuide: View {
         }
     }
 
-    /// The optional Native ARM64 Wine runtime: runs Wine 12 + ARM64EC without Rosetta 2 on macOS 27+.
+    /// Native ARM64 Wine runtime: runs Wine 12 + ARM64EC natively on Apple Silicon (macOS 27+).
     @ViewBuilder var arm64: some View {
         let installed = s.arm64Installed
         let crossArch = s.arm64CrossArch
@@ -226,7 +224,7 @@ struct SetupGuide: View {
         Panel {
             HStack {
                 Text("Native ARM64 Wine").font(.title3.bold())
-                Text("Optional · macOS 27+").font(.callout).foregroundStyle(.secondary)
+                Text("Required · macOS 27+").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 if installed {
                     Button("Reinstall") { confirmARM64 = true }.disabled(s.running)
@@ -235,7 +233,7 @@ struct SetupGuide: View {
                 }
             }
             if !supported {
-                Text("Native ARM64 Wine requires macOS 27 or newer (for Apple’s cross-architecture-support entitlement). Rosetta 2 runs on this Mac.")
+                Text("Hayt requires macOS 27 or newer for Native ARM64 Wine (Apple’s cross-architecture-support entitlement).")
                     .foregroundStyle(.secondary)
             } else if s.settingUp {
                 Button("View progress") { showSession() }.buttonStyle(.link)
@@ -259,9 +257,9 @@ struct SetupGuide: View {
                     }
                 }
             } else if arm64Skipped {
-                Text("Skipped. Rosetta 2 runs the game until you install Native ARM64 Wine.").foregroundStyle(.secondary)
+                Text("Setup postponed. Install Native ARM64 Wine to launch titles with Hayt.").foregroundStyle(.secondary)
             } else {
-                Text("Runs Hayt’s Wine host, GPU translation and Metal bridge natively on Apple Silicon without Rosetta 2, lowering CPU overhead and frame-time spikes. First setup takes about 20 minutes and 20 GB free. Rosetta 2 stays intact and remains the default.")
+                Text("Runs Hayt’s Wine host, GPU translation and Metal bridge natively on Apple Silicon. First setup takes about 20 minutes and 20 GB free.")
                     .fixedSize(horizontal: false, vertical: true)
                 if let info = prerequisites {
                     let space = (info.freeGB ?? 20) >= 20 || installed
@@ -353,7 +351,7 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button(installed ? "Run setup" : "Install and build") { arm64Skipped = false; s.installARM64(); showSession() }
         } message: {
-            Text("This runs tools/macos/setup-arm64.sh from \(root.path). It installs Homebrew build tools, downloads llvm-mingw and the ARM64EC SDK, builds native ARM64 Wine 12 + FEX and the ARM64 Metal bridge, and leaves Rosetta 2 untouched. Allow about 20 minutes and 20 GB on the first run. If self-signing, allow the macOS Keychain prompt. Keep Hayt open.")
+            Text("This runs ./setup.sh from \(root.path). It installs Homebrew build tools, downloads llvm-mingw and the ARM64EC SDK, builds native ARM64 Wine 12 + FEX/CrossArchitecture and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB on the first run. If self-signing, allow the macOS Keychain prompt. Keep Hayt open.")
         }
     }
 
@@ -415,7 +413,6 @@ struct SetupGuide: View {
         let missing = files.contains { !$0.1 }
         let source = fm.isReadableFile(atPath: root.appendingPathComponent("setup.sh").path)
             && fm.fileExists(atPath: root.appendingPathComponent("Cargo.toml").path)
-        let needsToolkit = !fm.fileExists(atPath: root.appendingPathComponent("target/wine-cx/lib/external/D3DMetal.framework").path)
         Panel {
             HStack {
                 Text(missing ? "Set up Hayt" : "Installed components").font(.title3.bold())
@@ -427,7 +424,7 @@ struct SetupGuide: View {
                 command("xattr -dr com.apple.quarantine \(originalFolder ?? "~/Downloads/Hayt")")
             } else if !source {
                 Text("Hayt can’t find its source files. Extract the entire Hayt folder to a writable location. Keep Hayt.app beside setup.sh. If you only have the app, download the complete project.")
-                Link("Get Hayt on GitHub ↗", destination: URL(string: "https://github.com/sahib453/Hayt")!)
+                Link("Get Hayt on GitHub ↗", destination: URL(string: "https://github.com/dartersfloss/hayt")!)
             } else {
                 ForEach(files, id: \.0) { name, ok in
                     row(name, ok)
@@ -441,29 +438,17 @@ struct SetupGuide: View {
                     Button("View setup progress") { showSession() }.buttonStyle(.link)
                 } else if missing || expand {
                     Divider()
-                    Text("First setup takes about an hour and needs internet, 15 GB of free space and a Mac with at least 16 GB of memory.")
+                    Text("First ARM64 setup takes about 20 minutes and needs internet, 20 GB of free space and an Apple Silicon Mac with at least 16 GB of memory.")
                     if let info = prerequisites {
-                        row("Rosetta 2", info.rosetta)
-                        if !info.rosetta { command("softwareupdate --install-rosetta") }
                         row("Xcode Command Line Tools", info.tools)
                         if !info.tools { command("xcode-select --install") }
                         row("Homebrew", info.brew)
                         if !info.brew { Link("Install Homebrew, then check again ↗", destination: URL(string: "https://brew.sh/")!) }
-                        let space = (info.freeGB ?? 15) >= 15 || fm.isExecutableFile(atPath: root.appendingPathComponent("target/wine-cx/bin/wine").path)
+                        let space = (info.freeGB ?? 20) >= 20 || fm.isExecutableFile(atPath: root.appendingPathComponent("target/wine-arm64/bin/wine").path)
                         if let gb = info.freeGB { row("\(gb) GB available on this disk", space) }
-                        if needsToolkit {
-                            Divider()
-                            Text("Apple Game Porting Toolkit").font(.headline)
-                            Text("Sign in on Apple’s website and download the latest Game Porting Toolkit .dmg. Leave it unopened and select it here. Hayt needs its shader tools for native Metal.")
-                            Link("Download from Apple ↗", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
-                            HStack {
-                                Button("Choose .dmg…") { s.choose("dmg") }
-                                Text(s.dmg?.lastPathComponent ?? "No disk image selected").lineLimit(1).truncationMode(.middle)
-                            }
-                        }
-                        Button("Run setup") { confirm = true }
+                        Button("Run ARM64 setup") { confirm = true }
                             .buttonStyle(.borderedProminent)
-                            .disabled(s.running || !info.tools || !info.rosetta || !info.brew || !space || (needsToolkit && s.dmg == nil))
+                            .disabled(s.running || !info.tools || !info.brew || !space)
                     } else {
                         ProgressView("Checking this Mac…")
                     }
@@ -479,7 +464,7 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button("Install and build") { s.setup(); showSession() }
         } message: {
-            Text("This runs setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, downloads and builds Wine, and installs the required toolkit components. Allow about an hour and 15 GB for the first build. Keep Hayt open.")
+            Text("This runs ./setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, builds Native ARM64 Wine 12 + ARM64EC and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB for the first build. Keep Hayt open.")
         }
     }
 

@@ -6,13 +6,16 @@ set -eu
 cd "$(dirname "$0")/../../.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/tools/macos"
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
-printf '#!/bin/sh\nprintf "%%s\\n" "${HAYT_METALFX_FG_SETTLE-unset}"\n' > "$root/tools/macos/hayt.sh"
-chmod +x "$root/tools/macos/hayt.sh"
+CLI_BIN="${CLI_BIN:-$PWD/target/debug/hayt}"
+if [ ! -x "$CLI_BIN" ]; then
+    CARGO_INCREMENTAL=0 cargo build -p hayt-cli >/dev/null
+fi
 for want in 1 0 swap; do
-    given=; [ "$want" = 1 ] || given=HAYT_METALFX_FG_SETTLE=$want
-    got=$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HAYT_GPU=metal RAYS=0 $given sh "$root/tools/macos/play-main-mac.sh" test.exe 2>/dev/null)
+    if [ "$want" = 1 ]; then
+        got=$(env -i PATH="$PATH" "$CLI_BIN" config --effective --profile seriesx-1440p-rt --host gpu=apple9,ram=64,macos=27,runtime=crossarch --format env | sed -n "s/^export HAYT_METALFX_FG_SETTLE='\\(.*\\)'\$/\\1/p")
+    else
+        got=$(env -i PATH="$PATH" HAYT_METALFX_FG_SETTLE="$want" "$CLI_BIN" config --effective --profile seriesx-1440p-rt --host gpu=apple9,ram=64,macos=27,runtime=crossarch --format env | sed -n "s/^export HAYT_METALFX_FG_SETTLE='\\(.*\\)'\$/\\1/p")
+    fi
     [ "$got" = "$want" ] || { echo "HAYT_METALFX_FG_SETTLE is $got, not $want" >&2; exit 1; }
 done
 {

@@ -13,28 +13,19 @@ ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/mtl4-cmd-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-MINGW_CC=${WINDOWS_CC:-$(command -v x86_64-w64-mingw32-gcc || true)}
-if [ -z "$MINGW_CC" ]; then
-    echo "mtl4-cmd.sh: x86_64-w64-mingw32-gcc not found" >&2
-    exit 1
-fi
-
-# 1. Full dual-arch bridge build.
-sh "$ROOT/tools/macos/build-metal-bridge.sh" "$TMP/out" "$MINGW_CC"
-test -f "$TMP/out/x86_64-unix/hayt_metal.so"
+# 1. Full ARM64 bridge build.
+sh "$ROOT/tools/macos/build-metal-bridge.sh" "$TMP/out" none
+test -f "$TMP/out/aarch64-unix/hayt_metal.so"
 test -f "$TMP/out/arm64-unix/hayt_metal.dylib"
-nm -gU "$TMP/out/x86_64-unix/hayt_metal.so" | grep -q ___wine_unix_call_funcs
+nm -gU "$TMP/out/aarch64-unix/hayt_metal.so" | grep -q ___wine_unix_call_funcs
 nm -gU "$TMP/out/arm64-unix/hayt_metal.dylib" | grep -q ___wine_unix_call_funcs
 
-# 2. Verify -DHAYT_HAVE_MTL4=0 compiles cleanly on both x86_64 and arm64 at macOS 15.0.
-sed -n '/^#import <AppKit\/AppKit.h>/,/^OBJC$/p' "$ROOT/tools/macos/build-metal-bridge.sh" | sed '$d' > "$TMP/bridge.m"
-for arch in x86_64 arm64; do
-    /usr/bin/clang -include "$TMP/out/hayt-family.h" -arch "$arch" \
-        -mmacosx-version-min=15.0 -DHAYT_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
-        -Werror=unguarded-availability-new \
-        -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
-        -I"$ROOT" -c -x objective-c "$TMP/bridge.m" -o "$TMP/bridge-$arch.o"
-done
+# 2. Verify -DHAYT_HAVE_MTL4=0 compiles cleanly on arm64 at macOS 15.0.
+/usr/bin/clang -include "$ROOT/tools/metal/bridge/hayt-family.h" -arch arm64 \
+    -mmacosx-version-min=15.0 -DHAYT_HAVE_MTL4=0 -O2 -fobjc-arc -Wall -Wno-unused-function \
+    -Werror=unguarded-availability-new \
+    -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
+    -I"$ROOT" -c -x objective-c "$ROOT/tools/metal/bridge/bridge.m" -o "$TMP/bridge-arm64.o"
 
 # 3. Live Metal 4 execution smoke test on macOS 26+ Apple Silicon.
 {
@@ -48,7 +39,9 @@ done
 #include <string.h>
 typedef uint64_t u64;
 HDR
-    sed -n '/^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p; /^struct memory_args /p; /^struct view_args /p; /^struct buffer_view_args /p' "$ROOT/tools/macos/build-metal-bridge.sh" "$ROOT/tools/metal/bridge/heap-pools.h"
+    sed -n '/^#define HAYT_BRIDGE_ABI_VERSION /p; /^#define ABI /p; /^struct init_args /p; /^struct release_args /p; /^struct submit_args /p; /^struct wait_args /p; /^struct texture_args /p; /^struct new_buffer_args /p; /^struct memory_args /p; /^struct view_args /p; /^struct buffer_view_args /p' \
+        "$ROOT"/tools/metal/bridge/bridge-*.h \
+        "$ROOT/tools/metal/bridge/heap-pools.h"
     cat <<'OBJC'
 static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u; }
 

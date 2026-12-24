@@ -33,7 +33,7 @@ struct Release: Decodable {
         guard let digest, digest.hasPrefix("sha256:") else {
             throw UpdateError("GitHub has no SHA-256 checksum for this release.")
         }
-        let url = URL(string: "https://github.com/sahib453/Hayt/releases/download/\(tag_name)/\(archive)")!
+        let url = URL(string: "https://github.com/dartersfloss/hayt/releases/download/\(tag_name)/\(archive)")!
         let (file, response) = try await URLSession.shared.download(from: url)
         defer { try? FileManager.default.removeItem(at: file) }
         try Self.validate(response)
@@ -133,7 +133,7 @@ final class Updater: ObservableObject {
                 return
             }
             do {
-                let url = URL(string: "https://api.github.com/repos/sahib453/Hayt/releases/latest")!
+                let url = URL(string: "https://api.github.com/repos/dartersfloss/hayt/releases/latest")!
                 let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
                 let (data, response) = try await URLSession.shared.data(for: request)
                 try Release.validate(response)

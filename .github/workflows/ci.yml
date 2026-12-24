@@ -15,23 +15,41 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
-# The checks that need neither Windows nor Wine. The full build and the GPU tests
-# run on a Mac (tools/macos/test-wine.sh); see DEVELOPING.md.
 jobs:
-  check:
+  linux:
+    name: Linux (Tier 1 + Tier 2 + Windows cross-check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      # The version pinned in rust-toolchain.toml.
-      - run: rustup toolchain install
+      - name: Install pinned Rust toolchain and Windows cross-check target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnullvm
       - uses: Swatinem/rust-cache@v2
-      # Nothing from a game is ever committed (docs/asset-policy.md).
-      - name: Asset policy
+      - name: Clean-room asset and path policy
         run: cargo xtask policy
-      - name: xtask tests
-        run: cargo test -p xtask --locked
-      # Texture layouts and codecs, BCPack among them.
-      - name: Format tests
-        run: cargo test -p hayt-formats --lib --locked
+      - name: Strict Clippy on core/CLI/proto/xtask crates
+        run: cargo clippy -p xtask -p hayt-core -p hayt-metal-proto -p hayt-cli -- -D warnings
+      - name: Workspace correctness Clippy
+        run: cargo clippy --workspace --exclude hayt-gpu -- -D clippy::correctness
+      - name: Workspace unit, HostCaps matrix, and shader-lowering tests
+        run: cargo test --workspace --exclude hayt-gpu --locked
+      - name: Clean-room benchmark suite unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/bench -p "test_*.py" -v
+      - name: Windows runtime cross-compilation check
+        run: cargo check --workspace --target x86_64-pc-windows-gnullvm
+
+  macos:
+    name: macOS (Tier 3 host, Metal bridge, ABI parity, Swift launcher)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unified macOS host regression suite
+        run: sh tools/tests/run-host.sh
