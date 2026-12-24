@@ -680,7 +680,7 @@ struct Settings: Codable {
 
     static var baseEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
-        env.removeValue(forKey: "WM_LAUNCHER_PRESET")
+        env.removeValue(forKey: "HAYT_LAUNCHER_PRESET")
         env["PATH"] = "/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.cargo/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         return env
     }
@@ -690,22 +690,21 @@ struct Settings: Codable {
     static let fsrDownload = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/Hayt/fsr4-native-macos-v4.7")
 
-    /// The runtime folder the FSR 4 bridge was built against: install.sh notes it beside the bridge. An install
-    /// from before that used the port's folder.
+    /// The runtime folder the ARM64 FSR 4 bridge was built against: install.sh notes it beside the bridge.
     static func fsrRuntime(root: URL) -> URL {
-        let noted = (try? String(contentsOf: root.appendingPathComponent("target/metal-fsr4/fsr4-root"), encoding: .utf8))?
+        let noted = (try? String(contentsOf: root.appendingPathComponent("target/metal-arm64-fsr4/fsr4-root"), encoding: .utf8))?
             .split(separator: "\n").first.map(String.init) ?? ""
         return noted.hasPrefix("/") ? URL(fileURLWithPath: noted)
             : URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/fsr4-native-macos")
     }
 
-    /// Whether the optional FSR 4 upscaler is ready: its bridge in the checkout and its runtime folder.
-    static func fsrInstalled(root: URL, runtime: URL? = nil, arm64: Bool = false) -> Bool {
+    /// Whether the optional ARM64 FSR 4 upscaler is ready: its bridge in the checkout and its runtime folder.
+    static func fsrInstalled(root: URL, runtime: URL? = nil) -> Bool {
         let fm = FileManager.default
         let runtime = runtime ?? fsrRuntime(root: root)
-        let dir = arm64 ? "target/metal-arm64-fsr4" : "target/metal-fsr4"
-        let win = arm64 ? "aarch64-windows" : "x86_64-windows"
-        let unix = arm64 ? "aarch64-unix" : "x86_64-unix"
+        let dir = "target/metal-arm64-fsr4"
+        let win = "aarch64-windows"
+        let unix = "aarch64-unix"
         // A bridge older than its sources is rebuilt by `hayt run`, so it does not count as installed.
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
         guard let dll = modified(root.appendingPathComponent("\(dir)/\(win)/hayt_metal.dll")),
@@ -777,11 +776,17 @@ struct Settings: Codable {
         }
     }
 
-    /// Locates the native ARM64 Wine prefix in this checkout first, then the shared alias cache.
+    /// Locates the native ARM64 Wine prefix in this checkout first, then shared alias caches.
     static func arm64WineDir(root: URL, cache: URL = arm64Cache) -> URL? {
         let fm = FileManager.default
-        for dir in [root.appendingPathComponent("target/wine-arm64"),
-                    cache.appendingPathComponent("target/wine-arm64")] {
+        let homeCaches = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
+        let candidates: [URL] = [
+            root.appendingPathComponent("target/wine-arm64"),
+            cache.appendingPathComponent("target/wine-arm64"),
+            homeCaches.appendingPathComponent("winmac-macos-arm64/target/wine-arm64"),
+            homeCaches.appendingPathComponent("victory-macos-arm64/target/wine-arm64"),
+        ]
+        for dir in candidates {
             let bin = dir.appendingPathComponent("bin/wine").path
             let app = dir.appendingPathComponent("lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine").path
             if fm.isExecutableFile(atPath: bin) && fm.isExecutableFile(atPath: app) { return dir }
@@ -789,7 +794,7 @@ struct Settings: Codable {
         return nil
     }
 
-    /// Whether the optional Native ARM64 Wine runtime and its ARM64 Metal bridge are ready.
+    /// Whether Native ARM64 Wine and its ARM64 Metal bridge are ready and up to date.
     static func arm64Installed(root: URL, cache: URL = arm64Cache, msc: URL = arm64MscLib) -> Bool {
         let fm = FileManager.default
         let hasMsc = fm.fileExists(atPath: msc.path)
@@ -798,10 +803,17 @@ struct Settings: Codable {
         let dll = root.appendingPathComponent("target/metal-arm64/aarch64-windows/hayt_metal.dll")
         let so = root.appendingPathComponent("target/metal-arm64/aarch64-unix/hayt_metal.so")
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
-        if let built = modified(dll),
-           let changed = modified(root.appendingPathComponent("tools/macos/build-metal-bridge.sh")),
-           changed > built { return false }
-        return fm.fileExists(atPath: dll.path) && fm.fileExists(atPath: so.path)
+        guard let dllDate = modified(dll), let soDate = modified(so) else { return false }
+        let built = min(dllDate, soDate)
+        for source in ["tools/macos/build-metal-bridge.sh", "tools/metal/bridge/bridge.m",
+                       "tools/metal/fg-projection/projected.h"] {
+            if let changed = modified(root.appendingPathComponent(source)), changed > built { return false }
+        }
+        let bridgeDir = root.appendingPathComponent("tools/metal/bridge")
+        for file in (try? fm.contentsOfDirectory(atPath: bridgeDir.path)) ?? [] where file.hasSuffix(".h") {
+            if let changed = modified(bridgeDir.appendingPathComponent(file)), changed > built { return false }
+        }
+        return true
     }
 
     /// Whether Apple CrossArchitecture.framework is staged into the installed Native ARM64 Wine prefix.
@@ -813,12 +825,12 @@ struct Settings: Codable {
             && fm.fileExists(atPath: dir.appendingPathComponent("lib/wine/aarch64-windows/libcrossarchitecture.dll").path)
     }
 
-    /// The optional Native ARM64 Wine install (System page): runs tools/macos/setup-arm64.sh.
+    /// Native ARM64 Wine setup (System page): runs ./setup.sh.
     static func arm64SetupProcess(root: URL, dmg: URL?, signedLoader: URL?, profile: URL?) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = [root.appendingPathComponent("tools/macos/setup-arm64.sh").path]
+        p.arguments = [root.appendingPathComponent("setup.sh").path]
         var env = baseEnvironment
         for key in ["GPTK_DMG", "WINE_SIGNED_LOADER", "WINE_PROVISIONING_PROFILE"] { env.removeValue(forKey: key) }
         if let dmg { env["GPTK_DMG"] = dmg.path }

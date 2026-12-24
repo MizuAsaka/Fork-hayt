@@ -70,12 +70,18 @@ enum TopCommand {
         /// Print the resolved manifest and command without executing Wine.
         #[arg(long)]
         dry_run: bool,
+        /// Skip automatic Cargo runtime and Metal bridge rebuilds.
+        #[arg(long)]
+        no_build: bool,
         /// Optional log file path for session output.
         #[arg(long)]
         log: Option<PathBuf>,
         /// Optional path to F10 settings.ini.
         #[arg(long)]
         settings_ini: Option<PathBuf>,
+        /// Extra arguments forwarded verbatim to the title after `--`.
+        #[arg(last = true)]
+        title_args: Vec<String>,
     },
 
     /// Inspect effective run configuration, simulate hosts, or list declarative profiles.
@@ -118,6 +124,9 @@ enum TopCommand {
         /// Declarative profile name under profiles/*.toml.
         #[arg(long, default_value = "default")]
         profile: String,
+        /// Prewarm mode (`only`, `recent`, `pipelines`, `all`).
+        #[arg(long, default_value = "pipelines")]
+        mode: String,
         /// Rebuild existing cached entries.
         #[arg(long)]
         force: bool,
@@ -358,10 +367,210 @@ fn detect_chromium_gpu_helpers() -> Vec<String> {
     found.into_iter().collect()
 }
 
+fn to_wine_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return raw.into_owned();
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut out = String::from("Z:");
+    out.push_str(&abs.to_string_lossy().replace('/', "\\"));
+    out
+}
+
+fn find_llvm_mingw(repo_root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HAYT_LLVM_MINGW") {
+        let p = PathBuf::from(explicit);
+        if p.join("bin/arm64ec-w64-mingw32-clang").is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        repo_root.join("target/llvm-mingw"),
+        PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/llvm-mingw"),
+        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/llvm-mingw"),
+        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/llvm-mingw"),
+    ];
+    candidates
+        .into_iter()
+        .find(|p| p.join("bin/arm64ec-w64-mingw32-clang").is_file())
+}
+
+fn find_msc_lib(repo_root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HAYT_MSC_LIB") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        repo_root.join("target/wine-arm64/lib/external/libmetalirconverter.dylib"),
+        PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
+        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
+        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
+        PathBuf::from("/usr/local/lib/libmetalirconverter.dylib"),
+        PathBuf::from("/opt/homebrew/lib/libmetalirconverter.dylib"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn select_bridge_dir(repo_root: &Path, resolved: &ResolvedConfig, bridge_override: Option<&str>) -> (PathBuf, bool) {
+    if let Some(raw) = bridge_override.filter(|s| !s.trim().is_empty()) {
+        let p = PathBuf::from(raw.trim());
+        let dir = if p.is_absolute() { p } else { repo_root.join("target").join(p) };
+        let is_fsr4 = dir.to_string_lossy().contains("fsr4");
+        return (dir, is_fsr4);
+    }
+    let want_fsr4 = matches!(resolved.get("HAYT_FSR4"), "1" | "412");
+    if want_fsr4 && resolved.host.fsr4_installed {
+        return (repo_root.join("target/metal-arm64-fsr4"), true);
+    }
+    (repo_root.join("target/metal-arm64"), false)
+}
+
+fn mtime(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn bridge_needs_rebuild(repo_root: &Path, bridge_dir: &Path) -> bool {
+    let Some(so_t) = mtime(&bridge_dir.join("aarch64-unix/hayt_metal.so")) else {
+        return true;
+    };
+    let Some(dll_t) = mtime(&bridge_dir.join("aarch64-windows/hayt_metal.dll")) else {
+        return true;
+    };
+    let built = so_t.min(dll_t);
+    for rel in [
+        "tools/macos/build-metal-bridge.sh",
+        "tools/metal/fg-projection/projected.h",
+    ] {
+        if mtime(&repo_root.join(rel)).is_some_and(|t| t > built) {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(repo_root.join("tools/metal/bridge")) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(ext) = p.extension().and_then(|e| e.to_str())
+                && matches!(ext, "h" | "m" | "c")
+                && mtime(&p).is_some_and(|t| t > built)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ensure_metal_bridge(repo_root: &Path, bridge_dir: &Path, is_fsr4: bool) -> Result<()> {
+    if !bridge_needs_rebuild(repo_root, bridge_dir) {
+        return Ok(());
+    }
+    let mingw = find_llvm_mingw(repo_root)
+        .context("llvm-mingw (arm64ec-w64-mingw32-clang) not found; run ./setup.sh or set HAYT_LLVM_MINGW")?;
+    let cc = mingw.join("bin/arm64ec-w64-mingw32-clang");
+    eprintln!("hayt: building ARM64 Metal bridge -> {}", bridge_dir.display());
+    let mut cmd = Command::new("sh");
+    cmd.arg(repo_root.join("tools/macos/build-metal-bridge.sh"))
+        .arg(bridge_dir)
+        .arg(&cc)
+        .current_dir(repo_root);
+    if is_fsr4 {
+        cmd.env("HAYT_BUILD_FSR4", "1");
+    }
+    let status = cmd.status().context("building ARM64 Metal bridge")?;
+    if !status.success() {
+        bail!("ARM64 Metal bridge build failed (exit {:?})", status.code());
+    }
+    Ok(())
+}
+
+fn ensure_arm64ec_runtime(repo_root: &Path, rt_exe: &Path) -> Result<()> {
+    if rt_exe.is_file() {
+        return Ok(());
+    }
+    let mingw = find_llvm_mingw(repo_root)
+        .context("llvm-mingw not found to build hayt-rt.exe; run ./setup.sh or set HAYT_LLVM_MINGW")?;
+    let sdk = find_arm64ec_sdk(repo_root)
+        .context("ARM64EC SDK not found to build hayt-rt.exe; run ./setup.sh or set HAYT_ARM64EC_SDK")?;
+    eprintln!("hayt: building ARM64EC runtime -> {}", rt_exe.display());
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "arm64ec-pc-windows-msvc",
+            "-p",
+            "hayt-runtime",
+        ])
+        .current_dir(repo_root)
+        .env("HAYT_LLVM_MINGW", &mingw)
+        .env("HAYT_ARM64EC_SDK", &sdk)
+        .status()
+        .context("building arm64ec hayt-rt.exe")?;
+    if !status.success() || !rt_exe.is_file() {
+        bail!("failed to build ARM64EC runtime at {}", rt_exe.display());
+    }
+    Ok(())
+}
+
+fn ensure_host_runtime(repo_root: &Path, rt_bin: &Path) -> Result<()> {
+    if rt_bin.is_file() {
+        return Ok(());
+    }
+    eprintln!("hayt: building native host runtime for prewarm -> {}", rt_bin.display());
+    let status = Command::new("cargo")
+        .args(["build", "--release", "-p", "hayt-runtime"])
+        .current_dir(repo_root)
+        .status()
+        .context("building native host hayt-rt")?;
+    if !status.success() || !rt_bin.is_file() {
+        bail!("failed to build native host runtime at {}", rt_bin.display());
+    }
+    Ok(())
+}
+
+fn prepare_saves_folder(repo_root: &Path, resolved: &ResolvedConfig) -> Option<PathBuf> {
+    if resolved.get("HAYT_SAVES_FOLDER") == "0" || !resolved.get("HAYT_DATA_DIR").is_empty() {
+        return None;
+    }
+    let script = repo_root.join("tools/macos/saves-folder.sh");
+    if !script.is_file() {
+        return None;
+    }
+    let out = Command::new("sh")
+        .arg(&script)
+        .arg("prepare")
+        .current_dir(repo_root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
 fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
     let host = HostCaps::detect(repo_root, None);
     let wine = find_arm64_wine(repo_root);
     let sdk = find_arm64ec_sdk(repo_root);
+    let mingw = find_llvm_mingw(repo_root);
+    let msc = find_msc_lib(repo_root);
+    let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
     let bridge_so = repo_root.join("target/metal-arm64/aarch64-unix/hayt_metal.so");
     let bridge_dll = repo_root.join("target/metal-arm64/aarch64-windows/hayt_metal.dll");
     let low_power = low_power_mode_on();
@@ -369,7 +578,7 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
 
     if as_json {
         println!(
-            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"arm64ec_sdk\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
+            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"arm64ec_sdk\": {},\n  \"arm64ec_runtime\": {},\n  \"llvm_mingw\": {},\n  \"msc_lib\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
             host.summary(),
             host.gpu_family,
             host.ram_gb,
@@ -377,6 +586,9 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
             host.runtime.as_str(),
             wine.is_some(),
             sdk.is_some(),
+            rt_exe.is_file(),
+            mingw.is_some(),
+            msc.is_some(),
             bridge_so.is_file(),
             bridge_dll.is_file(),
             host.fsr4_installed,
@@ -387,37 +599,54 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
     }
 
     println!("Hayt Doctor");
-    println!("  host:           {}", host.summary());
+    println!("  host:            {}", host.summary());
     println!(
-        "  arm64 wine:     {}",
+        "  arm64 wine:      {}",
         wine.as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "MISSING (run ./setup.sh)".to_owned())
     );
     println!(
-        "  arm64ec sdk:    {}",
+        "  arm64ec sdk:     {}",
         sdk.as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "MISSING (run ./setup.sh)".to_owned())
     );
     println!(
-        "  metal bridge:   so={} dll={}",
+        "  llvm-mingw:      {}",
+        mingw
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "MISSING (run ./setup.sh)".to_owned())
+    );
+    println!(
+        "  msc library:     {}",
+        msc.as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "MISSING (install Apple Metal Shader Converter)".to_owned())
+    );
+    println!(
+        "  arm64ec runtime: {}",
+        if rt_exe.is_file() { "ok" } else { "not built (auto-built on `hayt run`)" }
+    );
+    println!(
+        "  metal bridge:    so={} dll={}",
         if bridge_so.is_file() { "ok" } else { "missing" },
         if bridge_dll.is_file() { "ok" } else { "missing" }
     );
     println!(
-        "  fsr4 runtime:   {}",
+        "  fsr4 runtime:    {}",
         if host.fsr4_installed { "installed" } else { "not installed (optional)" }
     );
     if let Some(lp) = low_power {
         println!(
-            "  low power mode: {}",
+            "  low power mode:  {}",
             if lp { "ON (disable for benchmarking)" } else { "off" }
         );
     }
     if !chromium.is_empty() {
         println!(
-            "  warning:        active Chromium GPU helper(s) detected ({}) — close before A/B benchmarking",
+            "  warning:         active Chromium GPU helper(s) detected ({}) — close before A/B benchmarking",
             chromium.join(", ")
         );
     }
@@ -559,8 +788,10 @@ fn main() -> Result<ExitCode> {
             allow_vars,
             strict,
             dry_run,
+            no_build,
             log,
             settings_ini,
+            title_args,
         } => {
             let mut kv = parse_kv_overrides(&overrides)?;
             if let Some(v) = output {
@@ -604,22 +835,58 @@ fn main() -> Result<ExitCode> {
             }
             let prefix = find_wine_prefix(&repo_root, resolved.host.runtime);
             let wine = find_arm64_wine(&repo_root);
+            let msc_lib = find_msc_lib(&repo_root);
             let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
-            let bridge_dir = repo_root.join("target/metal-arm64");
+            let bridge_override = std::env::var("BRIDGE_DIR").ok();
+            let (bridge_dir, is_fsr4) =
+                select_bridge_dir(&repo_root, &resolved, bridge_override.as_deref());
+            let wine_exe = to_wine_path(&exe);
             if dry_run {
-                println!("wine:       {}", wine.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<auto>".to_owned()));
+                println!(
+                    "wine:       {}",
+                    wine.as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<auto>".to_owned())
+                );
                 println!("wineprefix: {}", prefix.display());
-                println!("runtime:    {}", rt_exe.display());
-                println!("bridge:     {}", bridge_dir.display());
-                println!("exe:        {}", exe.display());
+                println!(
+                    "runtime:    {} ({})",
+                    rt_exe.display(),
+                    if rt_exe.is_file() { "present" } else { "would build" }
+                );
+                println!(
+                    "bridge:     {} ({}{})",
+                    bridge_dir.display(),
+                    if bridge_needs_rebuild(&repo_root, &bridge_dir) { "would build" } else { "fresh" },
+                    if is_fsr4 { ", fsr4" } else { "" }
+                );
+                println!(
+                    "msc_lib:    {}",
+                    msc_lib
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<unset>".to_owned())
+                );
+                println!("wine_exe:   {wine_exe}");
+                println!("flags:      run --execute --console {}", resolved.get("HAYT_CONSOLE"));
+                if !title_args.is_empty() {
+                    println!("title_args: {}", title_args.join(" "));
+                }
                 if let Some(l) = &log {
                     println!("log:        {}", l.display());
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let wine_bin = wine.context("ARM64 Wine not found; run ./setup.sh or set HAYT_WINE_DIR")?;
-            if !rt_exe.is_file() {
-                bail!("ARM64EC runtime missing at {} (run ./setup.sh to build hayt-rt.exe)", rt_exe.display());
+            let wine_bin =
+                wine.context("ARM64 Wine not found; run ./setup.sh or set HAYT_WINE_DIR")?;
+            if !no_build {
+                ensure_metal_bridge(&repo_root, &bridge_dir, is_fsr4)?;
+                ensure_arm64ec_runtime(&repo_root, &rt_exe)?;
+            } else if !rt_exe.is_file() {
+                bail!(
+                    "ARM64EC runtime missing at {} (omit --no-build or run ./setup.sh)",
+                    rt_exe.display()
+                );
             }
             let mut launch_wine = wine_bin.clone();
             if resolved.get_bool("HAYT_APP") {
@@ -641,10 +908,14 @@ fn main() -> Result<ExitCode> {
             let mut cmd = Command::new(&launch_wine);
             cmd.arg(&rt_exe)
                 .arg("run")
+                .arg("--execute")
                 .arg("--console")
                 .arg(resolved.get("HAYT_CONSOLE"))
-                .arg(&exe)
-                .env("WINEPREFIX", &prefix)
+                .arg(&wine_exe);
+            if !title_args.is_empty() {
+                cmd.arg("--").args(&title_args);
+            }
+            cmd.env("WINEPREFIX", &prefix)
                 .env("WINEMSYNC", "1")
                 .env("WINEDLLPATH", &bridge_dir)
                 .env(
@@ -652,6 +923,14 @@ fn main() -> Result<ExitCode> {
                     bridge_dir.join("aarch64-windows/hayt_metal.dll"),
                 )
                 .envs(resolved.env_map());
+            if resolved.get("HAYT_MSC_LIB").is_empty()
+                && let Some(msc) = &msc_lib
+            {
+                cmd.env("HAYT_MSC_LIB", msc);
+            }
+            if let Some(saves_dir) = prepare_saves_folder(&repo_root, &resolved) {
+                cmd.env("HAYT_DATA_DIR", saves_dir);
+            }
             if let Some(log_path) = log {
                 if let Some(parent) = log_path.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -666,49 +945,58 @@ fn main() -> Result<ExitCode> {
         TopCommand::Prewarm {
             exe,
             profile,
+            mode,
             force,
             compute_only,
             dry_run,
         } => {
+            if !matches!(mode.as_str(), "only" | "recent" | "pipelines" | "all") {
+                bail!("invalid --mode '{mode}' (expected only, recent, pipelines, or all)");
+            }
             let mut kv = BTreeMap::new();
+            kv.insert("HAYT_PREWARM".to_owned(), mode.clone());
+            kv.insert("HAYT_PREWARM_WINDOW".to_owned(), "0".to_owned());
+            if force {
+                kv.insert("HAYT_PREWARM_FORCE".to_owned(), "1".to_owned());
+            }
             if compute_only {
                 kv.insert("HAYT_PREBUILD_COMPUTE_ONLY".to_owned(), "1".to_owned());
             }
-            let mut allow = Vec::new();
-            if compute_only {
-                allow.push("HAYT_PREBUILD_COMPUTE_ONLY".to_owned());
-            }
             let resolved =
-                resolve_cli_config(&repo_root, &profile, None, None, kv, &allow, true)?;
+                resolve_cli_config(&repo_root, &profile, None, None, kv, &[], true)?;
             println!("{}", resolved.manifest_line());
-            let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
+            let host_rt = repo_root.join("target/release/hayt-rt");
+            let msc_lib = find_msc_lib(&repo_root);
             if dry_run {
                 println!(
-                    "prewarm: exe={} profile={} force={} compute_only={}",
+                    "prewarm: binary={} mode={} exe={} profile={} force={} compute_only={} msc_lib={}",
+                    host_rt.display(),
+                    mode,
                     exe.display(),
                     resolved.profile_name,
                     force,
-                    compute_only
+                    compute_only,
+                    msc_lib
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<missing>".to_owned())
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            let wine_bin = find_arm64_wine(&repo_root)
-                .context("ARM64 Wine not found; run ./setup.sh or set HAYT_WINE_DIR")?;
-            let prefix = find_wine_prefix(&repo_root, resolved.host.runtime);
-            let bridge_dir = repo_root.join("target/metal-arm64");
-            let mut cmd = Command::new(&wine_bin);
-            cmd.arg(&rt_exe)
-                .arg("translate")
+            ensure_host_runtime(&repo_root, &host_rt)?;
+            let mut cmd = Command::new(&host_rt);
+            cmd.arg("translate")
                 .arg("--cache")
                 .arg("--pipelines")
                 .arg(&exe)
-                .env("WINEPREFIX", &prefix)
-                .env("WINEDLLPATH", &bridge_dir)
+                .current_dir(&repo_root)
                 .envs(resolved.env_map());
-            if force {
-                cmd.env("HAYT_PREWARM_FORCE", "1");
+            if resolved.get("HAYT_MSC_LIB").is_empty()
+                && let Some(msc) = &msc_lib
+            {
+                cmd.env("HAYT_MSC_LIB", msc);
             }
-            let status = cmd.status().context("running offline prewarm")?;
+            let status = cmd.status().context("running native offline prewarm")?;
             Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
         }
         TopCommand::Doctor { json } => {
@@ -822,12 +1110,82 @@ mod tests {
             "hw",
             "--strict",
             "--dry-run",
+            "--no-build",
+            "/tmp/title.exe",
+            "--",
+            "-windowed",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            TopCommand::Run {
+                dry_run: true,
+                strict: true,
+                no_build: true,
+                ref title_args,
+                ..
+            } if title_args == &vec!["-windowed".to_owned()]
+        ));
+
+        let parsed_pre = Cli::try_parse_from([
+            "hayt",
+            "prewarm",
+            "--mode",
+            "recent",
+            "--dry-run",
             "/tmp/title.exe",
         ])
         .unwrap();
-        assert!(matches!(parsed.command, TopCommand::Run { dry_run: true, strict: true, .. }));
+        assert!(matches!(
+            parsed_pre.command,
+            TopCommand::Prewarm { ref mode, dry_run: true, .. } if mode == "recent"
+        ));
 
         let parsed_doc = Cli::try_parse_from(["hayt", "doctor", "--json"]).unwrap();
         assert!(matches!(parsed_doc.command, TopCommand::Doctor { json: true }));
+    }
+
+    #[test]
+    fn to_wine_path_converts_posix_and_preserves_drive_paths() {
+        assert_eq!(to_wine_path(Path::new("/tmp/game/title.exe")), r"Z:\tmp\game\title.exe");
+        assert_eq!(
+            to_wine_path(Path::new(r"Z:\Users\example\title.exe")),
+            r"Z:\Users\example\title.exe"
+        );
+        assert_eq!(
+            to_wine_path(Path::new(r"C:\Program Files\title.exe")),
+            r"C:\Program Files\title.exe"
+        );
+    }
+
+    #[test]
+    fn select_bridge_dir_respects_fsr4_and_override() {
+        let root = workspace_root();
+        let mut fsr_env = BTreeMap::new();
+        fsr_env.insert("HAYT_FSR4".to_owned(), "1".to_owned());
+        let resolved_fsr = resolve_cli_config(
+            &root,
+            "default",
+            Some("gpu=apple9,ram=64,macos=27,fsr4=1"),
+            None,
+            fsr_env,
+            &[],
+            false,
+        )
+        .unwrap();
+        let (dir, is_fsr4) = select_bridge_dir(&root, &resolved_fsr, None);
+        assert!(is_fsr4);
+        assert!(dir.ends_with("target/metal-arm64-fsr4"));
+
+        let (ov_dir, ov_fsr4) = select_bridge_dir(&root, &resolved_fsr, Some("metal-custom"));
+        assert!(!ov_fsr4);
+        assert!(ov_dir.ends_with("target/metal-custom"));
+    }
+
+    #[test]
+    fn bridge_needs_rebuild_detects_missing_outputs() {
+        let root = workspace_root();
+        let missing = root.join("target/nonexistent-bridge-dir-for-test");
+        assert!(bridge_needs_rebuild(&root, &missing));
     }
 }

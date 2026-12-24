@@ -9,6 +9,10 @@ elif [ -x "$ROOT/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang" ]; then
     BIN="$ROOT/target/llvm-mingw/bin"
 elif [ -x "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang" ]; then
     BIN="$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin"
+elif [ -x "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang" ]; then
+    BIN="$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin"
+elif [ -x "$HOME/Library/Caches/victory-macos-arm64/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang" ]; then
+    BIN="$HOME/Library/Caches/victory-macos-arm64/target/llvm-mingw/bin"
 else
     BIN=""
 fi

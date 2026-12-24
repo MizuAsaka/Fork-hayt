@@ -9,7 +9,12 @@ bundle=Hayt.app/Contents
 work=target/launcher
 mkdir -p "$bundle/MacOS" "$bundle/Resources" "$work/Hayt.iconset"
 export CLANG_MODULE_CACHE_PATH="$PWD/target/launcher-cache"
-swiftc -target arm64-apple-macosx15.0 -O "$src"/{RunConfig,Launch,Bindings,Controls,Update,Session,Style,SetupGuide,DualSense,App,CommunityModel,Community}.swift -o "$work/Hayt"
+if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+    SWIFTC=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc)
+else
+    SWIFTC=(swiftc)
+fi
+"${SWIFTC[@]}" -target arm64-apple-macosx15.0 -O "$src"/{RunConfig,Launch,Bindings,Controls,Update,Session,Style,SetupGuide,DualSense,App,CommunityModel,Community}.swift -o "$work/Hayt"
 swift "$src/Icon.swift" "$work/Hayt.iconset"
 iconutil -c icns "$work/Hayt.iconset" -o "$bundle/Resources/Hayt.icns"
 # Reflect changes to registered switches and documented flags on each build.

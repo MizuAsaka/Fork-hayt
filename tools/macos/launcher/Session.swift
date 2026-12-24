@@ -56,7 +56,7 @@ final class Session: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         do {
-            profile = try LaunchProfile(path: ProcessInfo.processInfo.environment["WM_LAUNCHER_PRESET"])
+            profile = try LaunchProfile(path: ProcessInfo.processInfo.environment["HAYT_LAUNCHER_PRESET"])
         } catch {
             FileHandle.standardError.write(Data("Cannot open launcher preset. Check its path and settings.\n".utf8))
             exit(EXIT_FAILURE)
@@ -169,7 +169,7 @@ final class Session: ObservableObject {
         run(Settings.setupProcess(root: root, dmg: dmg), setup: true)
     }
 
-    var fsrInstalled: Bool { Settings.fsrInstalled(root: root, arm64: settings.wineArm64) }
+    var fsrInstalled: Bool { Settings.fsrInstalled(root: root) }
     var fsrReducedGrid: Bool { Settings.fsrReducedGrid(root: root) }
 
     /// The optional FSR 4 upscaler, from the System page. Its log is kept in bench-logs like setup's.
