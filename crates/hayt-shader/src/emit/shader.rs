@@ -1143,23 +1143,26 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
-        // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible Tier-1 compute shaders.
+        // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible compute shaders.
         let hair = if air_direct
             && let Some(threads) = self.threads
             && self.mesh.is_none()
             && self.gs.is_none()
-            && self.samplers == 0
-            && self.memory.is_none()
-            && self.memory_dirty.is_none()
-            && self.view_addresses.is_none()
-            && self.view_marks.is_none()
-            && self.view_writes.is_none()
             && self.structures.is_empty()
         {
             let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
             let s: Vec<u8> = self.root_srvs.iter().map(|&(s, _)| s).collect();
             let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
-            let slots = super::air::canonical_compute_top_ab(user_data_dwords.next_multiple_of(4), &c, &s, &u);
+            let marks_pair = self.view_writes.is_some();
+            let extra = super::air::ComputeExtraSlots {
+                memory: self.memory.is_some(),
+                memory_dirty: self.memory_dirty.is_some(),
+                view_addresses: self.view_addresses.is_some(),
+                view_marks: marks_pair,
+                view_writes: marks_pair,
+                static_samplers: self.samplers > 0,
+            };
+            let slots = super::air::canonical_compute_top_ab(user_data_dwords.next_multiple_of(4), &c, &s, &u, extra);
             super::air::emit_compute_hair(&self.m, threads, &slots)
         } else {
             None

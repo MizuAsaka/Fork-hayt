@@ -30,6 +30,9 @@ pub enum TopAbSlot {
     UserData { dwords: u32 },
     /// Root descriptor pointer (`ptr addrspace(1)`) for `(kind, space, register)`.
     RootPtr { kind: RootKind, space: u32, register: u32, byte_offset: u32 },
+    /// Static sampler table pointer (`u64` -> array of 24-byte `Entry` structs)
+    /// placed at the very end of `top_level_global_ab` when static samplers exist.
+    StaticSamplersTable { byte_offset: u32 },
 }
 
 /// Attempts to lower a post-opt compute `bitcode::Module` directly into a
@@ -45,14 +48,30 @@ pub(crate) fn emit_compute_hair(
     Some(metallib::wrap_hair("main", tg_size, &mtlb))
 }
 
+/// Extra memory-space / static-sampler flags matching `hayt-gpu`'s `layout::layout`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ComputeExtraSlots {
+    pub memory: bool,
+    pub memory_dirty: bool,
+    pub view_addresses: bool,
+    pub view_marks: bool,
+    pub view_writes: bool,
+    pub static_samplers: bool,
+}
+
 /// Builds canonical `TopAbSlot` layout matching `hayt-gpu`'s compute `StagePlan`
-/// (`b0, space 0` constants first, then 8-byte aligned root descriptors in
-/// ascending order: root CBVs, root SRVs, root UAVs, `VIEW_STRIDES`).
+/// and `pipeline::layout::layout` exact order:
+/// 1. `b0, space 0` user-data constants (`user_data_dwords`, 0-based)
+/// 2. `root_cbvs`, `root_srvs`, `root_uavs` (`ROOT_CBV_SPACE = 1`, 8-byte aligned)
+/// 3. `memory` (`t0, space 2`), `memory_dirty` (`u0, space 2`), `view_addresses` (`t1, space 2`)
+/// 4. `view_marks` (`t2, space 2`), `view_writes` (`u1, space 2`)
+/// 5. `StaticSamplersTable` pointer at the end when static samplers are present.
 pub(crate) fn canonical_compute_top_ab(
     user_data_dwords: u32,
     root_cbvs: &[u8],
     root_srvs: &[u8],
     root_uavs: &[u8],
+    extra: ComputeExtraSlots,
 ) -> Vec<TopAbSlot> {
     let mut slots = Vec::new();
     let mut off = 0u32;
@@ -80,6 +99,27 @@ pub(crate) fn canonical_compute_top_ab(
     }
     for &r in root_uavs {
         push_ptr(RootKind::Uav, crate::emit::ROOT_CBV_SPACE, u32::from(r));
+    }
+    if extra.memory {
+        push_ptr(RootKind::Srv, crate::emit::MEMORY_SPACE, 0);
+    }
+    if extra.memory_dirty {
+        push_ptr(RootKind::Uav, crate::emit::MEMORY_SPACE, 0);
+    }
+    if extra.view_addresses {
+        push_ptr(RootKind::Srv, crate::emit::MEMORY_SPACE, 1);
+    }
+    if extra.view_marks {
+        push_ptr(RootKind::Srv, crate::emit::MEMORY_SPACE, crate::emit::VIEW_MARKS);
+    }
+    if extra.view_writes {
+        push_ptr(RootKind::Uav, crate::emit::MEMORY_SPACE, crate::emit::VIEW_WRITES);
+    }
+    if extra.static_samplers {
+        if !off.is_multiple_of(8) {
+            off = off.next_multiple_of(8);
+        }
+        slots.push(TopAbSlot::StaticSamplersTable { byte_offset: off });
     }
     slots
 }

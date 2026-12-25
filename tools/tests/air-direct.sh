@@ -148,6 +148,165 @@ for i in 0..<inputs.count {
                  "firstbit[\(i)] x=\(String(x, radix: 16)): got (\(fbPtr[i*2]), \(fbPtr[i*2+1])), expected (\(expLo), \(expHi))")
 }
 print("air-direct: firstbit_check PASS (8/8 bit-exact incl. 0 -> -1, 0x80000000 -> 31, SRV/UAV t0/u0 distinct)")
+
+// 6. Tier-2: waveGetLaneIndex + wavePrefixOp + quadOp X + atomicCompareExchange.i32 + f16 math.
+let wURL = URL(fileURLWithPath: dir).appendingPathComponent("tier2_wave_cas_f16.metallib")
+let wData = try Data(contentsOf: wURL)
+let wLib = try device.makeLibrary(data: wData.withUnsafeBytes { DispatchData(bytes: $0) })
+let wFn = wLib.makeFunction(name: "main")!
+let wPso = try device.makeComputePipelineState(function: wFn)
+let wOut = device.makeBuffer(length: 16 + 32 * 16, options: .storageModeShared)!
+memset(wOut.contents(), 0, 16 + 32 * 16)
+let wTop = device.makeBuffer(length: 8, options: .storageModeShared)!
+wTop.contents().storeBytes(of: wOut.gpuAddress, toByteOffset: 0, as: UInt64.self)
+let wCb = queue.makeCommandBuffer()!
+let wEnc = wCb.makeComputeCommandEncoder()!
+wEnc.setComputePipelineState(wPso)
+wEnc.setBuffer(dummyHeap, offset: 0, index: 0)
+wEnc.setBuffer(dummyHeap, offset: 0, index: 1)
+wEnc.setBuffer(wTop, offset: 0, index: 2)
+wEnc.useResource(wOut, usage: .write)
+wEnc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+wEnc.endEncoding()
+wCb.commit()
+wCb.waitUntilCompleted()
+precondition(wCb.status == .completed, "tier2 wave/cas/f16 cb failed: \(String(describing: wCb.error))")
+let wPtr = wOut.contents().bindMemory(to: UInt32.self, capacity: 4 + 32 * 4)
+precondition(wPtr[0] == 777, "CAS winner: got \(wPtr[0]), expected 777")
+for lane in 0..<32 {
+    let base = 4 + lane * 4
+    let expPref = UInt32(lane * (lane - 1) / 2)
+    let expQx = UInt32(lane ^ 1)
+    precondition(wPtr[base] == UInt32(lane), "lane \(lane) got \(wPtr[base])")
+    precondition(wPtr[base + 1] == expPref, "prefix[\(lane)] got \(wPtr[base + 1]) exp \(expPref)")
+    precondition(wPtr[base + 2] == expQx, "quadX[\(lane)] got \(wPtr[base + 2]) exp \(expQx)")
+    precondition(wPtr[base + 3] == 7, "f16 fma->f32->f16->f32->uint got \(wPtr[base + 3]) exp 7")
+}
+print("air-direct: tier2_wave_cas_f16 PASS (32/32 lanes bit-exact: lane_index, prefix_sum, quad_xor, CAS=777, f16=7)")
+
+// 7. Tier-2: 2D texture sampleLevel (static sampler table + heap sampler) + getDimensions (valid + null).
+let tURL = URL(fileURLWithPath: dir).appendingPathComponent("tier2_tex_smp_dims.metallib")
+let tData = try Data(contentsOf: tURL)
+let tLib = try device.makeLibrary(data: tData.withUnsafeBytes { DispatchData(bytes: $0) })
+let tFn = tLib.makeFunction(name: "main")!
+let tPso = try device.makeComputePipelineState(function: tFn)
+
+let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: 16, height: 8, mipmapped: false)
+td.usage = [.shaderRead]
+let tex = device.makeTexture(descriptor: td)!
+var texels = [Float](repeating: 0, count: 16 * 8 * 4)
+for i in 0..<(16 * 8) {
+    texels[i * 4 + 0] = 0.25
+    texels[i * 4 + 1] = 0.75
+    texels[i * 4 + 2] = 0.5
+    texels[i * 4 + 3] = 1.0
+}
+tex.replace(region: MTLRegionMake2D(0, 0, 16, 8), mipmapLevel: 0, withBytes: texels, bytesPerRow: 16 * 16)
+
+let sd = MTLSamplerDescriptor()
+sd.minFilter = .nearest; sd.magFilter = .nearest; sd.mipFilter = .nearest
+sd.supportArgumentBuffers = true
+let smp = device.makeSamplerState(descriptor: sd)!
+
+let resHeap = device.makeBuffer(length: 48, options: .storageModeShared)!
+memset(resHeap.contents(), 0, 48)
+// Slot 0: valid texture at Entry + 8; Slot 1: null (0).
+resHeap.contents().storeBytes(of: tex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+
+let smpHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
+memset(smpHeap.contents(), 0, 24)
+smpHeap.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
+
+let staticTbl = device.makeBuffer(length: 24, options: .storageModeShared)!
+memset(staticTbl.contents(), 0, 24)
+staticTbl.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
+
+let tOut = device.makeBuffer(length: 32, options: .storageModeShared)!
+memset(tOut.contents(), 0, 32)
+let tTop = device.makeBuffer(length: 16, options: .storageModeShared)!
+tTop.contents().storeBytes(of: tOut.gpuAddress, toByteOffset: 0, as: UInt64.self)
+tTop.contents().storeBytes(of: staticTbl.gpuAddress, toByteOffset: 8, as: UInt64.self)
+
+let tCb = queue.makeCommandBuffer()!
+let tEnc = tCb.makeComputeCommandEncoder()!
+tEnc.setComputePipelineState(tPso)
+tEnc.setBuffer(resHeap, offset: 0, index: 0)
+tEnc.setBuffer(smpHeap, offset: 0, index: 1)
+tEnc.setBuffer(tTop, offset: 0, index: 2)
+tEnc.useResource(tex, usage: .read)
+tEnc.useResource(staticTbl, usage: .read)
+tEnc.useResource(tOut, usage: .write)
+tEnc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+tEnc.endEncoding()
+tCb.commit()
+tCb.waitUntilCompleted()
+precondition(tCb.status == .completed, "tier2 tex/smp/dims cb failed: \(String(describing: tCb.error))")
+let tf = tOut.contents().bindMemory(to: Float.self, capacity: 8)
+let ti = tOut.contents().bindMemory(to: UInt32.self, capacity: 8)
+precondition(abs(tf[0] - 0.25) < 1e-4, "static sample.r got \(tf[0]) exp 0.25")
+precondition(abs(tf[1] - 0.75) < 1e-4, "heap sample.g got \(tf[1]) exp 0.75")
+precondition(ti[2] == 16 && ti[3] == 8 && ti[4] == 0 && ti[5] == 1,
+             "getDimensions got w=\(ti[2]) h=\(ti[3]) null_w=\(ti[4]) mips=\(ti[5])")
+print("air-direct: tier2_tex_smp_dims PASS (static+heap sampler bit-exact, 16x8 mips=1, null=0)")
+
+// 8. Tier-2: heap buffer bounds check (in-bounds, OOB=0, null=0) + texture ResourceMinLODClamp (`Entry + 16`).
+let bURL = URL(fileURLWithPath: dir).appendingPathComponent("tier2_bounds_minlod.metallib")
+let bData = try Data(contentsOf: bURL)
+let bLib = try device.makeLibrary(data: bData.withUnsafeBytes { DispatchData(bytes: $0) })
+let bFn = bLib.makeFunction(name: "main")!
+let bPso = try device.makeComputePipelineState(function: bFn)
+
+let inB = device.makeBuffer(length: 8, options: .storageModeShared)!
+inB.contents().storeBytes(of: UInt32(0x1234_5678), toByteOffset: 0, as: UInt32.self)
+inB.contents().storeBytes(of: UInt32(0xdead_beef), toByteOffset: 4, as: UInt32.self)
+
+let md2 = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: 2, height: 2, mipmapped: true)
+md2.usage = [.shaderRead]
+let mipTex = device.makeTexture(descriptor: md2)!
+let mip0: [Float] = [0.1, 0, 0, 1,  0.1, 0, 0, 1,  0.1, 0, 0, 1,  0.1, 0, 0, 1]
+let mip1: [Float] = [0.9, 0, 0, 1]
+mipTex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: mip0, bytesPerRow: 2 * 16)
+mipTex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 1, withBytes: mip1, bytesPerRow: 1 * 16)
+
+let bHeap = device.makeBuffer(length: 72, options: .storageModeShared)!
+memset(bHeap.contents(), 0, 72)
+// Slot 0: valid 8-byte buffer
+bHeap.contents().storeBytes(of: inB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+bHeap.contents().storeBytes(of: UInt64(8), toByteOffset: 16, as: UInt64.self)
+// Slot 1: null buffer (gpu=0, size=0)
+// Slot 2: 2-mip texture clamped to min_lod = 1.0
+bHeap.contents().storeBytes(of: mipTex.gpuResourceID._impl, toByteOffset: 48 + 8, as: UInt64.self)
+bHeap.contents().storeBytes(of: UInt64(Float(1.0).bitPattern), toByteOffset: 48 + 16, as: UInt64.self)
+
+let bOut = device.makeBuffer(length: 16, options: .storageModeShared)!
+memset(bOut.contents(), 0xff, 16)
+let bTop = device.makeBuffer(length: 8, options: .storageModeShared)!
+bTop.contents().storeBytes(of: bOut.gpuAddress, toByteOffset: 0, as: UInt64.self)
+
+let bCb = queue.makeCommandBuffer()!
+let bEnc = bCb.makeComputeCommandEncoder()!
+bEnc.setComputePipelineState(bPso)
+bEnc.setBuffer(bHeap, offset: 0, index: 0)
+bEnc.setBuffer(smpHeap, offset: 0, index: 1)
+bEnc.setBuffer(bTop, offset: 0, index: 2)
+bEnc.useResource(inB, usage: .read)
+bEnc.useResource(mipTex, usage: .read)
+bEnc.useResource(bOut, usage: .write)
+bEnc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                          threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+bEnc.endEncoding()
+bCb.commit()
+bCb.waitUntilCompleted()
+precondition(bCb.status == .completed, "tier2 bounds/minlod cb failed: \(String(describing: bCb.error))")
+let bi = bOut.contents().bindMemory(to: UInt32.self, capacity: 4)
+let bf = bOut.contents().bindMemory(to: Float.self, capacity: 4)
+precondition(bi[0] == 0x1234_5678, "in-bounds got \(String(bi[0], radix: 16))")
+precondition(bi[1] == 0, "OOB got \(bi[1]) exp 0")
+precondition(bi[2] == 0, "null got \(bi[2]) exp 0")
+precondition(abs(bf[3] - 0.9) < 1e-4, "min_lod clamp got \(bf[3]) exp 0.9")
+print("air-direct: tier2_bounds_minlod PASS (in-bounds=0x12345678, OOB=0, null=0, min_lod=0.9)")
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"

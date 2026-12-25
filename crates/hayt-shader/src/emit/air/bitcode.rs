@@ -78,6 +78,7 @@ pub(crate) enum CastOp {
     SiToFp = 6,
     FpTrunc = 7,
     FpExt = 8,
+    PtrToInt = 9,
     Bitcast = 11,
 }
 
@@ -107,6 +108,7 @@ pub(crate) enum Op {
     Gep { inbounds: bool, pointee: Ty, ptr: V, indices: Vec<V> },
     Load { ptr: V, align_log2: u8, volatile: bool },
     Store { ptr: V, val: V, align_log2: u8, volatile: bool },
+    Alloca { value_ty: Ty, size_ty: Ty, size: V, align_log2: u8 },
     AtomicRmw { op: RmwOp, ptr: V, val: V, ordering: u8, scope: u8 },
     CmpXchg { ptr: V, cmp: V, new: V, succ_order: u8, fail_order: u8, scope: u8 },
     Call { func: u32, args: Vec<V> },
@@ -175,6 +177,9 @@ pub(crate) struct AirModule {
     arg_tys: Vec<Ty>,
     insts: Vec<Inst>,
     pub blocks: Vec<Block>,
+    /// Optional child blocks placed immediately after a parent block when
+    /// finalizing bitcode order (keeps original `BlockId`s stable during lowering).
+    block_children: Vec<Vec<usize>>,
     mds: Vec<Md>,
     named_mds: Vec<(String, Vec<u32>)>,
 }
@@ -194,6 +199,7 @@ impl AirModule {
             arg_tys: Vec::new(),
             insts: Vec::new(),
             blocks: Vec::new(),
+            block_children: Vec::new(),
             mds: Vec::new(),
             named_mds: Vec::new(),
         }
@@ -337,7 +343,70 @@ impl AirModule {
     pub fn add_block(&mut self) -> usize {
         let id = self.blocks.len();
         self.blocks.push(Block::default());
+        self.block_children.push(Vec::new());
         id
+    }
+
+    /// Allocates a new block logically ordered immediately after `parent`
+    /// once `finalize_block_order()` runs.
+    pub fn add_block_after(&mut self, parent: usize) -> usize {
+        let id = self.add_block();
+        self.block_children[parent].push(id);
+        id
+    }
+
+    /// Reorders `self.blocks` so any blocks created via `add_block_after` sit
+    /// immediately after their parent, rewriting all `Br`, `CondBr`, and `Phi`
+    /// block indices. Guarantees strict dominance order for `write()`.
+    pub fn finalize_block_order(&mut self) {
+        if self.block_children.iter().all(Vec::is_empty) {
+            return;
+        }
+        let n = self.blocks.len();
+        let mut is_child = vec![false; n];
+        for children in &self.block_children {
+            for &c in children {
+                is_child[c] = true;
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        fn visit(b: usize, children: &[Vec<usize>], out: &mut Vec<usize>) {
+            out.push(b);
+            for &c in &children[b] {
+                visit(c, children, out);
+            }
+        }
+        for b in 0..n {
+            if !is_child[b] {
+                visit(b, &self.block_children, &mut order);
+            }
+        }
+        debug_assert_eq!(order.len(), n);
+        let mut old_to_new = vec![0usize; n];
+        for (new_i, &old_i) in order.iter().enumerate() {
+            old_to_new[old_i] = new_i;
+        }
+        let mut new_blocks = Vec::with_capacity(n);
+        let old_blocks = std::mem::take(&mut self.blocks);
+        let mut slots: Vec<Option<Block>> = old_blocks.into_iter().map(Some).collect();
+        for old_i in order {
+            let mut blk = slots[old_i].take().unwrap();
+            blk.term = blk.term.map(|t| match t {
+                Term::Ret => Term::Ret,
+                Term::Br(dst) => Term::Br(old_to_new[dst]),
+                Term::CondBr(c, t, f) => Term::CondBr(c, old_to_new[t], old_to_new[f]),
+            });
+            new_blocks.push(blk);
+        }
+        for inst in &mut self.insts {
+            if let Op::Phi(ref mut incoming) = inst.op {
+                for (_, pred_bb) in incoming.iter_mut() {
+                    *pred_bb = old_to_new[*pred_bb];
+                }
+            }
+        }
+        self.blocks = new_blocks;
+        self.block_children = vec![Vec::new(); n];
     }
 
     pub fn emit(&mut self, block: usize, ty: Ty, op: Op) -> V {
@@ -349,6 +418,15 @@ impl AirModule {
         } else {
             self.blocks[block].body.push(id);
         }
+        V::Inst(id)
+    }
+
+    /// Inserts a stack `alloca` at the front of `entry_block` so loop/branch
+    /// allocations never grow the thread stack dynamically.
+    pub fn emit_front(&mut self, block: usize, ty: Ty, op: Op) -> V {
+        let id = self.insts.len() as u32;
+        self.insts.push(Inst { ty, op });
+        self.blocks[block].body.insert(0, id);
         V::Inst(id)
     }
 
@@ -724,6 +802,18 @@ impl AirModule {
                             ],
                         );
                     }
+                    Op::Alloca { value_ty, size_ty, size, align_log2 } => {
+                        let align_enc = (u64::from(*align_log2) + 1) | (1 << 6); // explicit type bit
+                        w.record(
+                            19,
+                            &[
+                                u64::from(value_ty.0),
+                                u64::from(size_ty.0),
+                                u64::from(abs(*size)),
+                                align_enc,
+                            ],
+                        );
+                    }
                     Op::AtomicRmw { op, ptr, val, ordering, scope } => {
                         w.record(
                             38,
@@ -993,5 +1083,33 @@ mod tests {
             assert!(txt.contains("target triple = \"air64-apple-macosx15.0.0\""));
             assert!(txt.contains("!air.kernel"));
         }
+    }
+
+    #[test]
+    fn alloca_store_load_disassembles_cleanly() {
+        let mut m = AirModule::new();
+        let void_ty = m.void();
+        let i32_ty = m.i32();
+        let i32_p0 = m.ptr(i32_ty, 0);
+        m.define_entry("main", vec![i32_ty]);
+        let bb = m.add_block();
+        let c1 = m.c_i32(1);
+        let slot = m.emit(bb, i32_p0, Op::Alloca { value_ty: i32_ty, size_ty: i32_ty, size: c1, align_log2: 2 });
+        m.emit(bb, void_ty, Op::Store { ptr: slot, val: V::Arg(0), align_log2: 2, volatile: false });
+        let _ = m.emit(bb, i32_ty, Op::Load { ptr: slot, align_log2: 2, volatile: false });
+        m.terminate(bb, Term::Ret);
+        m.finish_kernel_metadata(64, vec![]);
+        let bc = m.write();
+        let dis = "/opt/homebrew/opt/llvm/bin/llvm-dis";
+        if !std::path::Path::new(dis).exists() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join("hayt-air-alloca.bc");
+        std::fs::write(&tmp, &bc).unwrap();
+        let out = std::process::Command::new(dis).arg(&tmp).arg("-o").arg("-").output().unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.status.success(), "llvm-dis failed: {}", String::from_utf8_lossy(&out.stderr));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("alloca i32"), "missing alloca in:\n{txt}");
     }
 }
