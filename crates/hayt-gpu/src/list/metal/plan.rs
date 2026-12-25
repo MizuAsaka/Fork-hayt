@@ -83,7 +83,7 @@ impl StagePlan {
         let binding = &p.layout.stages[stage];
         let seen = |v: Visibility| v == *visibility || v == Visibility::All;
         let mut steps = Vec::new();
-        let mut room = 8;
+        let mut room = 0;
         for (index, param) in p.layout.root.params.iter().enumerate() {
             // Each stage's container carries `layout.root.for_stage(*visibility)`, so its top-level argument buffer
             // holds only parameters visible to this stage (or all stages), in order from offset 0.
@@ -130,10 +130,14 @@ impl StagePlan {
                 tables.push(slot);
             }
         }
+        let samplers = p.layout.root.samplers.iter().any(|s| seen(s.visibility));
+        if samplers {
+            room += 8;
+        }
         Some(Self {
             steps: steps.into(),
             room,
-            samplers: p.layout.root.samplers.iter().any(|s| seen(s.visibility)),
+            samplers,
             tables: tables.into(),
             walks: super::drop_unreplaced_walk(
                 p.compute,

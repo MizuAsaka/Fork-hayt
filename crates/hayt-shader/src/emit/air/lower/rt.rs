@@ -13,36 +13,21 @@ use crate::emit::bitcode::V as DxV;
 impl<'a> LowerCtx<'a> {
     /// Resolves an RTAS header pointer (`ptr addrspace(1)`) from either a root
     /// SRV (`Handle::RootBuf`) or resource heap entry (`Handle::Heap { kind: 16, .. }`).
-    fn resolve_rtas_header(&mut self, ab: usize, h: Handle) -> Option<AirV> {
+    /// Cached per root offset or `(target_ab, idx)` so repeated ray queries reuse one load.
+    fn resolve_rtas_header(&mut self, h: Handle) -> Option<AirV> {
         match h {
-            Handle::RootBuf { byte_offset } => {
-                let base_i8 = self.air.emit(ab, self.i8_p2, AirOp::Cast { op: CastOp::Bitcast, v: self.arg_top_ab });
-                let off = self.air.c_i64(i64::from(byte_offset));
-                let slot_i8 = self.air.emit(
-                    ab,
-                    self.i8_p2,
-                    AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: base_i8, indices: vec![off] },
-                );
+            Handle::RootBuf { .. } => self.resolve_buf_ptr(h).map(|(ptr, _)| ptr),
+            Handle::Heap { def_ab, idx, kind: 16, .. } => {
+                let target_ab = if self.air.const_int(idx).is_some() { self.entry_ab } else { def_ab };
+                if let Some(&hdr) = self.rtas_desc_cache.get(&(target_ab, idx)) {
+                    return Some(hdr);
+                }
+                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx)?;
                 let i8_p1_p2 = self.air.ptr(self.i8_p1, 2);
-                let slot_p = self.air.emit(ab, i8_p1_p2, AirOp::Cast { op: CastOp::Bitcast, v: slot_i8 });
-                Some(self.air.emit(ab, self.i8_p1, AirOp::Load { ptr: slot_p, align_log2: 3, volatile: false }))
-            }
-            Handle::Heap { idx, kind: 16, .. } => {
-                let umin_f = self.air.declare_fn("llvm.umin.i32", self.i32_ty, vec![self.i32_ty, self.i32_ty], 0);
-                let max_c = self.air.c_i32(super::tex::RES_HEAP_MAX_IDX);
-                let clamped = self.air.emit(ab, self.i32_ty, AirOp::Call { func: umin_f, args: vec![idx, max_c] });
-                let c24 = self.air.c_i32(24);
-                let byte_off32 = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::Mul, a: clamped, b: c24, fast_math: 0 });
-                let byte_off64 = self.air.emit(ab, self.i64_ty, AirOp::Cast { op: CastOp::ZExt, v: byte_off32 });
-                let heap_i8 = self.air.emit(ab, self.i8_p2, AirOp::Cast { op: CastOp::Bitcast, v: self.arg_res_heap });
-                let entry_i8 = self.air.emit(
-                    ab,
-                    self.i8_p2,
-                    AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: heap_i8, indices: vec![byte_off64] },
-                );
-                let i8_p1_p2 = self.air.ptr(self.i8_p1, 2);
-                let entry_p = self.air.emit(ab, i8_p1_p2, AirOp::Cast { op: CastOp::Bitcast, v: entry_i8 });
-                Some(self.air.emit(ab, self.i8_p1, AirOp::Load { ptr: entry_p, align_log2: 3, volatile: false }))
+                let entry_p = self.air.emit(target_ab, i8_p1_p2, AirOp::Cast { op: CastOp::Bitcast, v: entry_i8 });
+                let hdr = self.air.emit(target_ab, self.i8_p1, AirOp::Load { ptr: entry_p, align_log2: 3, volatile: false });
+                self.rtas_desc_cache.insert((target_ab, idx), hdr);
+                Some(hdr)
             }
             _ => None,
         }
@@ -176,7 +161,7 @@ impl<'a> LowerCtx<'a> {
                 let dz = self.val_of(*args.get(11)?)?;
                 let tmax = self.val_of(*args.get(12)?)?;
 
-                let header = self.resolve_rtas_header(*ab, struct_h)?;
+                let header = self.resolve_rtas_header(struct_h)?;
                 let hdr_ok = self.emit_ptr_nonzero(*ab, header);
                 let ok_hdr_ab = self.air.add_block_after(*ab);
                 let cont_ab = self.air.add_block_after(*ab);

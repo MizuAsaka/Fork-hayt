@@ -10,6 +10,8 @@ struct converted_fn {
     __strong id<MTLLibrary> lib;
     __strong NSString *entry;
     __strong MTLFunctionConstantValues *constants;
+    uint8_t is_direct_air;
+    uint8_t heap_mask;
 };
 
 static NSString *ir_cache_dir;

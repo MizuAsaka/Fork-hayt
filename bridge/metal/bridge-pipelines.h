@@ -401,10 +401,13 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
                 return nil;
             }
             if (out_fn) {
+                long hmask = reflected ? number(reflected, "heaps", 7) : 7;
                 out_fn->fn = function;
                 out_fn->lib = library;
                 out_fn->entry = entry;
                 out_fn->constants = nil;
+                out_fn->is_direct_air = 1;
+                out_fn->heap_mask = (uint8_t)(hmask & 7);
             }
             return function;
         }
@@ -849,6 +852,11 @@ static NTSTATUS make_pipeline(void *p)
             a->handle = 0;
             a->ok = 1;
             return 0;
+        }
+        if (cfn.is_direct_air) {
+            objc_setAssociatedObject(pipeline, &direct_air_bind_key,
+                                     @((unsigned)(0x80u | (cfn.heap_mask & 7u))),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         a->handle = hand_out(pipeline);
         const char *conc_list = getenv("HAYT_METAL_CONCURRENT_PIPES");
@@ -1327,6 +1335,13 @@ static NTSTATUS make_graphics(void *p)
                 if (cwrites) {
                     objc_setAssociatedObject(pipeline, &fg_color_writes_key, @(cwrites), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+            }
+            if ((a->kind == 1 || a->kind == 2) && (first_fn.is_direct_air || (fragment && frag_fn.is_direct_air) || !fragment)) {
+                unsigned m0 = first_fn.is_direct_air ? (0x80u | (first_fn.heap_mask & 7u)) : 0x07u;
+                unsigned m1 = !fragment ? 0x80u : (frag_fn.is_direct_air ? (0x80u | (frag_fn.heap_mask & 7u)) : 0x07u);
+                objc_setAssociatedObject(pipeline, &direct_air_bind_key,
+                                         @((unsigned)(m0 | (m1 << 8))),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             a->handle = hand_out(pipeline);
             a->ok = 1;

@@ -308,6 +308,15 @@ impl AirModule {
         self.const_val(ty, Const::Aggregate(elts.to_vec()))
     }
 
+    /// Returns the integer value if `v` is a scalar integer constant.
+    pub fn const_int(&self, v: V) -> Option<i64> {
+        let V::Const(ci) = v else { return None };
+        match self.consts.get(ci as usize)?.1 {
+            Const::Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
     pub fn add_global(
         &mut self,
         name: &str,

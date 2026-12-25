@@ -44,9 +44,10 @@ pub(crate) fn emit_compute_hair(
     top_ab_slots: &[TopAbSlot],
     bounds_check: bool,
 ) -> Option<Vec<u8>> {
-    let air_bc = lower::lower_compute_module_opts(m, tg_size, top_ab_slots, bounds_check)?;
+    let (air_bc, extra_json) =
+        lower::lower_compute_module_with_meta(m, tg_size, top_ab_slots, bounds_check)?;
     let mtlb = metallib::build_mtlb(&air_bc, "main");
-    Some(metallib::wrap_hair("main", tg_size, &mtlb))
+    Some(metallib::wrap_hair_for("main", metallib::StageKind::Compute, &extra_json, &mtlb))
 }
 
 /// Attempts to lower a post-opt graphics `bitcode::Module` (Vertex, Fragment,

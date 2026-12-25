@@ -161,6 +161,9 @@ static _Atomic u64 gap_busy_ns, gap_idle_ns, gap_big_ns, gap_big_n, gap_cbs, gap
 static _Atomic u64 scratch_skips, scratch_saved;
 // Barriers the title asked for inside compute encoders: sent / left out (HAYT_METAL_SERIAL_NO_BARRIER), and dispatches.
 static _Atomic u64 bar_sent, bar_skipped, disp_n;
+// Direct-AIR argument-buffer binds skipped because the pipeline does not declare them.
+static _Atomic u64 direct_air_binds_skipped;
+static char direct_air_bind_key;
 // Barriers the bridge sent of itself at a change of pipeline (HAYT_METAL_SERIAL_COMPUTE=pipeline or direct).
 static _Atomic u64 bar_auto;
 // Indirect compute dispatches run from the title's own arguments (HAYT_METAL_DIRECT_INDIRECT_COMPUTE), those run from

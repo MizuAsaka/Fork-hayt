@@ -514,6 +514,79 @@ rtTex3.getBytes(&px3, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmap
 precondition(px3[0] == 255 && abs(Int(px3[1]) - 64) <= 2 && px3[2] == 0 && px3[3] == 0,
              "FF+pad pixel got (\(px3[0]), \(px3[1]), \(px3[2]), \(px3[3])) exp (255, 64, 0, 0)")
 print("air-direct: gfx_ps_ff_pad PASS (pixel=(\(px3[0]),\(px3[1]),\(px3[2]),\(px3[3])))")
+
+// 13. M6: leaned compute (no sampler heap bound, vectorized <4xi32> align 4, <3xi32> tail, <2xi32> mid-lanes, <2xi64> align 8, hoisted const heap[0] across loop).
+let m6Lib = try loadLib("m6_lean_vec_hoist.metallib")
+let m6Fn = m6Lib.makeFunction(name: "main")!
+let m6Pso = try device.makeComputePipelineState(function: m6Fn)
+let m6InData: [UInt32] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777] // exact 28 bytes
+let m6InBuf = device.makeBuffer(bytes: m6InData, length: 28, options: .storageModeShared)!
+let m6OutBuf = device.makeBuffer(length: 64, options: .storageModeShared)!
+memset(m6OutBuf.contents(), 0xaa, 64)
+let m6ResHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
+memset(m6ResHeap.contents(), 0, 24)
+m6ResHeap.contents().storeBytes(of: m6InBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
+m6ResHeap.contents().storeBytes(of: UInt64(28), toByteOffset: 16, as: UInt64.self)
+let m6Top = device.makeBuffer(length: 32, options: .storageModeShared)!
+memset(m6Top.contents(), 0, 32)
+m6Top.contents().storeBytes(of: UInt32(10), toByteOffset: 8, as: UInt32.self) // UserData lane 2 = 10
+m6Top.contents().storeBytes(of: m6OutBuf.gpuAddress, toByteOffset: 16, as: UInt64.self)
+
+let m6Cb = queue.makeCommandBuffer()!
+let m6Enc = m6Cb.makeComputeCommandEncoder()!
+m6Enc.setComputePipelineState(m6Pso)
+// Deliberately DO NOT bind buffer(1) (smp_desc_heap_ab) because M6 pruned it!
+m6Enc.setBuffer(m6ResHeap, offset: 0, index: 0)
+m6Enc.setBuffer(m6Top, offset: 0, index: 2)
+m6Enc.useResource(m6InBuf, usage: .read)
+m6Enc.useResource(m6OutBuf, usage: .write)
+m6Enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                           threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+m6Enc.endEncoding()
+m6Cb.commit()
+m6Cb.waitUntilCompleted()
+precondition(m6Cb.status == .completed, "m6_lean_vec_hoist failed: \(String(describing: m6Cb.error))")
+let m6Out = m6OutBuf.contents().bindMemory(to: UInt32.self, capacity: 16)
+let expAcc: UInt32 = (0x2222_2222 &+ 10) &* 4
+precondition(m6Out[0] == 0, "m6 tid got \(m6Out[0])")
+precondition(m6Out[1] == expAcc, "m6 acc got \(String(m6Out[1], radix: 16)) exp \(String(expAcc, radix: 16))")
+precondition(m6Out[2] == 0x3333_3333 && m6Out[3] == 0x4444_4444 && m6Out[4] == 0x5555_5555,
+             "m6 <2xi64> got (\(String(m6Out[2], radix: 16)), \(String(m6Out[3], radix: 16)), \(String(m6Out[4], radix: 16)))")
+precondition(m6Out[5] == 0x6666_6666, "m6 <2xi64>.hi got \(String(m6Out[5], radix: 16))")
+precondition(m6Out[8] == 0x5555_5555 && m6Out[9] == 0x6666_6666 && m6Out[10] == 0x7777_7777,
+             "m6 <3xi32> tail got (\(String(m6Out[8], radix: 16)), \(String(m6Out[9], radix: 16)), \(String(m6Out[10], radix: 16)))")
+precondition(m6Out[13] == 0x2222_2222 && m6Out[14] == 0x3333_3333,
+             "m6 <2xi32> mid got (\(String(m6Out[13], radix: 16)), \(String(m6Out[14], radix: 16)))")
+print("air-direct: m6_lean_vec_hoist PASS (no smp_heap, <4xi32> align4, <3xi32> tail, <2xi32> mid, <2xi64> align8 bit-exact)")
+
+// 14. M6: live Metal air.mesh with air.thread_position_in_grid.
+let msTidLib = try loadLib("gfx_ms_tid.metallib")
+let msTidDesc = MTLMeshRenderPipelineDescriptor()
+msTidDesc.meshFunction = msTidLib.makeFunction(name: "main")!
+msTidDesc.fragmentFunction = psLib.makeFunction(name: "main")!
+msTidDesc.colorAttachments[0].pixelFormat = .rgba8Unorm
+let (mpTid, _) = try device.makeRenderPipelineState(descriptor: msTidDesc, options: [])
+let rtTex4 = device.makeTexture(descriptor: rtd)!
+let rpd4 = MTLRenderPassDescriptor()
+rpd4.colorAttachments[0].texture = rtTex4
+rpd4.colorAttachments[0].loadAction = .clear
+rpd4.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+rpd4.colorAttachments[0].storeAction = .store
+let mtCb = queue.makeCommandBuffer()!
+let mtEnc = mtCb.makeRenderCommandEncoder(descriptor: rpd4)!
+mtEnc.setRenderPipelineState(mpTid)
+mtEnc.drawMeshThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                           threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1),
+                           threadsPerMeshThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+mtEnc.endEncoding()
+mtCb.commit()
+mtCb.waitUntilCompleted()
+precondition(mtCb.status == .completed, "MS tid render failed: \(String(describing: mtCb.error))")
+var px4 = [UInt8](repeating: 0, count: 4 * 4 * 4)
+rtTex4.getBytes(&px4, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+precondition(abs(Int(px4[0]) - 64) <= 2 && abs(Int(px4[1]) - 128) <= 2 && abs(Int(px4[2]) - 191) <= 2 && px4[3] == 0,
+             "MS tid pixel got (\(px4[0]), \(px4[1]), \(px4[2]), \(px4[3])) exp (64, 128, 191, 0)")
+print("air-direct: gfx_ms_tid PASS (air.thread_position_in_grid on mesh, pixel=(\(px4[0]),\(px4[1]),\(px4[2]),\(px4[3])))")
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"

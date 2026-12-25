@@ -431,9 +431,11 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 
         // Compute & render CPU shadow caches.
         u64 cur_cpipe = 0, cur_ch0 = 0, cur_ch1 = 0, previous_indirect_buffer = 0;
+        unsigned cur_c_bind_mask = 7u;
         struct bound_args compute_args = {0}, render_args[4] = {{0}};
         int cur_ctlab = 0;
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
+        unsigned cur_r_bind_mask[4] = {7u, 7u, 7u, 7u};
         int cur_rtlab[4] = {0}, at_r_bound[4] = {0};
         const u64 *vertex_slots[25] = {0};
         struct draw_info last_info = {0};
@@ -467,10 +469,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 } while (0)
 #define M4_RESET_C() do { \
     cur_cpipe = 0; cur_ch0 = 0; cur_ch1 = 0; cur_ctlab = 0; previous_indirect_buffer = 0; \
+    cur_c_bind_mask = 7u; \
     compute_args = (struct bound_args){0}; \
 } while (0)
 #define M4_RESET_R() do { \
     cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); \
+    cur_r_bind_mask[0] = cur_r_bind_mask[1] = cur_r_bind_mask[2] = cur_r_bind_mask[3] = 7u; \
     memset(cur_rtlab, 0, sizeof(cur_rtlab)); memset(render_args, 0, sizeof(render_args)); \
     memset(at_r_bound, 0, sizeof(at_r_bound)); memset(vertex_slots, 0, sizeof(vertex_slots)); \
     has_info = false; \
@@ -757,25 +761,39 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (cur_cpipe != o[0]) {
                     [ce4 setComputePipelineState:OBJ(o[0])];
                     cur_cpipe = o[0];
+                    NSNumber *bm = objc_getAssociatedObject(OBJ(o[0]), &direct_air_bind_key);
+                    cur_c_bind_mask = bm ? (bm.unsignedIntValue & 7u) : 7u;
                 }
-                if (o[1] && cur_ch0 != o[1]) {
-                    [at_c setAddress:((id<MTLBuffer>)OBJ(o[1])).gpuAddress atIndex:0];
-                    cur_ch0 = o[1];
-                }
-                if (o[2] && cur_ch1 != o[2]) {
-                    [at_c setAddress:((id<MTLBuffer>)OBJ(o[2])).gpuAddress atIndex:1];
-                    cur_ch1 = o[2];
-                }
-                const void *cbytes = (const void *)(uintptr_t)o[3];
-                if (!reuse_args || !cur_ctlab || !same_args(compute_args, cbytes, o[4], 1024)) {
-                    uint64_t addr = M4_TLAB(cbytes, o[4]);
-                    [at_c setAddress:addr atIndex:2];
-                    if (reuse_args && o[4] <= 1024 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
-                        compute_args = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[4] };
-                        cur_ctlab = 1;
-                    } else {
-                        cur_ctlab = 0;
+                if (cur_c_bind_mask & 1u) {
+                    if (o[1] && cur_ch0 != o[1]) {
+                        [at_c setAddress:((id<MTLBuffer>)OBJ(o[1])).gpuAddress atIndex:0];
+                        cur_ch0 = o[1];
                     }
+                } else if (o[1] && cur_ch0 != o[1] && profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
+                }
+                if (cur_c_bind_mask & 2u) {
+                    if (o[2] && cur_ch1 != o[2]) {
+                        [at_c setAddress:((id<MTLBuffer>)OBJ(o[2])).gpuAddress atIndex:1];
+                        cur_ch1 = o[2];
+                    }
+                } else if (o[2] && cur_ch1 != o[2] && profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
+                }
+                if (cur_c_bind_mask & 4u) {
+                    const void *cbytes = (const void *)(uintptr_t)o[3];
+                    if (!reuse_args || !cur_ctlab || !same_args(compute_args, cbytes, o[4], 1024)) {
+                        uint64_t addr = M4_TLAB(cbytes, o[4]);
+                        [at_c setAddress:addr atIndex:2];
+                        if (reuse_args && o[4] <= 1024 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
+                            compute_args = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[4] };
+                            cur_ctlab = 1;
+                        } else {
+                            cur_ctlab = 0;
+                        }
+                    }
+                } else if (profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
                 }
                 // Optional shadow-blur fast path (shadow-blur.h).
                 int did_shadow = 0;
@@ -1218,25 +1236,39 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     if (cur_cpipe != o[8]) {
                         [ce4 setComputePipelineState:OBJ(o[8])];
                         cur_cpipe = o[8];
+                        NSNumber *bm = objc_getAssociatedObject(OBJ(o[8]), &direct_air_bind_key);
+                        cur_c_bind_mask = bm ? (bm.unsignedIntValue & 7u) : 7u;
                     }
-                    if (o[9] && cur_ch0 != o[9]) {
-                        [at_c setAddress:((id<MTLBuffer>)OBJ(o[9])).gpuAddress atIndex:0];
-                        cur_ch0 = o[9];
-                    }
-                    if (o[10] && cur_ch1 != o[10]) {
-                        [at_c setAddress:((id<MTLBuffer>)OBJ(o[10])).gpuAddress atIndex:1];
-                        cur_ch1 = o[10];
-                    }
-                    const void *ibytes = (const void *)(uintptr_t)o[11];
-                    if (!reuse_args || !cur_ctlab || !same_args(compute_args, ibytes, o[12], 1024)) {
-                        uint64_t addr = M4_TLAB(ibytes, o[12]);
-                        [at_c setAddress:addr atIndex:2];
-                        if (reuse_args && o[12] <= 1024 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
-                            compute_args = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[12] };
-                            cur_ctlab = 1;
-                        } else {
-                            cur_ctlab = 0;
+                    if (cur_c_bind_mask & 1u) {
+                        if (o[9] && cur_ch0 != o[9]) {
+                            [at_c setAddress:((id<MTLBuffer>)OBJ(o[9])).gpuAddress atIndex:0];
+                            cur_ch0 = o[9];
                         }
+                    } else if (o[9] && cur_ch0 != o[9] && profile_cpu) {
+                        atomic_fetch_add(&direct_air_binds_skipped, 1);
+                    }
+                    if (cur_c_bind_mask & 2u) {
+                        if (o[10] && cur_ch1 != o[10]) {
+                            [at_c setAddress:((id<MTLBuffer>)OBJ(o[10])).gpuAddress atIndex:1];
+                            cur_ch1 = o[10];
+                        }
+                    } else if (o[10] && cur_ch1 != o[10] && profile_cpu) {
+                        atomic_fetch_add(&direct_air_binds_skipped, 1);
+                    }
+                    if (cur_c_bind_mask & 4u) {
+                        const void *ibytes = (const void *)(uintptr_t)o[11];
+                        if (!reuse_args || !cur_ctlab || !same_args(compute_args, ibytes, o[12], 1024)) {
+                            uint64_t addr = M4_TLAB(ibytes, o[12]);
+                            [at_c setAddress:addr atIndex:2];
+                            if (reuse_args && o[12] <= 1024 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
+                                compute_args = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[12] };
+                                cur_ctlab = 1;
+                            } else {
+                                cur_ctlab = 0;
+                            }
+                        }
+                    } else if (profile_cpu) {
+                        atomic_fetch_add(&direct_air_binds_skipped, 1);
                     }
                     MTLSize tg = MTLSizeMake((NSUInteger)o[13], (NSUInteger)o[14], (NSUInteger)o[15]);
                     if (direct) {
@@ -1723,7 +1755,22 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (len != 3 || !r4) { ok = 0; break; }
                 if (cur_trail) mtl4_trail_add_pipe(cur_trail, o[0]);
                 fp_rp = o[0];
-                if (cur_rpipe != o[0]) { [r4 setRenderPipelineState:OBJ(o[0])]; cur_rpipe = o[0]; }
+                if (cur_rpipe != o[0]) {
+                    [r4 setRenderPipelineState:OBJ(o[0])];
+                    cur_rpipe = o[0];
+                    NSNumber *bm = objc_getAssociatedObject(OBJ(o[0]), &direct_air_bind_key);
+                    if (bm) {
+                        unsigned v = bm.unsignedIntValue;
+                        unsigned m0 = (v & 0x80u) ? (v & 7u) : 7u;
+                        unsigned m1 = ((v >> 8) & 0x80u) ? ((v >> 8) & 7u) : 7u;
+                        cur_r_bind_mask[0] = m0;
+                        cur_r_bind_mask[1] = m1;
+                        cur_r_bind_mask[2] = m0;
+                        cur_r_bind_mask[3] = 7u;
+                    } else {
+                        cur_r_bind_mask[0] = cur_r_bind_mask[1] = cur_r_bind_mask[2] = cur_r_bind_mask[3] = 7u;
+                    }
+                }
                 if (cur_rdstate != o[1]) {
                     [r4 setDepthStencilState:o[1] ? OBJ(o[1]) : default_depth];
                     cur_rdstate = o[1];
@@ -1796,11 +1843,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (len != 6 || !r4) { ok = 0; break; }
                 u64 stage = o[0];
                 if (stage >= 4) { ok = 0; break; }
+                unsigned sm = cur_r_bind_mask[stage];
+                if (sm == 0) {
+                    if (profile_cpu) atomic_fetch_add(&direct_air_binds_skipped, 1);
+                    break;
+                }
                 const void *bytes = (const void *)(uintptr_t)o[1];
-                if (reuse_args && cur_rtlab[stage]
-                    && (!o[3] || cur_rh[stage][0] == o[3])
-                    && (!o[4] || cur_rh[stage][1] == o[4])
-                    && same_args(render_args[stage], bytes, o[2], 256)) break;
+                int h0_ok = !(sm & 1u) || !o[3] || cur_rh[stage][0] == o[3];
+                int h1_ok = !(sm & 2u) || !o[4] || cur_rh[stage][1] == o[4];
+                int tb_ok = !(sm & 4u) || (cur_rtlab[stage] && same_args(render_args[stage], bytes, o[2], 256));
+                if (reuse_args && h0_ok && h1_ok && tb_ok) break;
                 id<MTL4ArgumentTable> tbl = (id<MTL4ArgumentTable>)mtl4_at_r[stage];
                 if (!at_r_bound[stage]) {
                     static const MTLRenderStages st_map[4] = {
@@ -1810,21 +1862,33 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     [r4 setArgumentTable:tbl atStages:st_map[stage]];
                     at_r_bound[stage] = 1;
                 }
-                if (o[3] && cur_rh[stage][0] != o[3]) {
-                    [tbl setAddress:((id<MTLBuffer>)OBJ(o[3])).gpuAddress atIndex:0];
-                    cur_rh[stage][0] = o[3];
+                if (sm & 1u) {
+                    if (o[3] && cur_rh[stage][0] != o[3]) {
+                        [tbl setAddress:((id<MTLBuffer>)OBJ(o[3])).gpuAddress atIndex:0];
+                        cur_rh[stage][0] = o[3];
+                    }
+                } else if (o[3] && cur_rh[stage][0] != o[3] && profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
                 }
-                if (o[4] && cur_rh[stage][1] != o[4]) {
-                    [tbl setAddress:((id<MTLBuffer>)OBJ(o[4])).gpuAddress atIndex:1];
-                    cur_rh[stage][1] = o[4];
+                if (sm & 2u) {
+                    if (o[4] && cur_rh[stage][1] != o[4]) {
+                        [tbl setAddress:((id<MTLBuffer>)OBJ(o[4])).gpuAddress atIndex:1];
+                        cur_rh[stage][1] = o[4];
+                    }
+                } else if (o[4] && cur_rh[stage][1] != o[4] && profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
                 }
-                uint64_t addr = M4_TLAB(bytes, o[2]);
-                [tbl setAddress:addr atIndex:2];
-                if (reuse_args && o[2] <= 256 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
-                    render_args[stage] = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[2] };
-                    cur_rtlab[stage] = 1;
-                } else {
-                    cur_rtlab[stage] = 0;
+                if (sm & 4u) {
+                    uint64_t addr = M4_TLAB(bytes, o[2]);
+                    [tbl setAddress:addr atIndex:2];
+                    if (reuse_args && o[2] <= 256 && addr >= tlab_gpu && addr < tlab_gpu + tlab_cap) {
+                        render_args[stage] = (struct bound_args){ tlab_ptr + (addr - tlab_gpu), o[2] };
+                        cur_rtlab[stage] = 1;
+                    } else {
+                        cur_rtlab[stage] = 0;
+                    }
+                } else if (profile_cpu) {
+                    atomic_fetch_add(&direct_air_binds_skipped, 1);
                 }
                 break;
             }

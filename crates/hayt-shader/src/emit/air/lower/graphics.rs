@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use super::super::bitcode::{AirModule, BinOp, CastOp, Op as AirOp, Ty as AirTy, V as AirV};
 use super::super::metallib::StageKind;
-use super::{LowerCtx, MappedVal};
+use super::{LowerCtx, MappedVal, StageUsage};
 use crate::emit::bitcode::{Module as DxModule, Op as DxOp, V as DxV};
 use crate::emit::container::SigElement;
 use crate::emit::shader::Mesh;
@@ -46,6 +46,22 @@ pub(super) struct GfxState {
     pub mesh_pending: HashMap<(u32, AirV), (usize, Vec<Option<AirV>>)>,
     /// Optional `air.thread_index_in_simdgroup` argument index when `waveGetLaneIndex` is live.
     pub lane_arg_idx: Option<u32>,
+    /// Dynamic system/AB argument indices (only live arguments are emitted).
+    pub arg_base_vertex: Option<AirV>,
+    pub arg_base_instance: Option<AirV>,
+    pub top_ab_idx: Option<u32>,
+    pub res_heap_idx: Option<u32>,
+    pub smp_heap_idx: Option<u32>,
+    pub vid_idx: Option<u32>,
+    pub iid_idx: Option<u32>,
+    pub bv_idx: Option<u32>,
+    pub bi_idx: Option<u32>,
+    pub quad_idx: Option<u32>,
+    pub tg_id_idx: Option<u32>,
+    pub tid_in_tg_idx: Option<u32>,
+    pub lid_idx: Option<u32>,
+    pub gid_idx: Option<u32>,
+    pub mesh_out_idx: Option<u32>,
     /// Clip-distance outputs `(sig_id, cols)` packed into trailing `[N x float]` on VS.
     pub clip_outputs: Vec<(u32, u8)>,
     pub clip_total: u32,
@@ -149,17 +165,18 @@ fn air_vec_ty(air: &mut AirModule, comp_ty: AirTy, cols: u8) -> Option<(AirTy, b
 }
 
 /// Validates and initializes the graphics function signature + `GfxState`.
+/// Only live system and argument-buffer parameters are included.
 /// Returns `(params, ret_ty_opt, state, ...)` or `None` on unsupported signatures/ops.
 #[allow(clippy::type_complexity)]
 pub(super) fn init_graphics(
     air: &mut AirModule,
     dx: &DxModule,
     spec: &GfxSpec<'_>,
-    uses_lane_index: bool,
+    usage: &StageUsage,
     top_ab_p: AirTy,
     res_heap_p: AirTy,
     smp_heap_p: AirTy,
-) -> Option<(Vec<AirTy>, Option<AirTy>, GfxState, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>)> {
+) -> Option<(Vec<AirTy>, Option<AirTy>, GfxState, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>)> {
     // Reject unsupported DXIL graphics features conservatively.
     if !spec.prims.is_empty() {
         return None;
@@ -199,8 +216,18 @@ pub(super) fn init_graphics(
     let mut mesh_attr_idx = HashMap::new();
     let mut extra_json = String::new();
 
-    let (mut arg_lid, mut arg_tg_id, mut arg_tid_in_tg, mut arg_quad) = (None, None, None, None);
-    let (arg_top_ab, arg_res_heap, arg_smp_heap);
+    let mut push_param = |ty: AirTy| -> (u32, AirV) {
+        let i = params.len() as u32;
+        params.push(ty);
+        (i, AirV::Arg(i))
+    };
+
+    let (mut arg_lid, mut arg_tg_id, mut arg_gid, mut arg_tid_in_tg, mut arg_quad) = (None, None, None, None, None);
+    let (mut arg_top_ab, mut arg_res_heap, mut arg_smp_heap) = (None, None, None);
+    let (mut arg_base_vertex, mut arg_base_instance) = (None, None);
+    let (mut top_ab_idx, mut res_heap_idx, mut smp_heap_idx) = (None, None, None);
+    let (mut vid_idx, mut iid_idx, mut bv_idx, mut bi_idx, mut quad_idx) = (None, None, None, None, None);
+    let (mut tg_id_idx, mut tid_in_tg_idx, mut lid_idx, mut gid_idx, mut mesh_out_idx) = (None, None, None, None, None);
     let mut arg_mesh_out = None;
     let mut max_threads = 1u32;
     let mut mesh_max_v = 0u32;
@@ -208,39 +235,62 @@ pub(super) fn init_graphics(
 
     match spec.stage {
         StageKind::Vertex => {
-            // arg 0: sv_vertexid0, arg 1: sv_instanceid0, arg 2: bi, arg 3: bv, arg 4..6: top_ab, res_heap, smp_heap
-            params.push(i32_ty);
-            params.push(i32_ty);
-            params.push(i32_ty);
-            params.push(i32_ty);
-            params.push(top_ab_p);
-            params.push(res_heap_p);
-            params.push(smp_heap_p);
-            arg_top_ab = Some(AirV::Arg(4));
-            arg_res_heap = Some(AirV::Arg(5));
-            arg_smp_heap = Some(AirV::Arg(6));
+            let need_vid = spec.inputs.iter().any(|e| e.kind == 1);
+            let need_iid = spec.inputs.iter().any(|e| e.kind == 2);
+            let mut arg_vid = None;
+            let mut arg_iid = None;
+            if need_vid {
+                let (i, v) = push_param(i32_ty);
+                vid_idx = Some(i);
+                arg_vid = Some(v);
+                let (bi, bv) = push_param(i32_ty);
+                bv_idx = Some(bi);
+                arg_base_vertex = Some(bv);
+            }
+            if need_iid {
+                let (i, v) = push_param(i32_ty);
+                iid_idx = Some(i);
+                arg_iid = Some(v);
+                let (bi, bv) = push_param(i32_ty);
+                bi_idx = Some(bi);
+                arg_base_instance = Some(bv);
+            }
+            if usage.top_ab {
+                let (i, v) = push_param(top_ab_p);
+                top_ab_idx = Some(i);
+                arg_top_ab = Some(v);
+            }
+            if usage.res_heap {
+                let (i, v) = push_param(res_heap_p);
+                res_heap_idx = Some(i);
+                arg_res_heap = Some(v);
+            }
+            if usage.smp_heap {
+                let (i, v) = push_param(smp_heap_p);
+                smp_heap_idx = Some(i);
+                arg_smp_heap = Some(v);
+            }
 
             let mut v_idx = 0u32;
             let mut vjson = Vec::new();
             for (sig_id, el) in spec.inputs.iter().enumerate() {
                 match el.kind {
                     1 => {
-                        // SV_VertexID (subtract base_vertex arg 3 at loadInput)
+                        // SV_VertexID (subtract arg_base_vertex at loadInput)
                         inputs.insert(
                             sig_id as u32,
-                            GfxInput { arg: AirV::Arg(0), sys_kind: 1, cols: 1, is_scalar: true, comp_ty: i32_ty, is_i1: false },
+                            GfxInput { arg: arg_vid?, sys_kind: 1, cols: 1, is_scalar: true, comp_ty: i32_ty, is_i1: false },
                         );
                     }
                     2 => {
-                        // SV_InstanceID (subtract base_instance arg 2 at loadInput)
+                        // SV_InstanceID (subtract arg_base_instance at loadInput)
                         inputs.insert(
                             sig_id as u32,
-                            GfxInput { arg: AirV::Arg(1), sys_kind: 2, cols: 1, is_scalar: true, comp_ty: i32_ty, is_i1: false },
+                            GfxInput { arg: arg_iid?, sys_kind: 2, cols: 1, is_scalar: true, comp_ty: i32_ty, is_i1: false },
                         );
                     }
                     0 => {
                         let (cty, vty, is_scalar, is_i1, tname) = if el.kind == 13 {
-                            // Metal requires `bool` (`i1`) for `air.front_facing`; DXIL declares `uint`.
                             let b = air.i1();
                             (b, b, true, true, "bool")
                         } else {
@@ -249,8 +299,7 @@ pub(super) fn init_graphics(
                             let tname = type_name_for(el.comp, el.cols)?;
                             (cty, vty, is_scalar, is_i1, tname)
                         };
-                        let arg_i = params.len() as u32;
-                        params.push(vty);
+                        let (arg_i, arg_v) = push_param(vty);
                         let sname = sem_name(el);
                         vjson.push(format!("{{\"index\":{v_idx},\"name\":\"{sname}\"}}"));
                         in_elems.push(GfxInMeta {
@@ -263,7 +312,7 @@ pub(super) fn init_graphics(
                         });
                         inputs.insert(
                             sig_id as u32,
-                            GfxInput { arg: AirV::Arg(arg_i), sys_kind: 0, cols: el.cols, is_scalar, comp_ty: cty, is_i1 },
+                            GfxInput { arg: arg_v, sys_kind: 0, cols: el.cols, is_scalar, comp_ty: cty, is_i1 },
                         );
                         v_idx += 1;
                     }
@@ -275,15 +324,26 @@ pub(super) fn init_graphics(
             }
         }
         StageKind::Fragment => {
-            // arg 0: tid_in_quad (i16), arg 1..3: top_ab, res_heap, smp_heap
-            params.push(i16_ty);
-            params.push(top_ab_p);
-            params.push(res_heap_p);
-            params.push(smp_heap_p);
-            arg_quad = Some(AirV::Arg(0));
-            arg_top_ab = Some(AirV::Arg(1));
-            arg_res_heap = Some(AirV::Arg(2));
-            arg_smp_heap = Some(AirV::Arg(3));
+            if usage.quad {
+                let (i, v) = push_param(i16_ty);
+                quad_idx = Some(i);
+                arg_quad = Some(v);
+            }
+            if usage.top_ab {
+                let (i, v) = push_param(top_ab_p);
+                top_ab_idx = Some(i);
+                arg_top_ab = Some(v);
+            }
+            if usage.res_heap {
+                let (i, v) = push_param(res_heap_p);
+                res_heap_idx = Some(i);
+                arg_res_heap = Some(v);
+            }
+            if usage.smp_heap {
+                let (i, v) = push_param(smp_heap_p);
+                smp_heap_idx = Some(i);
+                arg_smp_heap = Some(v);
+            }
 
             for (sig_id, el) in spec.inputs.iter().enumerate() {
                 match el.kind {
@@ -292,7 +352,6 @@ pub(super) fn init_graphics(
                             return None;
                         }
                         let (cty, vty, is_scalar, is_i1, tname) = if el.kind == 13 {
-                            // Metal requires `bool` (`i1`) for `air.front_facing`; DXIL declares `uint`.
                             let b = air.i1();
                             (b, b, true, true, "bool")
                         } else {
@@ -301,8 +360,7 @@ pub(super) fn init_graphics(
                             let tname = type_name_for(el.comp, el.cols)?;
                             (cty, vty, is_scalar, is_i1, tname)
                         };
-                        let arg_i = params.len() as u32;
-                        params.push(vty);
+                        let (arg_i, arg_v) = push_param(vty);
                         in_elems.push(GfxInMeta {
                             arg_idx: arg_i,
                             kind: el.kind,
@@ -313,7 +371,7 @@ pub(super) fn init_graphics(
                         });
                         inputs.insert(
                             sig_id as u32,
-                            GfxInput { arg: AirV::Arg(arg_i), sys_kind: el.kind, cols: el.cols, is_scalar, comp_ty: cty, is_i1 },
+                            GfxInput { arg: arg_v, sys_kind: el.kind, cols: el.cols, is_scalar, comp_ty: cty, is_i1 },
                         );
                     }
                     _ => return None,
@@ -335,33 +393,54 @@ pub(super) fn init_graphics(
             mesh_max_p = mesh.max_primitives;
             let mesh_s = air.opaque("struct._mesh_t");
             let mesh_p7 = air.ptr(mesh_s, 7);
-            // arg 0: tg_id, arg 1: tid_in_tg, arg 2: tid_in_quad, arg 3: lid, arg 4..6: ABs, arg 7: mesh_out
-            params.push(v3i32_ty);
-            params.push(i32_ty);
-            params.push(i16_ty);
-            params.push(v3i32_ty);
-            params.push(top_ab_p);
-            params.push(res_heap_p);
-            params.push(smp_heap_p);
-            params.push(mesh_p7);
-            arg_tg_id = Some(AirV::Arg(0));
-            arg_tid_in_tg = Some(AirV::Arg(1));
-            arg_quad = Some(AirV::Arg(2));
-            arg_lid = Some(AirV::Arg(3));
-            arg_top_ab = Some(AirV::Arg(4));
-            arg_res_heap = Some(AirV::Arg(5));
-            arg_smp_heap = Some(AirV::Arg(6));
-            arg_mesh_out = Some(AirV::Arg(7));
+            if usage.tg_id {
+                let (i, v) = push_param(v3i32_ty);
+                tg_id_idx = Some(i);
+                arg_tg_id = Some(v);
+            }
+            if usage.tid_in_tg {
+                let (i, v) = push_param(i32_ty);
+                tid_in_tg_idx = Some(i);
+                arg_tid_in_tg = Some(v);
+            }
+            if usage.lid {
+                let (i, v) = push_param(v3i32_ty);
+                lid_idx = Some(i);
+                arg_lid = Some(v);
+            }
+            if usage.gid {
+                let (i, v) = push_param(v3i32_ty);
+                gid_idx = Some(i);
+                arg_gid = Some(v);
+            }
+            if usage.top_ab {
+                let (i, v) = push_param(top_ab_p);
+                top_ab_idx = Some(i);
+                arg_top_ab = Some(v);
+            }
+            if usage.res_heap {
+                let (i, v) = push_param(res_heap_p);
+                res_heap_idx = Some(i);
+                arg_res_heap = Some(v);
+            }
+            if usage.smp_heap {
+                let (i, v) = push_param(smp_heap_p);
+                smp_heap_idx = Some(i);
+                arg_smp_heap = Some(v);
+            }
+            let (mi, mv) = push_param(mesh_p7);
+            mesh_out_idx = Some(mi);
+            arg_mesh_out = Some(mv);
             extra_json = format!(",\"state\":{{\"num_threads\":[{},{},{}]}}", tg[0], tg[1], tg[2]);
         }
         StageKind::Compute => return None,
     }
+    extra_json.push_str(&format!(",\"heaps\":{}", usage.heap_mask()));
 
     // Optional `air.thread_index_in_simdgroup` when `waveGetLaneIndex` is live.
-    let (lane_arg_idx, arg_lane_index) = if uses_lane_index {
-        let idx = params.len() as u32;
-        params.push(i32_ty);
-        (Some(idx), Some(AirV::Arg(idx)))
+    let (lane_arg_idx, arg_lane_index) = if usage.lane_index {
+        let (idx, v) = push_param(i32_ty);
+        (Some(idx), Some(v))
     } else {
         (None, None)
     };
@@ -518,6 +597,21 @@ pub(super) fn init_graphics(
         mesh_attr_idx,
         mesh_pending: HashMap::new(),
         lane_arg_idx,
+        arg_base_vertex,
+        arg_base_instance,
+        top_ab_idx,
+        res_heap_idx,
+        smp_heap_idx,
+        vid_idx,
+        iid_idx,
+        bv_idx,
+        bi_idx,
+        quad_idx,
+        tg_id_idx,
+        tid_in_tg_idx,
+        lid_idx,
+        gid_idx,
+        mesh_out_idx,
         clip_outputs,
         clip_total,
         extra_json,
@@ -528,7 +622,7 @@ pub(super) fn init_graphics(
         mesh_max_p,
     };
 
-    Some((params, ret_ty, state, arg_lid, arg_tg_id, arg_tid_in_tg, arg_top_ab, arg_res_heap, arg_smp_heap, arg_lane_index))
+    Some((params, ret_ty, state, arg_lid, arg_tg_id, arg_gid, arg_tid_in_tg, arg_top_ab, arg_res_heap, arg_smp_heap, arg_lane_index))
 }
 
 impl<'a> LowerCtx<'a> {
@@ -601,17 +695,19 @@ impl<'a> LowerCtx<'a> {
                 };
                 // Metal passes absolute vertex/instance IDs; D3D expects 0-based IDs.
                 if stage == StageKind::Vertex && inp.sys_kind == 1 {
+                    let bv = self.gfx.as_ref()?.arg_base_vertex?;
                     return Some(MappedVal::Val(self.air.emit(
                         *ab,
                         self.i32_ty,
-                        AirOp::Bin { op: BinOp::Sub, a: raw, b: AirV::Arg(3), fast_math: 0 },
+                        AirOp::Bin { op: BinOp::Sub, a: raw, b: bv, fast_math: 0 },
                     )));
                 }
                 if stage == StageKind::Vertex && inp.sys_kind == 2 {
+                    let bi = self.gfx.as_ref()?.arg_base_instance?;
                     return Some(MappedVal::Val(self.air.emit(
                         *ab,
                         self.i32_ty,
-                        AirOp::Bin { op: BinOp::Sub, a: raw, b: AirV::Arg(2), fast_math: 0 },
+                        AirOp::Bin { op: BinOp::Sub, a: raw, b: bi, fast_math: 0 },
                     )));
                 }
                 // Metal's fragment `air.position.w` is 1/w whereas D3D's `SV_Position.w` is clip w.
@@ -918,6 +1014,19 @@ impl<'a> LowerCtx<'a> {
         let mesh_max_p = g.mesh_max_p;
         let clip_total = g.clip_total;
         let lane_arg_idx = g.lane_arg_idx;
+        let top_ab_idx = g.top_ab_idx;
+        let res_heap_idx = g.res_heap_idx;
+        let smp_heap_idx = g.smp_heap_idx;
+        let vid_idx = g.vid_idx;
+        let iid_idx = g.iid_idx;
+        let bv_idx = g.bv_idx;
+        let bi_idx = g.bi_idx;
+        let quad_idx = g.quad_idx;
+        let tg_id_idx = g.tg_id_idx;
+        let tid_in_tg_idx = g.tid_in_tg_idx;
+        let lid_idx = g.lid_idx;
+        let gid_idx = g.gid_idx;
+        let mesh_out_idx = g.mesh_out_idx;
         let i32_ty = self.i32_ty;
         let c0 = self.air.c_i32(0);
         let c1 = self.air.c_i32(1);
@@ -991,15 +1100,28 @@ impl<'a> LowerCtx<'a> {
                     Some(s_cd), Some(s_sz), Some(v_ct), Some(s_atn), Some(s_tn), Some(s_an), Some(s_nm),
                 ])));
             }
-                let mut args_md = vec![
-                    Some(mk_sys(&mut self.air, 0, "air.vertex_id", "uint", "sv_vertexid0")),
-                    Some(mk_sys(&mut self.air, 1, "air.instance_id", "uint", "sv_instanceid0")),
-                    Some(mk_sys(&mut self.air, 2, "air.base_instance", "uint", "bi")),
-                    Some(mk_sys(&mut self.air, 3, "air.base_vertex", "uint", "bv")),
-                    Some(mk_ab(&mut self.air, 4, c2, "struct.top_level_global_ab")),
-                    Some(mk_ab(&mut self.air, 5, c0, "struct.res_desc_heap_ab")),
-                    Some(mk_ab(&mut self.air, 6, c1, "struct.smp_desc_heap_ab")),
-                ];
+                let mut args_md = Vec::new();
+                if let Some(i) = vid_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.vertex_id", "uint", "sv_vertexid0")));
+                }
+                if let Some(i) = bv_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.base_vertex", "uint", "bv")));
+                }
+                if let Some(i) = iid_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.instance_id", "uint", "sv_instanceid0")));
+                }
+                if let Some(i) = bi_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.base_instance", "uint", "bi")));
+                }
+                if let Some(i) = top_ab_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c2, "struct.top_level_global_ab")));
+                }
+                if let Some(i) = res_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c0, "struct.res_desc_heap_ab")));
+                }
+                if let Some(i) = smp_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c1, "struct.smp_desc_heap_ab")));
+                }
                 for inp in &in_elems {
                     let c_arg = self.air.c_u32(inp.arg_idx);
                     let vi = self.air.md_val(i32_ty, c_arg);
@@ -1054,12 +1176,19 @@ impl<'a> LowerCtx<'a> {
                         ])));
                     }
                 }
-                let mut args_md = vec![
-                    Some(mk_sys(&mut self.air, 0, "air.thread_index_in_quadgroup", "ushort", "tid_in_quad")),
-                    Some(mk_ab(&mut self.air, 1, c2, "struct.top_level_global_ab")),
-                    Some(mk_ab(&mut self.air, 2, c0, "struct.res_desc_heap_ab")),
-                    Some(mk_ab(&mut self.air, 3, c1, "struct.smp_desc_heap_ab")),
-                ];
+                let mut args_md = Vec::new();
+                if let Some(i) = quad_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.thread_index_in_quadgroup", "ushort", "tid_in_quad")));
+                }
+                if let Some(i) = top_ab_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c2, "struct.top_level_global_ab")));
+                }
+                if let Some(i) = res_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c0, "struct.res_desc_heap_ab")));
+                }
+                if let Some(i) = smp_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c1, "struct.smp_desc_heap_ab")));
+                }
                 for inp in &in_elems {
                     let c_arg = self.air.c_u32(inp.arg_idx);
                     let vi = self.air.md_val(i32_ty, c_arg);
@@ -1169,24 +1298,38 @@ impl<'a> LowerCtx<'a> {
                 let v_mp = self.air.md_val(i32_ty, c_mp);
                 let s_tri = self.air.md_str("air.triangle");
                 let mti = self.air.md_node(vec![Some(s_mti), Some(vouts_n), Some(empty), Some(v_mv), Some(v_mp), Some(s_tri)]);
-                let c7 = self.air.c_i32(7);
-                let v7 = self.air.md_val(i32_ty, c7);
+                let m_i = mesh_out_idx.unwrap();
+                let c_mi = self.air.c_u32(m_i);
+                let v_mi = self.air.md_val(i32_ty, c_mi);
                 let s_m = self.air.md_str("air.mesh");
                 let s_atn = self.air.md_str("air.arg_type_name");
                 let s_mtn = self.air.md_str(&format!("mesh<vertex_out_t,void,{mesh_max_v},{mesh_max_p},triangle>"));
                 let s_an = self.air.md_str("air.arg_name");
                 let s_mn = self.air.md_str("output");
-                let m_arg = self.air.md_node(vec![Some(v7), Some(s_m), Some(mti), Some(s_atn), Some(s_mtn), Some(s_an), Some(s_mn)]);
-                let mut args_md = vec![
-                    Some(mk_sys(&mut self.air, 0, "air.threadgroup_position_in_grid", "uint3", "tg_id")),
-                    Some(mk_sys(&mut self.air, 1, "air.thread_index_in_threadgroup", "uint", "tindex")),
-                    Some(mk_sys(&mut self.air, 2, "air.thread_index_in_quadgroup", "ushort", "tid_in_quad")),
-                    Some(mk_sys(&mut self.air, 3, "air.thread_position_in_threadgroup", "uint3", "lid")),
-                    Some(mk_ab(&mut self.air, 4, c2, "struct.top_level_global_ab")),
-                    Some(mk_ab(&mut self.air, 5, c0, "struct.res_desc_heap_ab")),
-                    Some(mk_ab(&mut self.air, 6, c1, "struct.smp_desc_heap_ab")),
-                    Some(m_arg),
-                ];
+                let m_arg = self.air.md_node(vec![Some(v_mi), Some(s_m), Some(mti), Some(s_atn), Some(s_mtn), Some(s_an), Some(s_mn)]);
+                let mut args_md = Vec::new();
+                if let Some(i) = tg_id_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.threadgroup_position_in_grid", "uint3", "tg_id")));
+                }
+                if let Some(i) = tid_in_tg_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.thread_index_in_threadgroup", "uint", "tindex")));
+                }
+                if let Some(i) = lid_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.thread_position_in_threadgroup", "uint3", "lid")));
+                }
+                if let Some(i) = gid_idx {
+                    args_md.push(Some(mk_sys(&mut self.air, i, "air.thread_position_in_grid", "uint3", "gid")));
+                }
+                if let Some(i) = top_ab_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c2, "struct.top_level_global_ab")));
+                }
+                if let Some(i) = res_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c0, "struct.res_desc_heap_ab")));
+                }
+                if let Some(i) = smp_heap_idx {
+                    args_md.push(Some(mk_ab(&mut self.air, i, c1, "struct.smp_desc_heap_ab")));
+                }
+                args_md.push(Some(m_arg));
                 if let Some(li) = lane_arg_idx {
                     args_md.push(Some(mk_sys(&mut self.air, li, "air.thread_index_in_simdgroup", "uint", "lane_index")));
                 }
