@@ -126,6 +126,14 @@ impl Lower<'_> {
         }
         let e = self.s.entry;
         let i32t = self.s.t.i32;
+        if self.one_host_wave() {
+            let lane = self
+                .s
+                .op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            self.s.flags |= flags::WAVE_OPS;
+            self.relabelled = Some(lane);
+            return lane;
+        }
         let flat = self.s.op(
             e,
             "flattenedThreadIdInGroup.i32",
@@ -677,6 +685,80 @@ pub(super) fn lane_uniform_with(
                         _ => true,
                     };
                     if (!(*offen || *idxen) || vector(addr)) && scalar(rsrc) && scalar(soffset) {
+                        next.extend(
+                            inst.writes
+                                .iter()
+                                .filter(|w| matches!(w.0, Reg::V(_)))
+                                .map(|w| w.1),
+                        );
+                    }
+                    continue;
+                }
+                // A global/flat load at an alike address (and non-per-lane scalar
+                // base) reads one value in every lane.
+                if let Fields::Flat {
+                    addr,
+                    saddr,
+                    lds: false,
+                    ..
+                } = &inst.fields
+                    && (name.starts_with("global_load") || name.starts_with("flat_load"))
+                {
+                    let addr_ok = match addr {
+                        None => true,
+                        Some(Operand::Vector { reg, dwords }) => (0..*dwords).all(|k| {
+                            inst.read(Reg::V(reg + k))
+                                .is_some_and(|v| known(&next, &v))
+                        }),
+                        _ => false,
+                    };
+                    let saddr_ok = match saddr {
+                        None => true,
+                        Some(Operand::Scalar { code, dwords }) if *code != NULL => (0..*dwords)
+                            .all(|k| inst.read(Reg::S(code + k)).is_none_or(|v| !per_lane(v))),
+                        Some(Operand::Scalar { .. }) => true,
+                        _ => false,
+                    };
+                    if addr_ok && saddr_ok {
+                        next.extend(
+                            inst.writes
+                                .iter()
+                                .filter(|w| matches!(w.0, Reg::V(_)))
+                                .map(|w| w.1),
+                        );
+                    }
+                    continue;
+                }
+                // A non-implicit-LOD read-only image op at alike coordinates
+                // through scalar descriptors returns one value in every lane.
+                if let Fields::Image {
+                    addr,
+                    rsrc,
+                    sampler,
+                    ..
+                } = &inst.fields
+                    && matches!(
+                        name,
+                        "image_load"
+                            | "image_load_mip"
+                            | "image_sample_lz"
+                            | "image_sample_l"
+                            | "image_get_resinfo"
+                    )
+                {
+                    let addr_ok = addr.iter().all(|op| match *op {
+                        Operand::Vector { reg, dwords } => (0..dwords).all(|k| {
+                            inst.read(Reg::V(reg + k))
+                                .is_some_and(|v| known(&next, &v))
+                        }),
+                        _ => false,
+                    });
+                    let scalar_ok = |op: &Operand| match *op {
+                        Operand::Scalar { code, dwords } if code != NULL => (0..dwords)
+                            .all(|k| inst.read(Reg::S(code + k)).is_none_or(|v| !per_lane(v))),
+                        _ => true,
+                    };
+                    if addr_ok && scalar_ok(rsrc) && sampler.as_ref().is_none_or(scalar_ok) {
                         next.extend(
                             inst.writes
                                 .iter()

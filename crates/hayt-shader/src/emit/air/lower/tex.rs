@@ -931,4 +931,273 @@ impl<'a> LowerCtx<'a> {
             _ => None,
         }
     }
+
+    fn mk_v4i64_lane0(&mut self, ab: usize, val: AirV) -> AirV {
+        let c0 = self.air.c_i32(0);
+        let z = self.air.c_zero(self.v4i64_ty);
+        self.air.emit(ab, self.v4i64_ty, AirOp::InsertElement { vec: z, elt: val, idx: c0 })
+    }
+
+    fn mk_v4i32_lane0(&mut self, ab: usize, val: AirV) -> AirV {
+        let c0 = self.air.c_i32(0);
+        let z = self.air.c_zero(self.v4i32_ty);
+        self.air.emit(ab, self.v4i32_ty, AirOp::InsertElement { vec: z, elt: val, idx: c0 })
+    }
+
+    /// Lowers non-fetch 64-bit unsigned `min`/`max` (`atom_op` 6/7) on 2D, 2D-array,
+    /// and 3D `RG32Uint` UAV textures to native AIR 2.7 `air.atomic_{min,max}_explicit_texture_*.u.v4i64`.
+    pub(super) fn lower_tex_atomic_u64(
+        &mut self,
+        ab: usize,
+        h: Handle,
+        atom_op: u32,
+        args: &[DxV],
+    ) -> Option<()> {
+        let Handle::Heap { kind, uav: true, .. } = h else { return None };
+        let op_str = match atom_op {
+            6 => "min",
+            7 => "max",
+            _ => return None,
+        };
+        let val = self.val_of(*args.get(6)?)?;
+        let data = self.mk_v4i64_lane0(ab, val);
+        let c0 = self.air.c_i32(0);
+        let c3 = self.air.c_i32(3); // access::read_write
+        match kind {
+            2 => {
+                if !self.is_undef(*args.get(5)?) {
+                    return None;
+                }
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.atomic_{op_str}_explicit_texture_2d.u.v4i64");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.void_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
+                Some(())
+            }
+            7 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let slice = self.val_of(*args.get(5)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.atomic_{op_str}_explicit_texture_2d_array.u.v4i64");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.void_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] });
+                Some(())
+            }
+            4 => {
+                let tex = self.resolve_tex_ptr(h, self.tex3d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let cz = self.val_of(*args.get(5)?)?;
+                let coord = self.mk_v3i32(ab, cx, cy, cz);
+                let name = format!("air.atomic_{op_str}_explicit_texture_3d.u.v4i64");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.void_ty,
+                    vec![self.tex3d_p, self.v3i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    /// Lowers 32-bit `dx.op.atomicBinOp.i32` (78) on 2D, 2D-array, 3D, and typed-buffer UAVs
+    /// to native AIR 2.7 `air.atomic_fetch_*` / `air.atomic_exchange_*`.
+    pub(super) fn lower_tex_atomic_binop_i32(
+        &mut self,
+        ab: usize,
+        h: Handle,
+        args: &[DxV],
+    ) -> Option<MappedVal> {
+        let Handle::Heap { kind, uav: true, .. } = h else { return None };
+        let atom_op = self.const_u32(*args.get(2)?)?;
+        let (op_name, sgn) = match atom_op {
+            0 => ("atomic_fetch_add", "u"),
+            1 => ("atomic_fetch_and", "u"),
+            2 => ("atomic_fetch_or", "u"),
+            3 => ("atomic_fetch_xor", "u"),
+            4 => ("atomic_fetch_min", "s"),
+            5 => ("atomic_fetch_max", "s"),
+            6 => ("atomic_fetch_min", "u"),
+            7 => ("atomic_fetch_max", "u"),
+            8 => ("atomic_exchange", "u"),
+            _ => return None,
+        };
+        let val = self.val_of(*args.get(6)?)?;
+        let data = self.mk_v4i32_lane0(ab, val);
+        let c0 = self.air.c_i32(0);
+        let c3 = self.air.c_i32(3); // access::read_write
+        let res = match kind {
+            2 => {
+                if !self.is_undef(*args.get(5)?) {
+                    return None;
+                }
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.{op_name}_explicit_texture_2d.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] })
+            }
+            7 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let slice = self.val_of(*args.get(5)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.{op_name}_explicit_texture_2d_array.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] })
+            }
+            4 => {
+                let tex = self.resolve_tex_ptr(h, self.tex3d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let cy = self.val_of(*args.get(4)?)?;
+                let cz = self.val_of(*args.get(5)?)?;
+                let coord = self.mk_v3i32(ab, cx, cy, cz);
+                let name = format!("air.{op_name}_explicit_texture_3d.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tex3d_p, self.v3i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] })
+            }
+            10 => {
+                if !self.is_undef(*args.get(4)?) || !self.is_undef(*args.get(5)?) {
+                    return None;
+                }
+                let tbuf = self.resolve_tex_ptr(h, self.tbuf_p)?;
+                let coord = self.val_of(*args.get(3)?)?;
+                let name = format!("air.{op_name}_explicit_texture_buffer_1d.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tbuf_p, self.i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tbuf, coord, data, c0, c3] })
+            }
+            _ => return None,
+        };
+        let old = self.air.emit(ab, self.i32_ty, AirOp::ExtractElement { vec: res, idx: c0 });
+        Some(MappedVal::Val(old))
+    }
+
+    /// Lowers 32-bit `dx.op.atomicCompareExchange.i32` (79) on 2D, 2D-array, 3D, and typed-buffer UAVs
+    /// to native AIR 2.7 `air.atomic_compare_exchange_weak_explicit_texture_*.u.v4i32`.
+    pub(super) fn lower_tex_atomic_cas_i32(
+        &mut self,
+        ab: usize,
+        h: Handle,
+        args: &[DxV],
+    ) -> Option<MappedVal> {
+        let Handle::Heap { kind, uav: true, .. } = h else { return None };
+        let cmp_v = self.val_of(*args.get(5)?)?;
+        let new_v = self.val_of(*args.get(6)?)?;
+        let cmp_vec = self.mk_v4i32_lane0(ab, cmp_v);
+        let new_vec = self.mk_v4i32_lane0(ab, new_v);
+        let c0 = self.air.c_i32(0);
+        let c1 = self.air.c_i32(1);
+        let c3 = self.air.c_i32(3); // access::read_write
+        let slot = self.air.emit_front(
+            self.entry_ab,
+            self.v4i32_p0,
+            AirOp::Alloca { value_ty: self.v4i32_ty, size_ty: self.i32_ty, size: c1, align_log2: 4 },
+        );
+        self.air.emit(ab, self.void_ty, AirOp::Store { ptr: slot, val: cmp_vec, align_log2: 4, volatile: false });
+        match kind {
+            2 => {
+                if !self.is_undef(*args.get(4)?) {
+                    return None;
+                }
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let cy = self.val_of(*args.get(3)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_2d.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slot, new_vec, c0, c0, c3] });
+            }
+            7 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let cy = self.val_of(*args.get(3)?)?;
+                let slice = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_2d_array.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, slot, new_vec, c0, c0, c3] });
+            }
+            4 => {
+                let tex = self.resolve_tex_ptr(h, self.tex3d_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let cy = self.val_of(*args.get(3)?)?;
+                let cz = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v3i32(ab, cx, cy, cz);
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_3d.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tex3d_p, self.v3i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slot, new_vec, c0, c0, c3] });
+            }
+            10 => {
+                if !self.is_undef(*args.get(3)?) || !self.is_undef(*args.get(4)?) {
+                    return None;
+                }
+                let tbuf = self.resolve_tex_ptr(h, self.tbuf_p)?;
+                let coord = self.val_of(*args.get(2)?)?;
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_buffer_1d.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tbuf_p, self.i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    1,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tbuf, coord, slot, new_vec, c0, c0, c3] });
+            }
+            _ => return None,
+        }
+        let loaded = self.air.emit(ab, self.v4i32_ty, AirOp::Load { ptr: slot, align_log2: 4, volatile: false });
+        let old = self.air.emit(ab, self.i32_ty, AirOp::ExtractElement { vec: loaded, idx: c0 });
+        Some(MappedVal::Val(old))
+    }
 }

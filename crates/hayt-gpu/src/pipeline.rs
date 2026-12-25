@@ -262,13 +262,16 @@ impl Shader {
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
                     // bytes are still there for the next try.
-                    let keep = link_mesh_outputs() && done.0.as_ref().is_ok_and(|t| {
+                    let keep_link = link_mesh_outputs() && done.0.as_ref().is_ok_and(|t| {
                         self.stage == "pixel"
                             || (self.stage == "mesh"
                                 && hayt_shader::emit::mesh_outputs(&t.host.dxil)
                                     .is_some_and(|o| o.bytes() > link_mesh_over()))
                     });
-                    if !keep && !metal::keep_glass_source(self) {
+                    let keep_atomic64 = done.0.as_ref().is_ok_and(|t| {
+                        hayt_shader::emit::uses_atomic64_typed(&t.host.dxil)
+                    });
+                    if !keep_link && !keep_atomic64 && !metal::keep_glass_source(self) {
                         *container = Vec::new();
                     }
                     done
@@ -325,6 +328,40 @@ impl Shader {
                 done.ok()
             })
             .as_ref()
+    }
+
+    /// Re-translates this shader from its retained (or spilled) raw container
+    /// with explicit `options`, returning a standalone `Arc<Shader>` whose
+    /// translation is already populated.
+    pub(crate) fn retranslate_with(
+        &self,
+        options: hayt_shader::emit::Options,
+    ) -> Result<Arc<Shader>, String> {
+        let raw = {
+            let mut container = self.container.lock().unwrap_or_else(|e| e.into_inner());
+            if container.is_empty()
+                && let (Some(full), Some(dir)) = (self.spilled.get(), SPILL_DIR.get())
+            {
+                *container = crate::read_file(&spill_path(dir, full)).unwrap_or_default();
+            }
+            if container.is_empty() {
+                return Err("shader container unavailable for re-translation".to_owned());
+            }
+            container.clone()
+        };
+        let tr = translate(self.stage, &raw, Some(options)).0?;
+        let replaced = Shader {
+            stage: self.stage,
+            hash: self.hash.clone(),
+            full_hash: self.full_hash,
+            size: self.size,
+            container: Mutex::new(raw),
+            spilled: OnceLock::new(),
+            translated: OnceLock::new(),
+            options: Some(options),
+        };
+        let _ = replaced.translated.set(Some(tr));
+        Ok(Arc::new(replaced))
     }
 }
 

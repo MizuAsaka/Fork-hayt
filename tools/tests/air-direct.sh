@@ -587,6 +587,139 @@ rtTex4.getBytes(&px4, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmap
 precondition(abs(Int(px4[0]) - 64) <= 2 && abs(Int(px4[1]) - 128) <= 2 && abs(Int(px4[2]) - 191) <= 2 && px4[3] == 0,
              "MS tid pixel got (\(px4[0]), \(px4[1]), \(px4[2]), \(px4[3])) exp (64, 128, 191, 0)")
 print("air-direct: gfx_ms_tid PASS (air.thread_position_in_grid on mesh, pixel=(\(px4[0]),\(px4[1]),\(px4[2]),\(px4[3])))")
+
+// 15 & 16. M7: native 64-bit RG32Uint & 32-bit R32Uint/texture_buffer/global atomics (Apple 9+ only).
+if device.supportsFamily(.apple9) {
+    // 15. 2,048-thread contention across RG32Uint (umax/umin), R32Uint (add/cas), texture_buffer_1d (add), and raw u64 (max).
+    let m7CsLib = try loadLib("m7_tex_atomic64_contention.metallib")
+    let m7CsPso = try device.makeComputePipelineState(function: m7CsLib.makeFunction(name: "main")!)
+    let rgDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Uint, width: 4, height: 1, mipmapped: false)
+    rgDesc.usage = [.shaderRead, .shaderWrite, .shaderAtomic]
+    rgDesc.storageMode = .shared
+    let rgTex = device.makeTexture(descriptor: rgDesc)!
+    var rgInit: [UInt64] = [0, UInt64.max, 0, 0]
+    rgTex.replace(region: MTLRegionMake2D(0, 0, 4, 1), mipmapLevel: 0, withBytes: &rgInit, bytesPerRow: 32)
+
+    let rDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Uint, width: 4, height: 1, mipmapped: false)
+    rDesc.usage = [.shaderRead, .shaderWrite, .shaderAtomic]
+    rDesc.storageMode = .shared
+    let rTex = device.makeTexture(descriptor: rDesc)!
+    var rInit: [UInt32] = [0, 0, 0, 0]
+    rTex.replace(region: MTLRegionMake2D(0, 0, 4, 1), mipmapLevel: 0, withBytes: &rInit, bytesPerRow: 16)
+
+    let tbBack = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(tbBack.contents(), 0, 16)
+    let tbDesc = MTLTextureDescriptor.textureBufferDescriptor(with: .r32Uint, width: 1, resourceOptions: .storageModeShared, usage: [.shaderRead, .shaderWrite, .shaderAtomic])
+    let tbuf = tbBack.makeTexture(descriptor: tbDesc, offset: 0, bytesPerRow: 4)!
+
+    let rawUav = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(rawUav.contents(), 0, 16)
+
+    let m7Heap = device.makeBuffer(length: 24 * 3, options: .storageModeShared)!
+    memset(m7Heap.contents(), 0, 24 * 3)
+    m7Heap.contents().storeBytes(of: rgTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+    m7Heap.contents().storeBytes(of: rTex.gpuResourceID._impl, toByteOffset: 24 + 8, as: UInt64.self)
+    m7Heap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: 48 + 8, as: UInt64.self)
+
+    let m7Top = device.makeBuffer(length: 8, options: .storageModeShared)!
+    m7Top.contents().storeBytes(of: rawUav.gpuAddress, toByteOffset: 0, as: UInt64.self)
+
+    let m7Cb = queue.makeCommandBuffer()!
+    let m7Enc = m7Cb.makeComputeCommandEncoder()!
+    m7Enc.setComputePipelineState(m7CsPso)
+    m7Enc.setBuffer(m7Heap, offset: 0, index: 0)
+    m7Enc.setBuffer(m7Top, offset: 0, index: 2)
+    m7Enc.useResource(rgTex, usage: [.read, .write])
+    m7Enc.useResource(rTex, usage: [.read, .write])
+    m7Enc.useResource(tbuf, usage: [.read, .write])
+    m7Enc.useResource(rawUav, usage: [.read, .write])
+    m7Enc.dispatchThreadgroups(MTLSize(width: 64, height: 1, depth: 1),
+                               threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+    m7Enc.endEncoding()
+    m7Cb.commit()
+    m7Cb.waitUntilCompleted()
+    precondition(m7Cb.status == .completed, "m7_tex_atomic64_contention failed: \(String(describing: m7Cb.error))")
+
+    var rgOut = [UInt64](repeating: 0, count: 4)
+    rgTex.getBytes(&rgOut, bytesPerRow: 32, from: MTLRegionMake2D(0, 0, 4, 1), mipmapLevel: 0)
+    var rOut = [UInt32](repeating: 0, count: 4)
+    rTex.getBytes(&rOut, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 1), mipmapLevel: 0)
+    let tbOut = tbBack.contents().load(fromByteOffset: 0, as: UInt32.self)
+    let rawOut = rawUav.contents().load(fromByteOffset: 0, as: UInt64.self)
+    let expMax: UInt64 = (UInt64(2048) << 32) | UInt64(2047 * 7)
+    let expMin: UInt64 = (UInt64(1) << 32) | 0
+    precondition(rgOut[0] == expMax, "m7 rg32 umax got \(String(rgOut[0], radix: 16)) exp \(String(expMax, radix: 16))")
+    precondition(rgOut[1] == expMin, "m7 rg32 umin got \(String(rgOut[1], radix: 16)) exp \(String(expMin, radix: 16))")
+    precondition(rOut[2] == 2048, "m7 r32 add got \(rOut[2]) exp 2048")
+    precondition(rOut[3] >= 1 && rOut[3] <= 2048, "m7 r32 cas got \(rOut[3]) exp 1..2048")
+    precondition(tbOut == 2048, "m7 tbuf add got \(tbOut) exp 2048")
+    precondition(rawOut == expMax, "m7 raw umax got \(String(rawOut, radix: 16)) exp \(String(expMax, radix: 16))")
+    print("air-direct: m7_tex_atomic64_contention PASS (2048 threads: rg32 umax/umin, r32 add/cas, tbuf add, raw umax bit-exact)")
+
+    // 16. Bindless fragment 64-bit RG32Uint atomic_max + helper-lane suppression on 1x1 triangle.
+    let m7PsLib = try loadLib("m7_frag_tex_atomic64.metallib")
+    let m7VsSrc = """
+    #include <metal_stdlib>
+    using namespace metal;
+    vertex float4 v_full(uint vid [[vertex_id]]) {
+        float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+        return float4(p, 0.0, 1.0);
+    }
+    vertex float4 v_onepx(uint vid [[vertex_id]]) {
+        float2 p[3] = { float2(-1.0, 1.0), float2(-0.4, 1.0), float2(-1.0, 0.4) };
+        return float4(p[vid], 0.0, 1.0);
+    }
+    """
+    let m7VsLib = try device.makeLibrary(source: m7VsSrc, options: nil)
+    let fTexDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Uint, width: 4, height: 4, mipmapped: false)
+    fTexDesc.usage = [.shaderRead, .shaderWrite, .shaderAtomic]
+    fTexDesc.storageMode = .shared
+    let fTex = device.makeTexture(descriptor: fTexDesc)!
+    var fZeros = [UInt64](repeating: 0, count: 16)
+    let fHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(fHeap.contents(), 0, 24)
+    fHeap.contents().storeBytes(of: fTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+
+    func runFragAtomic(_ vsName: String) -> [UInt64] {
+        fTex.replace(region: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0, withBytes: &fZeros, bytesPerRow: 32)
+        let rpd = MTLRenderPipelineDescriptor()
+        rpd.vertexFunction = m7VsLib.makeFunction(name: vsName)!
+        rpd.fragmentFunction = m7PsLib.makeFunction(name: "main")!
+        let rps = try! device.makeRenderPipelineState(descriptor: rpd)
+        let pass = MTLRenderPassDescriptor()
+        pass.renderTargetWidth = 4
+        pass.renderTargetHeight = 4
+        pass.defaultRasterSampleCount = 1
+        let cb = queue.makeCommandBuffer()!
+        let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
+        enc.setRenderPipelineState(rps)
+        enc.setFragmentBuffer(fHeap, offset: 0, index: 0)
+        enc.useResource(fTex, usage: [.read, .write], stages: .fragment)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        precondition(cb.status == .completed, "m7 frag atomic \(vsName) failed: \(String(describing: cb.error))")
+        var out = [UInt64](repeating: 0, count: 16)
+        fTex.getBytes(&out, bytesPerRow: 32, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+        return out
+    }
+
+    let fullOut = runFragAtomic("v_full")
+    for y in 0..<4 {
+        for x in 0..<4 {
+            let exp: UInt64 = (UInt64(y * 4 + x + 1) << 32) | 0xCAFE_BABE
+            precondition(fullOut[y * 4 + x] == exp, "m7 frag full (\(x),\(y)) got \(String(fullOut[y*4+x], radix: 16)) exp \(String(exp, radix: 16))")
+        }
+    }
+    let oneOut = runFragAtomic("v_onepx")
+    let exp00: UInt64 = (UInt64(1) << 32) | 0xCAFE_BABE
+    precondition(oneOut[0] == exp00, "m7 frag 1px (0,0) got \(String(oneOut[0], radix: 16)) exp \(String(exp00, radix: 16))")
+    for idx in 1..<16 {
+        precondition(oneOut[idx] == 0, "m7 frag helper lane leaked to idx \(idx): \(String(oneOut[idx], radix: 16))")
+    }
+    print("air-direct: m7_frag_tex_atomic64 PASS (4x4 full + 1px helper-lane suppression bit-exact)")
+}
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"

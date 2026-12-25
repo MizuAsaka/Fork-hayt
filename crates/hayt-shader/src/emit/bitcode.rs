@@ -325,6 +325,28 @@ impl Module {
     pub(super) fn air_blocks(&self) -> &[Block] { &self.blocks }
     pub(super) fn air_fast_math(&self) -> u64 { self.fast_math_flags }
     pub(super) fn air_plan(&self) -> Plan { self.plan() }
+    pub(super) fn air_inst_used(&self, plan: &Plan) -> Vec<bool> {
+        let mut used = vec![false; self.insts.len()];
+        let mut mark = |v: V| {
+            if let V::Inst(id) = v
+                && let Some(slot) = used.get_mut(id as usize)
+            {
+                *slot = true;
+            }
+        };
+        for &bi in &plan.layout {
+            let blk = &self.blocks[bi];
+            for &ii in blk.phis.iter().chain(&blk.body) {
+                if plan.live[ii as usize] {
+                    for_each_operand(&self.insts[ii as usize].op, &mut mark);
+                }
+            }
+            if let Some(Term::CondBr(c, _, _)) = blk.term {
+                mark(c);
+            }
+        }
+        used
+    }
 
     /// How many instructions there are: where the next one made will be, for [`Module::met`].
     pub fn made(&self) -> u32 {

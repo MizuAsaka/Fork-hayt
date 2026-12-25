@@ -731,6 +731,21 @@ impl HostShader {
     }
 }
 
+/// Whether DXBC `dxbc`'s `SFI0` feature flags include
+/// `D3D_SHADER_REQUIRES_ATOMIC_INT64_ON_TYPED_RESOURCE` (`0x40_0000`).
+pub fn uses_atomic64_typed(dxbc: &[u8]) -> bool {
+    const SFI0_ATOMIC64_TYPED: u64 = 0x40_0000;
+    let Ok(c) = Container::parse(dxbc) else {
+        return false;
+    };
+    c.part(FourCC::SFI0)
+        .and_then(|p| p.data.get(..8))
+        .is_some_and(|b| {
+            let flags = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            flags & SFI0_ATOMIC64_TYPED != 0
+        })
+}
+
 /// [`UserData::dword`] of a root descriptor's entry that takes the heap
 /// index of the host's raw SRV of it (module notes, "Root SRVs and root
 /// UAVs"); dwords 0 and 1 are its address (programs using title memory).
@@ -1108,6 +1123,10 @@ pub struct Options {
     /// Emit explicit per-access heap buffer bounds checks in Direct-AIR when
     /// `HAYT_METAL_BOUNDS` is enabled; `false` matches `HAYT_METAL_BOUNDS=0` on Apple 9/10.
     pub air_bounds_check: bool,
+    /// Use native hardware 64-bit typed texture `umax`/`umin` atomics when
+    /// `air_direct` is enabled instead of `locked_atomic64` spinloops (Apple 9+ only).
+    /// Off by default; the shader cache keys on it when paired with `air_direct`.
+    pub native_atomics: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1784,7 +1803,7 @@ fn emit_form_with(
         }
         _ => 0,
     };
-    let parts = |st, res| lower::Parts {
+    let parts = |st, res, native_atomics| lower::Parts {
         native,
         p,
         st,
@@ -1850,6 +1869,7 @@ fn emit_form_with(
             agx_fast_valu: options.agx_fast_valu,
             air_direct: options.air_direct,
             air_bounds_check: options.air_bounds_check,
+            native_atomics,
             reflection_limit: options.reflection_limit,
             no_read_marks: options.no_read_marks,
             no_write_marks: options.no_write_marks,
@@ -1857,17 +1877,38 @@ fn emit_form_with(
             read_marks_verify: options.host_read_marks && options.read_marks_verify,
         },
     };
-    let l = match lower::lower_with(&parts(st, res), keep, lockstep) {
+    let mut killed: Option<(structure::Structured, resource::Resources)> = None;
+    let mut l = match lower::lower_with(&parts(st, res, options.native_atomics), keep, lockstep) {
         // Discarded lanes kept on as helpers can read what no surviving
         // lane does (a register only killed lanes skipped writing); such a
         // program kills them as the console does (`structure::killing`).
         Err(_) if !st.discards.is_empty() => {
-            let st = structure::killing(p)?;
-            let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
-            lower::lower_with(&parts(&st, &res), keep, lockstep)?
+            let kst = structure::killing(p)?;
+            let kres = resource::track(p, &native.layout, native.stage, Some(&kst))?;
+            let mut kp = parts(st, res, options.native_atomics);
+            kp.st = &kst;
+            kp.res = &kres;
+            let out = lower::lower_with(&kp, keep, lockstep)?;
+            killed = Some((kst, kres));
+            out
         }
         l => l?,
     };
+    // Never hand a 64-bit typed texture atomic to MSC: if Direct-AIR
+    // declined to emit `HAIR`, re-lower once with locked spinloops enabled.
+    if options.native_atomics
+        && options.air_direct
+        && options.atomic_locks
+        && l.used_native_tex_atomic64
+        && air::extract_hair_part(&l.dxil).is_none()
+    {
+        let mut fp = parts(st, res, false);
+        if let Some((kst, kres)) = killed.as_ref() {
+            fp.st = kst;
+            fp.res = kres;
+        }
+        l = lower::lower_with(&fp, keep, lockstep)?;
+    }
     Ok(HostShader {
         stage: native.stage,
         dxil: l.dxil,

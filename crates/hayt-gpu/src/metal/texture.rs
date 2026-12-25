@@ -2274,7 +2274,7 @@ pub(crate) fn texture_as_viewed(resource: This, dxgi: u32, level: Option<u32>) -
     // the texture, which a view that does not show it has no use for (and
     // which, made for no view, would be made whole and then again).
     let raw = pixel(&desc);
-    let own = if raw == mtl::RGB9E5_FLOAT && desc.sample_count.max(1) == 1 { mtl::R32_UINT } else { raw };
+    let own = backing_format(&desc, raw);
     if raw == mtl::INVALID {
         return None;
     }
@@ -2461,6 +2461,25 @@ fn of_old_pool(t: &MetalTexture) -> bool {
 /// Textures replaced by one with more usage (heap slots may still name them).
 static REMADE: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
 
+/// Resolves the Metal backing pixel format for a resource descriptor.
+/// Aliases single-sample `RGB9E5_FLOAT` to `R32_UINT` (no ShaderWrite on RGB9E5),
+/// single-sample `R32G32_TYPELESS` UAVs to `RG32_UINT` (native 64-bit texture atomics),
+/// and single-sample non-depth `R32_TYPELESS` UAVs to `R32_UINT` (native 32-bit atomics).
+fn backing_format(desc: &ResourceDesc, raw: u64) -> u64 {
+    if desc.sample_count.max(1) != 1 {
+        return raw;
+    }
+    if raw == mtl::RGB9E5_FLOAT {
+        mtl::R32_UINT
+    } else if desc.format == 15 && (desc.flags & UNORDERED) != 0 {
+        mtl::RG32_UINT
+    } else if desc.format == 39 && (desc.flags & UNORDERED) != 0 && (desc.flags & DEPTH_FLAG) == 0 {
+        mtl::R32_UINT
+    } else {
+        raw
+    }
+}
+
 /// Returns `MTLTextureUsageShaderAtomic` (`0x20`) when `usage` includes shader
 /// writes (`0x2`), `samples == 1`, and the texture's native (pre-aliasing)
 /// Metal pixel format supports texture atomics (`R32Uint`/`R32Sint`, plus
@@ -2468,8 +2487,9 @@ static REMADE: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
 ///
 /// Inspects `raw_format` rather than the `RGB9E5_FLOAT -> R32_UINT` backing
 /// format so `RGB9E5_FLOAT` textures (which require `RGB9E5Float` pixel-format
-/// views) and `R32_TYPELESS` (`R32_FLOAT`) textures do not inherit
-/// incompatible `ShaderAtomic` usage.
+/// views) keep `ShaderAtomic` off, while typeless integer-UAV backing formats
+/// (`R32G32_TYPELESS` -> `RG32_UINT`, non-depth `R32_TYPELESS` -> `R32_UINT`)
+/// receive `ShaderAtomic` cleanly.
 fn atomic_usage(raw_format: u64, samples: u32, usage: u64) -> u64 {
     if (usage & 2) != 0
         && samples == 1
@@ -2481,16 +2501,20 @@ fn atomic_usage(raw_format: u64, samples: u32, usage: u64) -> u64 {
     }
 }
 
+fn atomic_usage_format(desc: &ResourceDesc, raw: u64) -> u64 {
+    if raw == mtl::RGB9E5_FLOAT { raw } else { backing_format(desc, raw) }
+}
+
 /// `MTLTextureUsage` for a resource: shader read and pixel-format views,
 /// render target for render targets and depth, shader write (and shader atomic
-/// for 32/64-bit integer formats) for unordered access.
+/// for 32/64-bit integer formats and typeless UAVs) for unordered access.
 fn usage_for(desc: &ResourceDesc) -> u64 {
     let raw = pixel(desc);
     let writable = format::shader_writable(raw) || (raw == mtl::RGB9E5_FLOAT && desc.sample_count.max(1) == 1);
     let base = 1 | if plain_views(desc, raw, view_usage()) { 0 } else { 0x10 }
         | if desc.flags & (RENDER_TARGET | DEPTH_FLAG) != 0 { 4 } else { 0 }
         | if desc.flags & UNORDERED != 0 && writable { 2 } else { 0 };
-    base | atomic_usage(raw, desc.sample_count.max(1), base)
+    base | atomic_usage(atomic_usage_format(desc, raw), desc.sample_count.max(1), base)
 }
 
 /// mac, `HAYT_METAL_VIEW_USAGE` (0 unless set; not measured on any Apple family yet): which textures are made
@@ -2557,10 +2581,10 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
     }
     let samples = desc.sample_count.max(1);
     // Apple GPUs do not allow `MTLTextureUsageShaderWrite` on RGB9E5Float,
-    // so titles alias RGB9E5 textures as R32_UINT UAVs. Allocate single-sample
-    // RGB9E5 textures as R32_UINT upfront so UAVs work without remaking the
-    // backing texture; SRVs view them as RGB9E5Float.
-    let format = if raw_format == mtl::RGB9E5_FLOAT && samples == 1 { mtl::R32_UINT } else { raw_format };
+    // so titles alias RGB9E5 textures as R32_UINT UAVs. Also alias single-sample
+    // R32G32_TYPELESS / non-depth R32_TYPELESS UAVs to RG32_UINT / R32_UINT so
+    // native 64-bit/32-bit texture atomics work without remaking the texture.
+    let format = backing_format(desc, raw_format);
     let layers = if desc.dimension == TEXTURE_3D { 1 } else { u32::from(desc.depth_or_array_size).max(1) };
     // Apple's Metal Shader Converter lowers DXIL Texture1D / Texture1DArray to
     // texture2d / texture2d_array (matching D3DMetal), and Apple GPUs silently
@@ -2600,7 +2624,7 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
     if !format::shader_writable(format) {
         usage &= !(2 | 0x20);
     } else {
-        usage |= atomic_usage(raw_format, samples, usage);
+        usage |= atomic_usage(atomic_usage_format(desc, raw_format), samples, usage);
     }
     Some(Described { format, samples, layers, kind, target, usage })
 }
@@ -5503,6 +5527,16 @@ mod tests {
         assert_eq!(usage_for(&mk(42, 0, 1)) & 0x20, 0, "non-UAV R32_UINT");
         assert_eq!(usage_for(&mk(67, UNORDERED, 1)) & 0x20, 0, "RGB9E5 UAV");
         assert_eq!(usage_for(&mk(41, UNORDERED, 1)) & 0x20, 0, "R32_FLOAT UAV");
+        // Typeless UAVs alias to integer backing formats for native texture atomics.
+        let rg32_tl = mk(15, UNORDERED, 1);
+        assert_eq!(backing_format(&rg32_tl, pixel(&rg32_tl)), mtl::RG32_UINT);
+        assert_ne!(usage_for(&rg32_tl) & 0x20, 0, "R32G32_TYPELESS UAV");
+        let r32_tl = mk(39, UNORDERED, 1);
+        assert_eq!(backing_format(&r32_tl, pixel(&r32_tl)), mtl::R32_UINT);
+        assert_ne!(usage_for(&r32_tl) & 0x20, 0, "R32_TYPELESS UAV");
+        let r32_tl_depth = mk(39, UNORDERED | DEPTH_FLAG, 1);
+        assert_eq!(backing_format(&r32_tl_depth, pixel(&r32_tl_depth)), mtl::R32_FLOAT);
+        assert_eq!(usage_for(&r32_tl_depth) & 0x20, 0, "R32_TYPELESS DEPTH UAV");
     }
 
     #[test]

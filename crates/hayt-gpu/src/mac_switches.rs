@@ -393,6 +393,22 @@ pub(crate) fn air_bounds_check() -> bool {
     })
 }
 
+/// Whether Direct-AIR uses native hardware 64-bit typed texture `umax`/`umin`
+/// atomics instead of `locked_atomic64` spinloops (Apple 9+ only).
+/// Controlled by `HAYT_NATIVE_ATOMICS=1`; default off (`false`).
+pub(crate) fn native_atomics() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("HAYT_NATIVE_ATOMICS").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "HAYT_NATIVE_ATOMICS=1: native 64-bit texture umax/umin atomics enabled for Direct-AIR"
+            );
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`hayt_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `HAYT_F16_LEAN=1`. Produces the same bits as the default exact forms.

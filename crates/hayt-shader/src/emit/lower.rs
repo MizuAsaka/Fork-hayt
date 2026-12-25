@@ -136,6 +136,9 @@ pub(crate) struct Lowered {
     /// Marks the pages it writes through buffer views (`emit`, "Write
     /// marks"), or reads, or takes 64-bit atomics' locks: binds the bitmap.
     pub view_marks: bool,
+    /// True if lowering emitted a native 64-bit typed texture atomic
+    /// (`air_direct` + `native_atomics`).
+    pub used_native_tex_atomic64: bool,
     /// Mac (prep115): the read marks left to the host
     /// (`HostShader::host_reads`).
     pub host_reads: Vec<Vec<u32>>,
@@ -893,6 +896,81 @@ impl<'a> Lower<'a> {
             s.lds_dwords = cs.lds_bytes() / 4;
             let wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
+            // Exclude pure SGPR spill/restore `v_writelane_b32` (constant lane,
+            // only read by `v_readlane_b32` in `st.restored` or another spill-only
+            // `v_writelane_b32`/phi) and `v_readlane_b32` in `st.restored` from
+            // forcing `console_lanes` / `halves`.
+            let spill_only_writelanes = {
+                let mut non_spill: HashSet<Value> = HashSet::new();
+                for block in &p.blocks {
+                    for inst in &block.insts {
+                        let is_restored_read = inst.name() == "v_readlane_b32"
+                            && inst
+                                .writes
+                                .first()
+                                .is_some_and(|w| x.st.restored.contains_key(&w.1));
+                        let is_const_writelane = inst.name() == "v_writelane_b32"
+                            && matches!(&inst.fields, Fields::Valu(v)
+                                if v.src.get(1).and_then(|&l| crate::resource::lane_of(l)).is_some());
+                        if is_restored_read || is_const_writelane {
+                            continue;
+                        }
+                        for &(r, val) in &inst.reads {
+                            if matches!(r, Reg::V(_)) {
+                                non_spill.insert(val);
+                            }
+                        }
+                    }
+                }
+                loop {
+                    let before = non_spill.len();
+                    for block in &p.blocks {
+                        for phi in &block.phis {
+                            if matches!(phi.reg, Reg::V(_)) && non_spill.contains(&phi.value) {
+                                non_spill.extend(phi.args.iter().copied());
+                            }
+                        }
+                        for inst in &block.insts {
+                            if inst.name() == "v_writelane_b32"
+                                && inst
+                                    .writes
+                                    .iter()
+                                    .any(|&(r, w)| matches!(r, Reg::V(_)) && non_spill.contains(&w))
+                            {
+                                for &(r, val) in &inst.reads {
+                                    if matches!(r, Reg::V(_)) {
+                                        non_spill.insert(val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if non_spill.len() == before {
+                        break;
+                    }
+                }
+                let mut spill = HashSet::new();
+                for block in &p.blocks {
+                    for inst in &block.insts {
+                        if inst.name() == "v_writelane_b32"
+                            && matches!(&inst.fields, Fields::Valu(v)
+                                if v.src.get(1).and_then(|&l| crate::resource::lane_of(l)).is_some())
+                            && inst
+                                .writes
+                                .iter()
+                                .filter(|&&(r, _)| matches!(r, Reg::V(_)))
+                                .all(|&(_, w)| !non_spill.contains(&w))
+                        {
+                            for &(r, w) in &inst.writes {
+                                if matches!(r, Reg::V(_)) {
+                                    spill.insert(w);
+                                }
+                            }
+                        }
+                    }
+                }
+                spill
+            };
             // Code reading other lanes needs the console's wave size and
             // lane order; so do lane masks read as numbers, and LDS shared
             // within one wave, where the console compiler leaves out barriers.
@@ -901,10 +979,19 @@ impl<'a> Lower<'a> {
                 n.starts_with("ds_swizzle")
                     || n.contains("permute")
                     || n.starts_with("v_mbcnt")
-                    || matches!(
-                        n,
-                        "v_readlane_b32" | "v_writelane_b32" | "v_permlanex16_b32"
-                    )
+                    || match n {
+                        "v_readlane_b32" => !i
+                            .writes
+                            .first()
+                            .is_some_and(|w| x.st.restored.contains_key(&w.1)),
+                        "v_writelane_b32" => !i
+                            .writes
+                            .iter()
+                            .filter(|&&(r, _)| matches!(r, Reg::V(_)))
+                            .all(|&(_, w)| spill_only_writelanes.contains(&w)),
+                        "v_permlanex16_b32" => true,
+                        _ => false,
+                    }
                     || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
                     || reads_mask_as_data(x.st, i)
             }) || {
@@ -1639,6 +1726,7 @@ impl<'a> Lower<'a> {
             heap: self.heap[0],
             heap_writes: self.heap[1],
             view_marks: self.s.view_writes.is_some(),
+            used_native_tex_atomic64: self.s.used_native_tex_atomic64,
             host_reads: std::mem::take(&mut self.s.host_reads),
             #[cfg(test)]
             nonuniform_handles: self.s.nonuniform_handles,
@@ -2984,17 +3072,30 @@ impl<'a> Lower<'a> {
         if !self.console_lanes {
             return self.compute_id("threadIdInGroup.i32", 95, c);
         }
-        let [x, y, _] = self.s.threads.expect("compute");
+        let [x, y, z] = self.s.threads.expect("compute");
         let e = self.s.entry;
         let f = self.relabelled_flat();
-        let (xk, yk, xy) = (self.s.m.i32(x), self.s.m.i32(y), self.s.m.i32(x * y));
         Val::I32(match c {
-            0 => self.s.m.bin(e, Bin::URem, f, xk),
+            0 if y == 1 && z == 1 => f,
+            0 => {
+                let xk = self.s.m.i32(x);
+                self.s.m.bin(e, Bin::URem, f, xk)
+            }
+            1 if y == 1 => self.s.m.i32(0),
+            1 if z == 1 => {
+                let xk = self.s.m.i32(x);
+                self.s.m.bin(e, Bin::UDiv, f, xk)
+            }
             1 => {
+                let (xk, yk) = (self.s.m.i32(x), self.s.m.i32(y));
                 let t = self.s.m.bin(e, Bin::UDiv, f, xk);
                 self.s.m.bin(e, Bin::URem, t, yk)
             }
-            _ => self.s.m.bin(e, Bin::UDiv, f, xy),
+            _ if z == 1 => self.s.m.i32(0),
+            _ => {
+                let xy = self.s.m.i32(x * y);
+                self.s.m.bin(e, Bin::UDiv, f, xy)
+            }
         })
     }
 

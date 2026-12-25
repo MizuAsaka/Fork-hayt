@@ -178,6 +178,7 @@ const EARLY: Mac = Mac {
     agx_fast_valu: false,
     air_direct: false,
     air_bounds_check: false,
+    native_atomics: false,
     reflection_limit: None,
     no_read_marks: false,
     no_write_marks: false,
@@ -367,6 +368,7 @@ const WRITERS: Mac = Mac {
     agx_fast_valu: false,
     air_direct: false,
     air_bounds_check: false,
+    native_atomics: false,
     reflection_limit: None,
     no_read_marks: false,
     no_write_marks: false,
@@ -783,5 +785,151 @@ fn many_lanes_in_random_order_leave_the_maximum() {
                 lanes_n = lanes.len()
             );
         }
+    }
+}
+
+#[test]
+fn native_atomics_skips_locks_only_for_non_fetch_umax_under_air_direct() {
+    let native_mac = Mac {
+        air_direct: true,
+        native_atomics: true,
+        ..Mac::default()
+    };
+    let locked_mac = Mac {
+        air_direct: true,
+        native_atomics: false,
+        ..Mac::default()
+    };
+    let px = atomic_pixel(UMAX, 3, false);
+    let l_native = lowered_locked(&px, vec![target()], native_mac);
+    assert!(l_native.used_native_tex_atomic64);
+    assert_eq!(lock_calls(&l_native)[2], 0, "native 64-bit umax must emit zero 32-bit lock CAS");
+    assert!(
+        super::air::extract_hair_part(&l_native.dxil).is_some(),
+        "expected HAIR envelope for native 64-bit umax PS"
+    );
+
+    // glc=true, swap, and native_atomics=false MUST stay on locked spinloops.
+    let l_glc = lowered_locked(&atomic_pixel(UMAX, 3, true), vec![target()], native_mac);
+    assert!(!l_glc.used_native_tex_atomic64);
+    assert_eq!(lock_calls(&l_glc)[2], 1);
+
+    let l_swap = lowered_locked(&atomic_pixel(SWAP, 3, false), vec![target()], native_mac);
+    assert!(!l_swap.used_native_tex_atomic64);
+    assert_eq!(lock_calls(&l_swap)[2], 1);
+
+    let l_off = lowered_locked(&px, vec![target()], locked_mac);
+    assert!(!l_off.used_native_tex_atomic64);
+    assert_eq!(lock_calls(&l_off)[2], 1);
+
+    // Also verify compute stage.
+    let cs = atomic_compute(UMAX, 3, false);
+    let l_cs = lowered_locked(&cs, vec![], native_mac);
+    assert!(l_cs.used_native_tex_atomic64);
+    assert_eq!(lock_calls(&l_cs)[2], 0);
+}
+
+#[test]
+fn spill_only_writelane_and_one_host_wave_tighten_wave32() {
+    // Pure SGPR spill/restore (v_writelane_b32 lane 0 + v_readlane_b32 lane 0)
+    // in a wave64 compute shader must NOT trigger console_lanes / wave_size.
+    let spill_words: [u32; 4] = [
+        0xD561_0000, // v_writelane_b32 v1, s0, 0
+        0x0001_0000 | 128 << 9,
+        0xD560_0002, // v_readlane_b32 s2, v1, 0
+        0x0001_0101 | 128 << 9,
+    ];
+    let mut words = vec![0xBE80_0380]; // s_mov_b32 s0, 0
+    words.extend(spill_words);
+    words.push(0xBF81_0000); // s_endpgm
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    if let Ok(decoded) = crate::gfx10::decode(&code)
+        && decoded.iter().any(|i| i.name() == Some("v_writelane_b32"))
+        && decoded.iter().any(|i| i.name() == Some("v_readlane_b32"))
+    {
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 8,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Cs(crate::native::ComputeIo {
+                rsrc2: 0,
+                threads: [64, 1, 1],
+            }),
+            code,
+        };
+        let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        let l = lower::lower(&lower::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+            atomic_locks: false,
+            atomic_lock_rounds: false,
+            atomic_umax: false,
+            bias_as_gradients: false,
+            host_wave32: true,
+            narrow_waves: true,
+            halves_local: Default::default(),
+            mac: Mac::default(),
+            view_marks: false,
+        })
+        .unwrap();
+        assert_eq!(l.wave_size, None, "spill-only writelane/readlane must not force wave_size");
+    }
+
+    // A single-host-wave group (threads=[32,1,1]) with console_lanes uses
+    // waveGetLaneIndex directly instead of relabelled flattenedThreadIdInGroup.
+    let code32: Vec<u8> = [0xBE80_0380u32, 0x7E04_0300, 0x7D9C_0080, 0xBF81_0000]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let p32 = ir::build(&code32, false, 8).unwrap();
+    let st32 = structure::structure(&p32).unwrap();
+    let native32 = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: true,
+        vgprs: 8,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Cs(crate::native::ComputeIo {
+            rsrc2: 0,
+            threads: [32, 1, 1],
+        }),
+        code: code32,
+    };
+    let res32 = resource::track(&p32, &native32.layout, native32.stage, Some(&st32)).unwrap();
+    let io32 = io::raise(&p32, &native32).unwrap();
+    let l32 = lower::lower(&lower::Parts {
+        native: &native32,
+        p: &p32,
+        st: &st32,
+        io: &io32,
+        res: &res32,
+        inputs: vec![],
+        outputs: vec![],
+        prims: vec![],
+        mesh_stride: 0,
+        atomic_locks: false,
+        atomic_lock_rounds: false,
+        atomic_umax: false,
+        bias_as_gradients: false,
+        host_wave32: true,
+        narrow_waves: true,
+        halves_local: Default::default(),
+        mac: Mac::default(),
+        view_marks: false,
+    });
+    if let Ok(l32) = l32 {
+        assert!(!l32.dxil.windows(b"flattenedThreadIdInGroup".len()).any(|w| w == b"flattenedThreadIdInGroup"));
     }
 }

@@ -273,7 +273,22 @@ impl<'a> Lower<'a> {
                     _ => self.s.m.i32(0),
                 });
             }
-            if wide && self.x.atomic_locks {
+            if wide
+                && self.x.mac.native_atomics
+                && self.x.mac.air_direct
+                && !cache.glc
+                && matches!(op, "umax" | "umin")
+                && matches!(kind, 2 | 4 | 7)
+            {
+                self.s.used_native_tex_atomic64 = true;
+            }
+            let native_tex_atomic64 = wide
+                && self.x.mac.native_atomics
+                && self.x.mac.air_direct
+                && !cache.glc
+                && matches!(op, "umax" | "umin")
+                && matches!(kind, 2 | 4 | 7);
+            if wide && self.x.atomic_locks && !native_tex_atomic64 {
                 let compare = (code == u32::MAX).then(|| value_at(self, 1));
                 let h = self.handle(site, src, false, (kind | 0x1000 | 0x4000, 0x205))?;
                 // The umax reduction, before anything locks and
@@ -357,6 +372,12 @@ impl<'a> Lower<'a> {
             if self.device_sync && cache.glc {
                 self.barrier_with(self.cur, 2);
             }
+            if !cache.glc {
+                // Skip result unpack/PHIs so non-fetch atomics (especially void
+                // 64-bit umin/umax on Apple GPUs) keep zero SSA uses even before DEAD.
+                let _ = self.end_guarded(at, &[]);
+                return Ok(());
+            }
             let r = if wide {
                 let (lo, hi) = self.split64(r);
                 vec![lo, hi]
@@ -365,10 +386,8 @@ impl<'a> Lower<'a> {
             };
             let inside: Vec<_> = r.into_iter().zip(old).collect();
             let r = self.end_guarded(at, &inside);
-            if cache.glc {
-                for (k, x) in (0..).zip(r) {
-                    self.write(inst, Reg::V(reg + k), x, None);
-                }
+            for (k, x) in (0..).zip(r) {
+                self.write(inst, Reg::V(reg + k), x, None);
             }
             return Ok(());
         }

@@ -862,34 +862,31 @@ impl MetalPipeline {
         }
         let host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
             stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
-        let layout = layout(&host, compute.is_some(), true);
-        let stage_samplers = |v: Visibility| {
+        let mut layout = super::layout::layout(&host, compute.is_some(), true);
+        let stage_samplers = |lay: &Layout, v: Visibility| {
             if prebuild {
                 return 0;
             }
             #[cfg(windows)]
             {
-                let s = layout.root.for_stage(v).samplers;
+                let s = lay.root.for_stage(v).samplers;
                 if s.is_empty() { 0 } else { crate::descriptor::metal::static_sampler_table(&s).unwrap_or(0) }
             }
             #[cfg(not(windows))]
             {
-                let _ = v;
+                let _ = (lay, v);
                 0
             }
         };
-        let container = |shader: &hayt_shader::emit::HostShader, v: Visibility| {
-            with_root_signature(&shader.dxil, &layout.root.for_stage(v).serialize())
-        };
         if compute.is_some() {
-            let c = match container(host[0].0, Visibility::All) {
+            let mut c = match with_root_signature(&host[0].0.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: a translated container would not take its root signature");
                     return refuse(2, "container", shaders);
                 }
             };
-            let compute_samplers = vec![stage_samplers(Visibility::All)];
+            let mut compute_samplers = vec![stage_samplers(&layout, Visibility::All)];
             dump_compute(&shaders[0].hash, &c, host[0].0);
             let direct_res = if crate::mac_switches::air_direct()
                 && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&c)
@@ -904,18 +901,61 @@ impl MetalPipeline {
             } else {
                 None
             };
-            return match direct_res.unwrap_or_else(|| m.compute_pipeline(&c)) {
+            let (final_res, heap_ray_queries, heap_only_rtas) = match direct_res {
+                Some(res) => {
+                    let hrq = host[0].0.heap && host[0].0.uses_ray_queries();
+                    let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
+                        ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
+                    let hora = hrq && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
+                    (res, hrq, hora)
+                }
+                None => {
+                    if crate::mac_switches::native_atomics() && hayt_shader::emit::uses_atomic64_typed(&c) {
+                        let mut opts = stages[0].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
+                        opts.native_atomics = false;
+                        match stages[0].0.retranslate_with(opts) {
+                            Ok(rep) => {
+                                stages[0].0 = rep;
+                                let Some(tr) = stages[0].0.translated() else {
+                                    return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
+                                };
+                                let fb_host = &tr.host;
+                                layout = super::layout::layout(&[(fb_host, Visibility::All)], true, true);
+                                c = match with_root_signature(&fb_host.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
+                                    Ok(c) => c,
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, ?shaders, "metal: fallback container would not take its root signature");
+                                        return refuse(2, "container", shaders);
+                                    }
+                                };
+                                compute_samplers = vec![stage_samplers(&layout, Visibility::All)];
+                                let hrq = fb_host.heap && fb_host.uses_ray_queries();
+                                let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
+                                    ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
+                                let hora = hrq && !fb_host.root_srvs.iter().any(|s| structure_slots.contains(s));
+                                (m.compute_pipeline(&c), hrq, hora)
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
+                                return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
+                            }
+                        }
+                    } else {
+                        let hrq = host[0].0.heap && host[0].0.uses_ray_queries();
+                        let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
+                            ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
+                        let hora = hrq && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
+                        (m.compute_pipeline(&c), hrq, hora)
+                    }
+                }
+            };
+            return match final_res {
                 Ok(p) => {
                     // Compute fault notes also name handles, even without GPU timing.
                     if names_handles() || encoder_handles() {
                         tracing::info!(handle = format_args!("{:#x}", p.handle), ?shaders, threads = ?p.threads, "metal: compute pipeline made");
                     }
                     let barrier_after = barrier_after_pipes().contains(&shaders[0].hash.to_ascii_lowercase());
-                    let heap_ray_queries = host[0].0.heap && host[0].0.uses_ray_queries();
-                    let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
-                        ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
-                    let heap_only_rtas =
-                        heap_ray_queries && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
                     Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,
@@ -1015,8 +1055,11 @@ impl MetalPipeline {
         } else {
             geometry
         };
-        let containers: Option<Vec<Vec<u8>>> = host.iter().map(|&(s, v)| container(s, v).ok()).collect();
-        let Some(containers) = containers else {
+        let containers: Option<Vec<Vec<u8>>> = host
+            .iter()
+            .map(|&(s, v)| with_root_signature(&s.dxil, &layout.root.for_stage(v).serialize()).ok())
+            .collect();
+        let Some(mut containers) = containers else {
             return refuse(2, "container", shaders);
         };
         let is_mesh = stages[0].1 == Visibility::Mesh;
@@ -1024,31 +1067,69 @@ impl MetalPipeline {
             let b = targets.blend[0];
             (b & 1) != 0 && [1, 6, 14, 19].iter().any(|&s| (15..=18).contains(&((b >> s) & 31)))
         };
+        // Guard against MSC ever receiving a 64-bit typed texture atomic if a
+        // graphics pairing (`geometry`, `dual_blend`, or `layout.marks` ABI shift)
+        // skips Direct-AIR for that stage: re-translate the stage with
+        // `native_atomics: false` and rebuild the layout/container for MSC.
+        let mut replacements: Vec<(usize, Arc<Shader>)> = Vec::new();
+        if crate::mac_switches::native_atomics() && crate::mac_switches::air_direct() {
+            for i in 0..containers.len() {
+                let will_use_hair = geometry.is_none()
+                    && !(i == 1 && dual_blend)
+                    && (layout.marks.is_none() || host[i].0.view_marks || host[i].0.static_samplers.is_empty())
+                    && hayt_shader::emit::air::extract_hair_part(&containers[i]).is_some();
+                if !will_use_hair && hayt_shader::emit::uses_atomic64_typed(&containers[i]) {
+                    let mut opts = stages[i].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
+                    opts.native_atomics = false;
+                    match stages[i].0.retranslate_with(opts) {
+                        Ok(rep) => replacements.push((i, rep)),
+                        Err(e) => {
+                            tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
+                            return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
+                        }
+                    }
+                }
+            }
+        }
+        let fallback_needed = !replacements.is_empty();
+        if fallback_needed {
+            for (i, rep) in replacements {
+                stages[i].0 = rep;
+            }
+        }
+        let host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
+            stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
+        if fallback_needed {
+            layout = super::layout::layout(&host, false, true);
+            let rebuilt: Option<Vec<Vec<u8>>> = host
+                .iter()
+                .map(|&(s, v)| with_root_signature(&s.dxil, &layout.root.for_stage(v).serialize()).ok())
+                .collect();
+            let Some(rebuilt) = rebuilt else {
+                return refuse(2, "container", shaders);
+            };
+            containers = rebuilt;
+        }
         // Guard graphics Direct-AIR against `layout.marks` ABI shift: when a
         // paired stage enables `view_marks`, `layout::layout` appends the
         // `Visibility::All` marks pair right before static samplers, shifting
         // `StaticSamplersTable` by +16 bytes for a stage without `view_marks`.
-        let stage_slice = |i: usize| -> &[u8] {
-            let c = containers[i].as_slice();
-            if geometry.is_none()
+        let mut use_hair = [false, false];
+        for i in 0..containers.len().min(2) {
+            use_hair[i] = geometry.is_none()
                 && !(i == 1 && dual_blend)
                 && crate::mac_switches::air_direct()
                 && (layout.marks.is_none() || host[i].0.view_marks || host[i].0.static_samplers.is_empty())
-                && let Some(hair) = hayt_shader::emit::air::extract_hair_part(c)
-            {
-                hair
+                && hayt_shader::emit::air::extract_hair_part(&containers[i]).is_some();
+        }
+        let used_hair = use_hair[0] || use_hair[1];
+        fn pick_slice<'a>(cs: &'a [Vec<u8>], uh: [bool; 2], i: usize) -> &'a [u8] {
+            if uh[i] {
+                hayt_shader::emit::air::extract_hair_part(&cs[i]).unwrap_or(&cs[i])
             } else {
-                c
+                &cs[i]
             }
-        };
-        let fragment = (containers.len() > 1).then(|| stage_slice(1));
-        let first = match &geometry {
-            Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
-            None if is_mesh => Program::Mesh(stage_slice(0)),
-            None => Program::Vertex(stage_slice(0)),
-        };
-        let used_hair = matches!(first, Program::Vertex(b) | Program::Mesh(b) if b.starts_with(&hayt_shader::emit::air::HAIR_MAGIC))
-            || fragment.is_some_and(|b| b.starts_with(&hayt_shader::emit::air::HAIR_MAGIC));
+        }
         let glass = if let Some(limit) = glass_limit()
             && let (Some(ms), Some(ps)) = (mesh, find("pixel"))
             && static_glass(&ms.hash, &ps.hash, targets.colors[0], targets.blend[0])
@@ -1060,7 +1141,7 @@ impl MetalPipeline {
             let bytes = ps.container.lock().unwrap_or_else(|error| error.into_inner()).clone();
             let variant = super::translate("pixel", &bytes, Some(options)).0.ok()
                 .filter(|changed| changed.host.dxil != host[1].0.dxil)
-                .and_then(|changed| container(&changed.host, Visibility::Pixel).ok());
+                .and_then(|changed| with_root_signature(&changed.host.dxil, &layout.root.for_stage(Visibility::Pixel).serialize()).ok());
             tracing::info!(limit, ready = variant.is_some(), "HAYT_GLASS_LIMIT: static glass pixel shader");
             variant
         } else {
@@ -1070,18 +1151,23 @@ impl MetalPipeline {
         let mut geometry_bytes = geometry.clone();
         let share = shared_pso();
         let mut kind = if has_geometry { 3 } else if is_mesh { 2 } else { 1 };
-        let make_vsrc = || VariantSource {
-            containers: containers.clone(),
-            glass: glass.clone(),
-            geometry: geometry_bytes.clone(),
-            mesh: is_mesh,
-            targets,
-            inputs: inputs.clone(),
-        };
-        let mut frag_used = fragment;
+        let mut use_glass_frag = false;
         let result = match glass.as_deref() {
             Some(bytes) => {
-                frag_used = Some(bytes);
+                let first = match &geometry {
+                    Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
+                    None if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
+                    None => Program::Vertex(pick_slice(&containers, use_hair, 0)),
+                };
+                let make_vsrc = || VariantSource {
+                    containers: containers.clone(),
+                    glass: glass.clone(),
+                    geometry: geometry_bytes.clone(),
+                    mesh: is_mesh,
+                    targets,
+                    inputs: inputs.clone(),
+                };
+                use_glass_frag = true;
                 render_shared(m, share, first, Some(bytes), &targets, &inputs, make_vsrc).or_else(|error| {
                     // An early cache-only miss is retried at first use. The caller
                     // discards any fallback built during that probe.
@@ -1089,25 +1175,86 @@ impl MetalPipeline {
                         return Err(error);
                     }
                     tracing::warn!(%error, "HAYT_GLASS_LIMIT: retrying the original pipeline");
-                    frag_used = fragment;
+                    use_glass_frag = false;
+                    let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
                     render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc)
                 })
             }
-            None => match render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc) {
-                Err(error) if used_hair && !crate::metal::not_cached() => {
-                    tracing::warn!(%error, ?shaders, "metal: direct AIR render refused; falling back to DXIL/MSC");
-                    let fb_first = if is_mesh { Program::Mesh(&containers[0]) } else { Program::Vertex(&containers[0]) };
-                    let fb_frag = containers.get(1).map(Vec::as_slice);
-                    frag_used = fb_frag;
-                    render_shared(m, share, fb_first, fb_frag, &targets, &inputs, make_vsrc)
+            None => {
+                let res = {
+                    let first = match &geometry {
+                        Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
+                        None if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
+                        None => Program::Vertex(pick_slice(&containers, use_hair, 0)),
+                    };
+                    let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
+                    let make_vsrc = || VariantSource {
+                        containers: containers.clone(),
+                        glass: glass.clone(),
+                        geometry: geometry_bytes.clone(),
+                        mesh: is_mesh,
+                        targets,
+                        inputs: inputs.clone(),
+                    };
+                    render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc)
+                };
+                match res {
+                    Err(error) if used_hair && !crate::metal::not_cached() => {
+                        tracing::warn!(%error, ?shaders, "metal: direct AIR render refused; falling back to DXIL/MSC");
+                        let mut fb_repls = Vec::new();
+                        if crate::mac_switches::native_atomics() {
+                            for i in 0..containers.len() {
+                                if hayt_shader::emit::uses_atomic64_typed(&containers[i]) {
+                                    let mut opts = stages[i].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
+                                    opts.native_atomics = false;
+                                    match stages[i].0.retranslate_with(opts) {
+                                        Ok(rep) => fb_repls.push((i, rep)),
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
+                                            return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !fb_repls.is_empty() {
+                            for (i, rep) in fb_repls {
+                                stages[i].0 = rep;
+                            }
+                            let fb_host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
+                                stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
+                            layout = super::layout::layout(&fb_host, false, true);
+                            let rebuilt: Option<Vec<Vec<u8>>> = fb_host
+                                .iter()
+                                .map(|&(s, v)| with_root_signature(&s.dxil, &layout.root.for_stage(v).serialize()).ok())
+                                .collect();
+                            let Some(rebuilt) = rebuilt else {
+                                return refuse(2, "container", shaders);
+                            };
+                            containers = rebuilt;
+                        }
+                        use_hair = [false, false];
+                        let fb_first = if is_mesh { Program::Mesh(&containers[0]) } else { Program::Vertex(&containers[0]) };
+                        let fb_frag = containers.get(1).map(Vec::as_slice);
+                        let make_vsrc = || VariantSource {
+                            containers: containers.clone(),
+                            glass: glass.clone(),
+                            geometry: geometry_bytes.clone(),
+                            mesh: is_mesh,
+                            targets,
+                            inputs: inputs.clone(),
+                        };
+                        render_shared(m, share, fb_first, fb_frag, &targets, &inputs, make_vsrc)
+                    }
+                    other => other,
                 }
-                other => other,
-            },
+            }
         };
         // Same pipeline without the grid's geometry shader: for draws that are not triangle lists,
         // passes without the grid's layers, and fallback if Metal refuses the geometry pipeline.
         let mut grid_plain = None;
         let result = if grid && has_geometry {
+            let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
             let make_plain_vsrc = || VariantSource {
                 containers: containers.clone(),
                 glass: glass.clone(),
@@ -1165,7 +1312,7 @@ impl MetalPipeline {
             let _ = (depth_args, depth_used);
             0
         };
-        let static_samplers = stages.iter().map(|&(_, v)| stage_samplers(v)).collect();
+        let static_samplers = stages.iter().map(|&(_, v)| stage_samplers(&layout, v)).collect();
         // `HAYT_WIRE_OVERLAY`: wires with no input layout and no geometry program, that write no UAV or
         // title memory (atomics, counters are not scene geometry), keep their first program for the overlay.
         let writes = stages.iter().any(|(s, _)| {
@@ -1177,9 +1324,21 @@ impl MetalPipeline {
         let handle = render.handle;
         let threads = render.threads;
         #[cfg(feature = "diagnostics")]
-        let render_log = Some(render_log(&crate::metal::render_key(first, frag_used, &targets, &inputs), shared));
+        let render_log = {
+            let first = match &geometry {
+                Some(gs) if has_geometry => Program::Geometry { vertex: &containers[0], geometry: gs },
+                _ if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
+                _ => Program::Vertex(pick_slice(&containers, use_hair, 0)),
+            };
+            let frag_used = if use_glass_frag {
+                glass.as_deref()
+            } else {
+                (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1))
+            };
+            Some(render_log(&crate::metal::render_key(first, frag_used, &targets, &inputs), shared))
+        };
         #[cfg(not(feature = "diagnostics"))]
-        let _ = frag_used;
+        let _ = use_glass_frag;
         Some(count_made(kind, MetalPipeline {
             compute: false,
             mesh: is_mesh,

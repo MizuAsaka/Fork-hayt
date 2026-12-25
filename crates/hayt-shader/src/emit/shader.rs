@@ -287,6 +287,10 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// Set when lowering emitted a native 64-bit typed texture atomic
+    /// (`air_direct` + `native_atomics`), so `emit_with` can re-lower with
+    /// locked spinloops if Direct-AIR declines the shader.
+    pub used_native_tex_atomic64: bool,
 }
 
 impl Shader {
@@ -354,6 +358,7 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            used_native_tex_atomic64: false,
         }
     }
 
