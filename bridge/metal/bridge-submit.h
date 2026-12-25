@@ -127,6 +127,8 @@ static NTSTATUS submit(void *p)
         }
         u64 previous_indirect_buffer = 0;
         int compute_wrote_since_enc = 0, ind_c_saw_barrier = 0;
+        int skip_fence_wait = 0;
+        int drain_gpu_shared = drain_gpu_shared_enabled();
         static id<MTLDepthStencilState> default_depth = nil;
         if (!default_depth) {
             MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
@@ -170,11 +172,13 @@ static NTSTATUS submit(void *p)
                 compute = [commands computeCommandEncoderWithDispatchType:(serial_compute == 1 && !want_conc) ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent]; \
             } \
             ENC_NOTED(compute, 'C') \
-            [compute waitForFence:fence]; }
+            if (!skip_fence_wait) [compute waitForFence:fence]; \
+            skip_fence_wait = 0; }
 #define BLIT if (!blit) { END_COMPUTE END_RENDER \
             blit = [commands blitCommandEncoder]; if (profile_cpu) atomic_fetch_add(&enc_blit, 1); \
             ENC_LABEL(blit, 'B') \
-            [blit waitForFence:fence]; }
+            if (!skip_fence_wait) [blit waitForFence:fence]; \
+            skip_fence_wait = 0; }
 #define END_ACCEL if (accel) { [accel updateFence:fence]; [accel endEncoding]; accel = nil; gt_cur = NULL; }
 // (HAYT_METAL_GPU_TIMES: a structure encoder is timed as a compute encoder is, under the pipeline number GT_ACCEL;
 // the bridge's own kernels under GT_DECODE + pass, GT_POSITIONS and GT_VIEW: GT_OWN marks an encoder for one.)
@@ -204,7 +208,8 @@ static NTSTATUS submit(void *p)
                 accel = [commands accelerationStructureCommandEncoder]; \
             } \
             ENC_NOTED(accel, 'A') \
-            [accel waitForFence:fence]; }
+            if (!skip_fence_wait) [accel waitForFence:fence]; \
+            skip_fence_wait = 0; }
         // HAYT_METAL_GPU_TIMES at 2 or more: bottom builds, bottom refits and top builds are timed apart
         // (pipeline numbers GT_ACCEL, +1 and +2), each kind in an encoder of its own.
 #define GT_ACCEL_KIND(tag) if (accel && gt_cur && gt_env_level() >= 2 && gt_cur->pipe != (tag)) { END_ACCEL } \
@@ -223,6 +228,10 @@ static NTSTATUS submit(void *p)
         NSMutableArray *cb_retain = nil;
 #define FLUSH_PRE_MFX() do { \
             END_COMPUTE END_BLIT END_RENDER \
+            if (skip_fence_wait) { \
+                id<MTLBlitCommandEncoder> _fb = [commands blitCommandEncoder]; \
+                [_fb updateFence:fence]; [_fb endEncoding]; skip_fence_wait = 0; \
+            } \
             residency_commit_dirty(NULL); \
             id<MTLCommandBuffer> _pre_cb = commands; \
             /* The completion block captures the old dictionary. Never mutate it after commit. */ \
@@ -1553,7 +1562,8 @@ static NTSTATUS submit(void *p)
                 ENC_LABEL(render, 'R')
                 if (!render) { ok = 0; break; }
                 RESET_RENDER_CACHE();
-                [render waitForFence:fence beforeStages:ALL_RENDER];
+                if (!skip_fence_wait) [render waitForFence:fence beforeStages:ALL_RENDER];
+                skip_fence_wait = 0;
                 pass_w = o[48];
                 pass_h = o[49];
                 if (fg_pass_capture_enabled() && !fg_temporal_seen) {
@@ -1798,7 +1808,8 @@ static NTSTATUS submit(void *p)
                 ENC_LABEL(render, 'R')
                 if (!render) { ok = 0; break; }
                 RESET_RENDER_CACHE();
-                [render waitForFence:fence beforeStages:ALL_RENDER];
+                if (!skip_fence_wait) [render waitForFence:fence beforeStages:ALL_RENDER];
+                skip_fence_wait = 0;
                 END_RENDER
                 break;
             }
@@ -1830,7 +1841,8 @@ static NTSTATUS submit(void *p)
                     ENC_LABEL(render, 'R')
                     if (!render) { ok = 0; break; }
                     RESET_RENDER_CACHE();
-                    [render waitForFence:fence beforeStages:ALL_RENDER];
+                    if (!skip_fence_wait) [render waitForFence:fence beforeStages:ALL_RENDER];
+                    skip_fence_wait = 0;
                     [render setRenderPipelineState:cp];
                     [render setScissorRect:(MTLScissorRect){ cx, cy, rw, rh }];
                     [render setFragmentBytes:cv length:sizeof(cv) atIndex:0];
@@ -2213,6 +2225,44 @@ static NTSTATUS submit(void *p)
                 // An indirect dispatch whose group count GPU passes just before it fill
                 // in ran with a stale count in the same command buffer; what was encoded is committed here first.
                 if (len != 2) { ok = 0; break; }
+                if (!o[0] && drain_gpu_shared && drain_shared_ev) {
+                    // Order split command buffers on the GPU via MTLSharedEvent without
+                    // carrying the intra-CB MTLFence across the event boundary (stacking
+                    // updateFence + encodeSignalEvent + encodeWaitForEvent + waitForFence
+                    // stalls Apple9 to >200 ms).
+                    if (compute) { [compute endEncoding]; compute = nil; rt_run.buffer = 0; enc_is_decode = 0; compute_dirty = 0; compute_need_barrier = 0; compute_conc = 0; compute_wrote_since_enc = 0; ind_c_saw_barrier = 0; RESET_COMPUTE_CACHE(); }
+                    if (blit) { [blit endEncoding]; blit = nil; }
+                    if (render) {
+                        [render endEncoding]; render = nil;
+                        if (fg_pass_desc) { fg_pass_note_m3_pass(fg_pass_desc, fg_draw_writes, fg_draw_rev_z); fg_pass_desc = nil; fg_draw_writes = 0; fg_draw_rev_z = -1; }
+                        render_dirty = 0; render_need_barrier = 0; rect_expanded_next = 0; pass_w = 0; pass_h = 0; CLEAR_PASS_O(); RESET_RENDER_CACHE();
+                    }
+                    if (accel) { [accel endEncoding]; accel = nil; gt_cur = NULL; }
+                    residency_commit_dirty(NULL);
+                    id<MTLCommandBuffer> _pre_cb = commands;
+                    u64 dseq = atomic_fetch_add_explicit(&drain_ev_seq, 1, memory_order_acq_rel) + 1;
+                    [_pre_cb encodeSignalEvent:drain_shared_ev value:dseq];
+                    NSDictionary *pre_notes = enc_notes;
+                    if (enc_notes) { enc_notes = [NSMutableDictionary new]; enc_note = nil; }
+                    [_pre_cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                        atomic_fetch_sub(&cb_inflight, 1); atomic_store(&cb_last_done_ns, now_ns());
+                        if (done.status == MTLCommandBufferStatusError) {
+                            if (error_word) { atomic_fetch_add(error_word, 1); report_error(done, 0, pre_notes); }
+                            os_unfair_lock_lock(&drain_ev_lock);
+                            if (drain_shared_ev.signaledValue < dseq) drain_shared_ev.signaledValue = dseq;
+                            os_unfair_lock_unlock(&drain_ev_lock);
+                        }
+                        if (gpu_word && done.status == MTLCommandBufferStatusCompleted
+                            && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0)
+                            atomic_fetch_add(gpu_word, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+                    }];
+                    atomic_fetch_add(&cb_inflight, 1); atomic_store(&cb_last_commit_ns, now_ns());
+                    commit_timed(_pre_cb);
+                    commands = cd ? [queue commandBufferWithDescriptor:cd] : [queue commandBufferWithUnretainedReferences];
+                    [commands encodeWaitForEvent:drain_shared_ev value:dseq];
+                    skip_fence_wait = 1;
+                    break;
+                }
                 id<MTLCommandBuffer> drain_prev = commands;
                 FLUSH_PRE_MFX();
                 if (o[0] && drain_prev != commands) [drain_prev waitUntilCompleted];
@@ -2287,6 +2337,14 @@ static NTSTATUS submit(void *p)
         END_BLIT
         END_RENDER
         END_ACCEL
+        if (ok && skip_fence_wait) {
+            // No encoder ran after K_DRAIN on `commands`; refresh `fence` now so
+            // the next submission does not wait on a pre-drain fence.
+            id<MTLBlitCommandEncoder> fblit = [commands blitCommandEncoder];
+            [fblit updateFence:fence];
+            [fblit endEncoding];
+            skip_fence_wait = 0;
+        }
         free(clamped_at);
         free(rect_offs);
 #undef GT_OWN

@@ -415,6 +415,14 @@ pub fn run(
             Err(why) => println!("stream budget  not applied: {why}"),
         }
     }
+    // macOS port: how many lamps get a new shadow map in a frame (`HAYT_LAMP_SHADOWS`); nothing without the switch.
+    // SAFETY: the image is mapped, whole, at its base.
+    #[cfg(windows)]
+    unsafe { hayt_gpu::lamps::find(image.base() as usize) };
+    // macOS port: how long before its present a frame begins (`HAYT_FRAME_LEAD`); nothing without the switch.
+    // SAFETY: the image is mapped, whole, at its base, and none of its threads runs yet.
+    #[cfg(windows)]
+    unsafe { hayt_gpu::lead::find(image.base() as usize) };
     // macOS port: the longest step the title's clamped timers take in a
     // frame, made longer (hayt_loader::time_step); off unless asked for.
     if let Ok(asked) = std::env::var(hayt_loader::time_step::SWITCH) {
@@ -815,6 +823,9 @@ pub fn run(
     // (`HAYT_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { hayt_game::title_fixes::install(image.base()) };
+    // Opt-in: less contention on the title's lock, job queue and frame allocator (`HAYT_SPIN_FIXES=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { hayt_game::spin_fixes::install(image.base()) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`HAYT_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { hayt_game::handle_table::install(image.base()) };
@@ -837,6 +848,8 @@ pub fn run(
     if !custom_render_scale {
         crate::hooks::render_mode(image.base(), image.info().size_of_image as usize);
     }
+    // `HAYT_NO_SPEED_DROP=1`: ahead of the detours below, which change the code it compares.
+    crate::hooks::speed_drop(image.base());
     // `HAYT_CROWD_DENSITY`, `HAYT_TRAFFIC_DENSITY`, `HAYT_DRAW_SCALE`: nothing is placed with none set.
     crate::hooks::population(image.base());
     crate::hooks::draw_scale(image.base());

@@ -98,6 +98,9 @@ for test_script in \
     tools/tests/shadow-backoff.sh \
     tools/tests/tex-census.sh \
     tools/tests/frame-pace.sh \
+    tools/tests/clamp-barrier.sh \
+    tools/tests/drain-gpu-shared.sh \
+    tools/tests/command-errors.sh \
     tools/tests/saves-folder.sh \
     tools/tests/ambient-smooth.sh \
     tools/tests/mfx-calm.sh \

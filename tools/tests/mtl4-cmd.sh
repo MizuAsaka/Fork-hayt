@@ -388,6 +388,7 @@ static id<MTLResidencySet> residency;
 static os_unfair_lock residency_lock = OS_UNFAIR_LOCK_INIT;
 static int residency_dirty = 0;
 static void drain_pending_residency(void) {}
+static void drain_shared_wake_all(void) {}
 static void residency_commit_dirty(const char *w) { (void)w; }
 static void residency_detach_m4_queue(id<MTL4CommandQueue> q) API_AVAILABLE(macos(26.0)) { (void)q; }
 static void residency_detach_m3_queue(id<MTLCommandQueue> q) { (void)q; }

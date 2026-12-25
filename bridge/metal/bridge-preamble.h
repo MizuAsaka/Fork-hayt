@@ -72,6 +72,35 @@ typedef uint64_t u64;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLSharedEvent> event;
+// Opt-in GPU-only inter-CB sync on K_DRAIN without CPU wait (`HAYT_DRAIN_GPU=shared`).
+// Measured on Apple family 9 (M4 Max) only; off by default.
+static id<MTLSharedEvent> drain_shared_ev;
+static _Atomic u64 drain_ev_seq;
+static os_unfair_lock drain_ev_lock = OS_UNFAIR_LOCK_INIT;
+static void drain_shared_wake_all(void)
+{
+    if (!drain_shared_ev) return;
+    u64 seq = atomic_load_explicit(&drain_ev_seq, memory_order_acquire);
+    if (!seq) return;
+    os_unfair_lock_lock(&drain_ev_lock);
+    if (drain_shared_ev.signaledValue < seq) drain_shared_ev.signaledValue = seq;
+    os_unfair_lock_unlock(&drain_ev_lock);
+}
+static int drain_gpu_shared_env(const char *v)
+{
+    return v && (strcmp(v, "shared") == 0 || strcmp(v, "1") == 0);
+}
+static int drain_gpu_shared_enabled(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("HAYT_DRAIN_GPU");
+        cached = drain_gpu_shared_env(v);
+        if (cached)
+            fprintf(stderr, "hayt_metal: K_DRAIN GPU-only MTLSharedEvent sync active (HAYT_DRAIN_GPU=%s)\n", v);
+    }
+    return cached;
+}
 // Every resource is untracked, so Metal orders nothing by itself: every
 // encoder waits for this fence when it starts and updates it when it ends,
 // which keeps all work on the queue in order (to be relaxed later).

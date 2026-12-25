@@ -2381,13 +2381,8 @@ static int error_encoders(void)
 }
 static void report_error(id<MTLCommandBuffer> done, u64 serial, NSDictionary<NSString *, NSString *> *notes)
 {
-    static _Atomic u64 said, said_code1;
     NSError *e = done.error;
-    if (e.code == 1) {
-        if (atomic_fetch_add(&said_code1, 1) >= 4) return;
-    } else if (atomic_fetch_add(&said, 1) >= 10) {
-        return;
-    }
+    if (!should_report_error(e)) return;
     say_memory("a GPU error");
     fprintf(stderr, "hayt_metal: command buffer %llu failed: code %ld, %s\n", serial, (long)e.code,
             e.localizedDescription.UTF8String ?: "?");

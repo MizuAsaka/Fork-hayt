@@ -26,6 +26,7 @@ pub mod profile;
 pub mod rain;
 pub mod sgd5;
 pub mod shaderpack;
+pub mod spin_fixes;
 pub mod subrender;
 #[cfg(windows)]
 pub mod subrender_hooks;

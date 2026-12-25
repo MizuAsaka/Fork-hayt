@@ -73,6 +73,9 @@ pub(crate) struct MetalPipeline {
     pub(crate) raster: Raster,
     /// Where each stage's bindings are (the stages in `stages`' order).
     pub(crate) layout: Layout,
+    /// What binding each stage takes (in `stages`' order), worked out at its first draw or dispatch.
+    #[cfg(windows)]
+    pub(crate) plans: Vec<std::sync::OnceLock<Option<crate::list::metal::plan::StagePlan>>>,
     pub(crate) stages: Vec<(Arc<Shader>, Visibility)>,
     /// A pipeline with a geometry program: its draw sizes. Its vertex
     /// program's arguments go to the object stage.
@@ -828,8 +831,8 @@ impl MetalPipeline {
             dump_compute(&shaders[0].hash, &c, host[0].0);
             return match m.compute_pipeline(&c) {
                 Ok(p) => {
-                    // With the bridge's GPU times: which program a pipeline it names is.
-                    if names_handles() {
+                    // Compute fault notes also name handles, even without GPU timing.
+                    if names_handles() || encoder_handles() {
                         tracing::info!(handle = format_args!("{:#x}", p.handle), ?shaders, threads = ?p.threads, "metal: compute pipeline made");
                     }
                     let barrier_after = barrier_after_pipes().contains(&shaders[0].hash.to_ascii_lowercase());
@@ -849,6 +852,8 @@ impl MetalPipeline {
                     depth: 0,
                     raster: Raster::default(),
                     layout,
+                    #[cfg(windows)]
+                    plans: stages.iter().map(|_| Default::default()).collect(),
                     stages,
                     geometry: None,
                     vertex_slots: 0,
@@ -1007,6 +1012,8 @@ impl MetalPipeline {
             depth,
             raster,
             layout,
+            #[cfg(windows)]
+            plans: stages.iter().map(|_| Default::default()).collect(),
             stages,
             geometry: geometry.map(|_| threads),
             vertex_slots,
@@ -1058,6 +1065,14 @@ fn names_handles() -> bool {
     *ON.get_or_init(|| {
         std::env::var_os("HAYT_METAL_GPU_TIMES").is_some()
             || std::env::var("HAYT_METAL_FRAME_LEVELS").as_deref() == Ok("2")
+    })
+}
+
+// Match error_encoders() in the bridge, including an explicit opt-out.
+fn encoder_handles() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("HAYT_METAL_ERROR_ENCODERS").is_some_and(|v| !v.is_empty() && v != "0")
     })
 }
 

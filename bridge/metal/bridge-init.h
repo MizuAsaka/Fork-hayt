@@ -31,6 +31,7 @@ static NTSTATUS init(void *p)
             device = MTLCreateSystemDefaultDevice();
             queue = [device newCommandQueueWithMaxCommandBufferCount:256];
             event = [device newSharedEvent];
+            drain_shared_ev = [device newSharedEvent];
             fence = [device newFence];
             if (residency_init_sets()) {
                 residency_attach_m3_queue(queue);

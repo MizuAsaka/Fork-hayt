@@ -113,6 +113,18 @@ static int mtl4_tbdr_pipe_on(void)
     return on;
 }
 
+// HAYT_MTL4_CLAMP_BARRIER=1: a barrier in the open compute encoder orders a batch of clamped arguments before the
+// indirect dispatches that run from them. Without it the encoder ends after every batch and another begins.
+static int mtl4_clamp_barrier_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HAYT_MTL4_CLAMP_BARRIER");
+        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+    }
+    return on;
+}
+
 static int mtl4_blit_coalesce_mode(void)
 {
     static int mode = -1;
@@ -257,6 +269,7 @@ static void mtl4_wake_all_waiters(void)
     if (mtl4_xev && xval > mtl4_xev.signaledValue) mtl4_xev.signaledValue = xval;
     if (mtl4_fg_ev && fgv > mtl4_fg_ev.signaledValue) mtl4_fg_ev.signaledValue = fgv;
     if (mtl4_disp_ev && dv > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = dv;
+    drain_shared_wake_all();
     if (completion_word && serial > 0) {
         u64 seen = atomic_load(completion_word);
         while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
@@ -474,6 +487,8 @@ static uint64_t mtl4_tlab_push(
 // once on stderr with where its time went: before the GPU started it (queued or waiting for an event) or on the GPU.
 static void mtl4_slow_note(const char *where, u64 commit_ns, double ks, double ke, double gs, double ge)
 {
+    // Only the Metal 3 queue's buffers bring kernel times, and commit_timed counts those.
+    if (ct_on() && ks <= 0 && gs > 0 && ge > gs) gap_note((double)commit_ns / 1e9, gs, ge);
     static int lim = -1;
     if (lim < 0) { const char *e = getenv("HAYT_MTL4_SLOW_MS"); lim = (e && e[0]) ? atoi(e) : 500; }
     if (lim <= 0) return;

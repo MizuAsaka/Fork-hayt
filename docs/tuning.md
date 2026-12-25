@@ -780,4 +780,47 @@ measurement of time blocked on compilation.
   in the command buffer; use `HAYT_METAL_GPU_TIMES=1..4` for pass attribution
   and leave it off (`0`) when benchmarking frame rate.
 
+---
+
+## Phase 3A performance, sync, and streaming controls
+
+All switches below are shader-cache-neutral (no retranslation required).
+
+- **`HAYT_MTL4_CLAMP_BARRIER`** *(Apple family 9 default `1`, elsewhere `0`)*:
+  Uses an intra-encoder `MTLStageDispatch` device barrier after a batch of
+  clamped indirect compute arguments instead of closing and reopening the
+  Metal 4 compute encoder. Verified offline on M4 Max (`tools/tests/clamp-barrier.sh`:
+  `10.65 → 3.02 ms`, 79,684 dispatches exact), in 3v3 interleaved M4 Max
+  downtown `FG=0` A/B runs (`36.24/36.00 → 36.40/36.27` fps, `-0.20 ms` mean
+  GPU, `-0.63 ms` p99, `0` errors, `0` blinking), and under `FG=1` with
+  spotless day/night real and interpolated captures.
+- **Evaluated and dropped — GPU BC texture detiling:** Compute-shader detiling
+  of 2D non-XOR BC mips was evaluated on M4 Max and removed after isolated
+  `FG=1` A/B testing showed it caused crushed shadows, a `+1.2–1.5 ms` GPU
+  regression, and `137–179 ms` streaming-burst spikes.
+- **`HAYT_DRAIN_GPU`** *(default off)*: Set to `shared` or `1` to order split
+  command buffers on `K_DRAIN` purely on the GPU with `MTLSharedEvent` when
+  `HAYT_WAIT_FOR_CULL=0`. Kept opt-in because M4 Max Metal 4 A/B runs showed a
+  `cpu_gap=0.5 ms` overhead and higher tail latency.
+- **`HAYT_METAL_REVOKE_GUARD`** *(default `0`)*: When set to `1`, stops
+  acquiring drawables and updating FPS/last-present counters after Metal
+  explicitly revokes GPU access on a presentation buffer. Rejected submissions
+  keep a separate four-message log budget so earlier faulted encoder notes are
+  preserved.
+- **`HAYT_NO_SPEED_DROP`** *(default `0`)*: Set to `1` to hold the title's
+  texture-streaming speed threshold at `1e6` so distant/road textures are not
+  demoted at high camera speeds (supported build only).
+- **`HAYT_SPIN_FIXES`** *(default `0`)*: Opt-in low-contention patches for the
+  title's critical section spin loop, job queue pop, and frame allocator
+  (supported build only; each site byte-checked independently). Verified to
+  install cleanly on ARM64EC CrossArch; kept opt-in because GPU-bound M4 Max
+  runs showed occasional skipped frames in one pass.
+- **`HAYT_LAMP_SHADOWS`** *(default off)*: `<least>[/<ms>]` (for example `3`)
+  dynamically scales how many lamps receive a fresh shadow map per frame
+  against GPU frame time (supported build only; fades shadows smoothly when
+  reduced).
+- **`HAYT_FRAME_LEAD`** *(default off)*: `4`–`16` (for example `8`) delays
+  frame start until just before the frame-rate limiter target so controller
+  input is fresher without changing the present cadence (supported build only).
+
 
