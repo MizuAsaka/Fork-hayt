@@ -21,7 +21,7 @@ struct hayt_bridge_config {
     uint64_t mtl4_blit_coalesce;
     uint64_t mtl4_fg_async_q;
     uint64_t mtl4_present_when_done;
-    uint64_t mtl4_reset_after_stall;
+    uint64_t _reserved_mtl4_stall;
     uint64_t fg_enabled;
     uint64_t fg_settle;
     uint64_t fg_scene;

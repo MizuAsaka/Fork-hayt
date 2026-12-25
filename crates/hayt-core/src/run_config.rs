@@ -456,6 +456,8 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_BARRIER_AFTER_PIPES", category: SettingCategory::EngineBaseline, default_value: "d511f57ab09c0a90", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_BARRIER_FILTER", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_SCOPED_BARRIERS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DEPTH_TWIN_GROUPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SWEEP_SPREAD", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_DIRECT_INDIRECT_COMPUTE", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_SINGLE_CLAMP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_RT", category: SettingCategory::EngineBaseline, default_value: "only", affects_shader_cache: true },
@@ -614,7 +616,6 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_ALLOW_UNKNOWN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MTL4_FG_ASYNC_Q", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_MTL4_PRESENT_WHEN_DONE", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_MTL4_RESET_AFTER_STALL", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_CALM", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_CALM_EDGES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_RIM", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
@@ -1104,6 +1105,7 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_NATIVE_F16", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_AGX_FAST_VALU", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
+        set(&mut entries, "HAYT_METAL_RT_TOP_REFIT", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_FSR4_KERNELS", "port", ValueSource::HardwarePolicy("apple7-8-fsr4"));
     } else if h.gpu_family == 9 {
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "1", ValueSource::HardwarePolicy("apple9-atomics"));
@@ -1592,12 +1594,15 @@ mod tests {
                             assert_eq!(resolved.get("HAYT_METAL4_CMD"), "0");
                             assert_eq!(resolved.get("HAYT_MTL4_FX"), "0");
                         }
-                        // Invariant 3: Apple 7/8 always keep converter bounds/yield & disable native atomics
+                        // Invariant 3: Apple 7/8 always keep converter bounds/yield & disable native atomics and TLAS refit
                         if gpu_family <= 8 {
                             assert_eq!(resolved.get("HAYT_METAL_BOUNDS"), "1");
                             assert_eq!(resolved.get("HAYT_METAL_IR_YIELD"), "1");
                             assert_eq!(resolved.get("HAYT_NATIVE_ATOMICS"), "0");
+                            assert_eq!(resolved.get("HAYT_METAL_RT_TOP_REFIT"), "0");
                             assert_eq!(resolved.get("HAYT_FSR4_KERNELS"), "port");
+                        } else {
+                            assert_eq!(resolved.get("HAYT_METAL_RT_TOP_REFIT"), "12");
                         }
                         // Invariant 4: Apple 9 keeps Apple-10-only switches off by default (#551)
                         if gpu_family == 9 {

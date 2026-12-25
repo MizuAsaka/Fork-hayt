@@ -40,6 +40,7 @@ mod native16;
 mod known;
 pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
+mod loops;
 mod mac;
 mod mesh;
 mod quad_swap;
@@ -590,6 +591,10 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Compute: by block, the headers of the loops its branch can leave, and whether by `taken`, for loops with an
+    /// unconditional back edge. Past [`LOOP_LIMIT`] they are left there: a lane that ended would leave the rest of
+    /// its group at the next group barrier for good.
+    loop_exits: HashMap<usize, Vec<(usize, bool)>>,
     /// The 16/64-bit round mode (MODE bits 3:2) each block starts with, and
     /// the one in force at the instruction being lowered (see [`round16`]).
     round16: Vec<Option<u8>>,
@@ -1171,6 +1176,7 @@ impl<'a> Lower<'a> {
             pages: Default::default(),
             counters: HashMap::new(),
             abort: None,
+            loop_exits: HashMap::new(),
             round16: round16(p),
             mode16: Some(0),
         }
@@ -1481,6 +1487,9 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        if self.x.native.stage == HwStage::Cs {
+            self.find_loop_exits(&order);
         }
         self.cur = self.s.entry;
         self.level = self.s.entry;
@@ -2499,13 +2508,15 @@ impl<'a> Lower<'a> {
     fn f16_toward_zero(&mut self, f: V) -> V {
         let c = self.cur;
         if self.x.mac.dxil_fast_math {
-            if self.native16() {
+            let h = if self.native16() {
                 self.s.flags |= flags::NATIVE16;
                 let ht = self.s.m.half();
                 let h = self.s.m.cast(c, Cast::FpTrunc, f, ht);
-                return self.bits_of(h);
-            }
-            return self.f32_to_f16(c, f);
+                self.bits_of(h)
+            } else {
+                self.f32_to_f16(c, f)
+            };
+            return self.finite_half(f, h);
         }
         let h = self.f32_to_f16(c, f);
         let back = self.f16_to_f32(c, h);
@@ -2580,7 +2591,9 @@ impl<'a> Lower<'a> {
     /// compare (whose result would depend on the host's denormal mode).
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         if self.x.mac.fast_legacy_mul {
-            return self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let m = self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let zero = self.s.m.f32(0);
+            return self.legacy_zero(a, b, zero, m);
         }
         if let Some(r) = self.legacy_mul_known(a, b) {
             return r;

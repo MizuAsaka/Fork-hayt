@@ -28,7 +28,7 @@ int main(void) {
     F(mtl4_blit_coalesce);
     F(mtl4_fg_async_q);
     F(mtl4_present_when_done);
-    F(mtl4_reset_after_stall);
+    F(_reserved_mtl4_stall);
     F(fg_enabled);
     F(fg_settle);
     F(fg_scene);

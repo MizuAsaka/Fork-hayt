@@ -305,7 +305,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                                   options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
                     if (scratch) make_resident_transient(scratch);
                 }
-                if (scratch) memset(scratch.contents, 0, 16);
+                if (scratch) memset(scratch.contents, 0, (size_t)(scratch_bytes < scratch.length ? scratch_bytes : scratch.length));
             }
         }
 
@@ -3557,9 +3557,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             if (fb.error) {
                 if (error_word) atomic_fetch_add(error_word, 1);
                 mtl4_note_fault_gen("submit", serial, cb_qgen, fb.error);
-                mtl4_note_stall("submit", serial, cb_qgen, fb.GPUStartTime, fb.GPUEndTime);
             } else {
-                mtl4_note_stall("submit", serial, cb_qgen, fb.GPUStartTime, fb.GPUEndTime);
                 if (gpu_word && fb.GPUEndTime > fb.GPUStartTime && (fb.GPUEndTime - fb.GPUStartTime) < 60.0)
                     atomic_fetch_add(gpu_word, (u64)((fb.GPUEndTime - fb.GPUStartTime) * 1e9));
             }

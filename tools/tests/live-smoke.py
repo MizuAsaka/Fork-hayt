@@ -465,8 +465,6 @@ def main(argv: list[str] | None = None) -> int:
     keys = {kv.split("=", 1)[0].strip() for kv in extra_sets if "=" in kv}
     if "HAYT_METAL_STATS" not in keys:
         extra_sets.append("HAYT_METAL_STATS=1")
-    if "HAYT_MTL4_RESET_AFTER_STALL" not in keys:
-        extra_sets.append("HAYT_MTL4_RESET_AFTER_STALL=1")
 
     wine_path, wineprefix = discover_wine_context(
         hayt_bin, repo_root, args.profile, args.exe, extra_sets

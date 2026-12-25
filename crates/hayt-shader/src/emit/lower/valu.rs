@@ -540,7 +540,8 @@ impl<'a> Lower<'a> {
                     }
                     _ => {
                         if self.x.mac.fast_legacy_mul {
-                            self.fmad(a, bb, acc)
+                            let r = self.fmad(a, bb, acc);
+                            self.legacy_zero(a, bb, acc, r)
                         } else {
                             let m = self.legacy_mul(a, bb);
                             self.note_mul_bounds(m, a, bb);
@@ -632,9 +633,10 @@ impl<'a> Lower<'a> {
                 let a = f(self, 0)?;
                 let bb = if self.same_sources(inst) { a } else { f(self, 1)? };
                 let cc = f(self, 2)?;
-                let r = if (name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul)
-                    || (name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math)
-                {
+                let r = if name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul {
+                    let r = self.fmad(a, bb, cc);
+                    self.legacy_zero(a, bb, cc, r)
+                } else if name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math {
                     self.fmad(a, bb, cc)
                 } else {
                     let m = if name == "v_mad_legacy_f32" {
