@@ -1090,15 +1090,21 @@ fn pump(s: &mut State) -> u32 {
         // Drain any GPU-ordered page-table or deferred-forget descriptor patches
         // queued after `upload_viewed()` (or before a held segment became ready)
         // directly onto the front of this batch while holding `BUILDING.read()`.
+        static LAST_OWNED_SPAN_EPOCH: AtomicU64 = AtomicU64::new(0);
+        let cur_owned_epoch = super::memory::owned_span_epoch();
+        let want_alias_bar = cur_owned_epoch != LAST_OWNED_SPAN_EPOCH.swap(cur_owned_epoch, Ordering::AcqRel);
         let want_pages = super::pages::has_pending_gpu_patches();
         let want_late = !crate::descriptor::metal::late_entries() && crate::descriptor::metal::has_late();
-        if want_pages || want_late {
+        if want_pages || want_late || want_alias_bar {
             let mut patch_stream = super::Stream::default();
             if want_late {
                 o.staging.extend(crate::descriptor::metal::take_late(&mut patch_stream));
             }
             if want_pages {
                 o.staging.extend(super::pages::take_gpu_patches(&mut patch_stream));
+            }
+            if want_alias_bar {
+                patch_stream.barrier_scoped(0x0f | (0x0f << 4) | (1 << 8) | (1 << 9));
             }
             if !patch_stream.is_empty() {
                 batch_words = batch_words.prepend(patch_stream);

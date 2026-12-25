@@ -606,7 +606,9 @@ impl Stream {
 
     /// Stage- and visibility-scoped barrier (2-word `K_BARRIER`):
     /// bits 0..3 = before stages (1=dispatch, 2=blit, 4=accel, 8=render),
-    /// bits 4..7 = after stages, bit 8 = device cache visibility (1=Device, 0=None).
+    /// bits 4..7 = after stages, bit 8 = device cache visibility (1=Device, 0=None),
+    /// bit 9 = resource-alias cache visibility (1=ResourceAlias, 0=None; flushes
+    /// across aliased GPU VAs on canonical span transitions).
     #[track_caller]
     pub(crate) fn barrier_scoped(&mut self, flags: u64) {
         if !self.last_barrier {

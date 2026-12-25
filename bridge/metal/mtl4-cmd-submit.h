@@ -805,6 +805,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             case K_BARRIER: {
                 if (len != 1 && len != 2) { ok = 0; break; }
                 u64 bflags = (len == 2) ? o[0] : (0x0fULL | (0x0fULL << 4) | (1ULL << 8));
+                int vis_alias = (bflags & (1ULL << 9)) ? 1 : 0;
+                if (vis_alias) {
+                    if (ce4) {
+                        M4_END_CE4();
+                    }
+                    if (r4) {
+                        M4_END_R4();
+                    }
+                    mtl4_need_queue_bar = 1;
+                    break;
+                }
                 MTLStages b_ce = 0, a_ce = 0;
                 if (bflags & 1ULL) b_ce |= MTLStageDispatch;
                 if (bflags & 2ULL) b_ce |= MTLStageBlit;

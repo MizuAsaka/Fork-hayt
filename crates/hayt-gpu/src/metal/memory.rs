@@ -38,6 +38,9 @@ pub(crate) struct Wrap {
     /// True if this wrap owns `handle` and must bury it on unwrap; false for
     /// views/virtual spans sharing a `PhysicalHeap` backing buffer.
     pub(crate) owned: bool,
+    /// True when this owned multi-wrap span is registered in `OWNED_SPANS` and
+    /// has taken over page-table / descriptor routing for its constituent wraps.
+    pub(crate) canonical: bool,
     /// True once `translate` or `span` handed out this wrap to GPU work.
     pub(crate) touched: AtomicBool,
     /// mac (`HAYT_METAL_LAZY_RESIDENCY`): true while this wrap's buffer
@@ -515,9 +518,7 @@ fn span_for_root_view(
     };
     let canonical = canonical_spans_on();
     let find_key = |spans: &BTreeMap<(usize, usize), Wrap>, end: usize| -> Option<(usize, usize)> {
-        if canonical
-            && let Some(k) = find_covering_owned_span_key(spans, va, end)
-        {
+        if let Some(k) = find_covering_owned_span_key(spans, va, end) {
             return Some(k);
         }
         let max_len = SPAN_MAX.load(Ordering::Relaxed) as usize;
@@ -567,14 +568,14 @@ fn span_for_root_view(
                     let w = spans.get_mut(&key).unwrap();
                     let changed = w.id.is_none();
                     if changed {
-                        w.id = if w.owned && canonical {
+                        w.id = if w.owned && w.canonical {
                             super::pages::take_over_pages(key.0 as u64, key.1 as u64, w.gpu, None)
                         } else {
                             super::pages::add_pair(w.gpu, w.len as u64)
                         };
                     }
                     w.used();
-                    (place_of(key.0, w), changed && w.owned && canonical)
+                    (place_of(key.0, w), changed && w.owned && w.canonical)
                 };
                 if sync_owned {
                     sync_owned_index_from_spans(&spans);
@@ -611,13 +612,16 @@ fn span_for_root_view(
             return (None, map);
         }
         let (mut span_start, mut span_end, mut span_same_section) = (run_start, cur, same_section);
-        if canonical && may_overlap_owned_span_raw(span_start, span_end) {
+        let has_slice_constituent = map.range(span_start..span_end).any(|(_, w)| !w.owned);
+        let mut canonical_span = canonical || has_slice_constituent;
+        if may_overlap_owned_span_raw(span_start, span_end) {
             let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
             let (ms, me, overlapped) = coalesced_owned_bounds(&map, &spans, span_start, span_end);
             if overlapped || (ms, me) != (span_start, span_end) {
                 span_start = ms;
                 span_end = me;
                 span_same_section = false;
+                canonical_span = true;
             }
         }
         let span_len = span_end - span_start;
@@ -633,6 +637,7 @@ fn span_for_root_view(
                     id: None,
                     wrap_id: next_wrap_id(),
                     owned: false,
+                    canonical: false,
                     touched: AtomicBool::new(true),
                     lazy: AtomicBool::new(false),
                     last_used: AtomicU64::new(crate::frame::current()),
@@ -640,7 +645,7 @@ fn span_for_root_view(
                 None,
             )
         } else {
-            mark_wraps_used(&map, span_start, span_end, !canonical);
+            mark_wraps_used(&map, span_start, span_end, !canonical_span);
             let Some(m) = super::metal() else {
                 return (None, map);
             };
@@ -695,6 +700,7 @@ fn span_for_root_view(
                     id: None,
                     wrap_id: next_wrap_id(),
                     owned: true,
+                    canonical: canonical_span,
                     touched: AtomicBool::new(true),
                     lazy: AtomicBool::new(false),
                     last_used: AtomicU64::new(crate::frame::current()),
@@ -711,14 +717,14 @@ fn span_for_root_view(
                     let w = spans.get_mut(&key).unwrap();
                     let changed = w.id.is_none();
                     if changed {
-                        w.id = if w.owned && canonical {
+                        w.id = if w.owned && w.canonical {
                             super::pages::take_over_pages(key.0 as u64, key.1 as u64, w.gpu, None)
                         } else {
                             super::pages::add_pair(w.gpu, w.len as u64)
                         };
                     }
                     w.used();
-                    (place_of(key.0, w), changed && w.owned && canonical)
+                    (place_of(key.0, w), changed && w.owned && w.canonical)
                 };
                 if sync_owned {
                     sync_owned_index_from_spans(&spans);
@@ -727,7 +733,7 @@ fn span_for_root_view(
             } else if let Some(w) = spans.get_mut(&(span_start, span_len)) {
                 let changed = w.id.is_none();
                 if changed {
-                    w.id = if w.owned && canonical {
+                    w.id = if w.owned && w.canonical {
                         super::pages::take_over_pages(span_start as u64, span_len as u64, w.gpu, None)
                     } else {
                         super::pages::add_pair(w.gpu, w.len as u64)
@@ -735,16 +741,16 @@ fn span_for_root_view(
                 }
                 w.used();
                 let p = place_of(span_start, w);
-                let sync_owned = changed && w.owned && canonical;
+                let sync_owned = changed && w.owned && w.canonical;
                 if sync_owned {
                     sync_owned_index_from_spans(&spans);
                 }
                 Some((p, true))
-            } else if wrap.owned && canonical && has_extending_owned_overlap(&spans, span_start, span_end) {
+            } else if wrap.owned && canonical_span && has_extending_owned_overlap(&spans, span_start, span_end) {
                 retry = true;
                 None
             } else {
-                let is_owned_canon = wrap.owned && canonical;
+                let is_owned_canon = wrap.owned && canonical_span;
                 let w_wrap_id = wrap.wrap_id;
                 if is_owned_canon {
                     record_subsumed_wraps(&map, &spans, span_start, span_len, w_wrap_id);
@@ -983,9 +989,13 @@ const OWNED_BITMAP_WORDS: usize = 64;
 const OWNED_BITMAP_SHIFT: usize = 21;
 const OWNED_BITMAP_MASK: usize = OWNED_BITMAP_WORDS * 64 - 1;
 static OWNED_BITMAP: [AtomicU64; OWNED_BITMAP_WORDS] = [const { AtomicU64::new(0) }; OWNED_BITMAP_WORDS];
-/// Bumped whenever a new `owned: true` span is inserted into `SPANS`, so
-/// thread-local `WRAP_CACHE` entries drop stale single-wrap mappings.
+/// Bumped whenever a new canonical `owned: true` span is inserted into `SPANS`, so
+/// thread-local `WRAP_CACHE` entries drop stale single-wrap mappings and the queue
+/// emits a resource-alias visibility barrier before the next submission.
 static OWNED_SPAN_EPOCH: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn owned_span_epoch() -> u64 {
+    OWNED_SPAN_EPOCH.load(Ordering::Acquire)
+}
 /// Constituent `wrap_id`s subsumed by newly created canonical owned spans,
 /// drained outside `WRAPS`/`SPANS` around `descriptor::sync_heaps()`.
 static SUBSUMED_WRAPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -1000,7 +1010,7 @@ fn sync_owned_index_from_spans(spans: &BTreeMap<(usize, usize), Wrap>) {
     let mut max_len = 0u64;
     let mut bits = [0u64; OWNED_BITMAP_WORDS];
     for (&(start, len), w) in spans {
-        if !w.owned || len == 0 {
+        if !w.owned || !w.canonical || len == 0 {
             continue;
         }
         entries.push(OwnedSpanEntry {
@@ -1059,7 +1069,7 @@ fn may_hit_owned_span_raw(va: usize, end: usize) -> bool {
 
 #[inline]
 fn may_hit_owned_span(va: usize, end: usize) -> bool {
-    canonical_spans_on() && may_hit_owned_span_raw(va, end)
+    may_hit_owned_span_raw(va, end)
 }
 
 fn find_covering_owned_span_index(va: usize, end: usize) -> Option<Place> {
@@ -1091,9 +1101,6 @@ fn find_covering_owned_span_index(va: usize, end: usize) -> Option<Place> {
 }
 
 fn find_covering_owned_span_fast(va: usize, end: usize) -> Option<Place> {
-    if !canonical_spans_on() {
-        return None;
-    }
     find_covering_owned_span_index(va, end)
 }
 
@@ -1143,7 +1150,7 @@ fn find_covering_owned_span_key(
     let lowest = end.saturating_sub(max_len);
     let mut best: Option<(usize, usize)> = None;
     for (&(s, l), w) in spans.range((lowest, 0)..=(va, usize::MAX)) {
-        if w.owned && s + l >= end && best.is_none_or(|(_, bl)| l > bl) {
+        if w.owned && w.canonical && s + l >= end && best.is_none_or(|(_, bl)| l > bl) {
             best = Some((s, l));
         }
     }
@@ -1237,7 +1244,7 @@ fn coalesced_owned_bounds(
         let mut next_start = start;
         let mut next_end = end;
         for (&(s, l), w) in spans.range((lowest, 0)..(end, 0)) {
-            if w.owned && l > 0 && s + l > start {
+            if w.owned && w.canonical && l > 0 && s + l > start {
                 overlapped = true;
                 next_start = next_start.min(s);
                 next_end = next_end.max(s + l);
@@ -1265,7 +1272,7 @@ fn has_extending_owned_overlap(spans: &BTreeMap<(usize, usize), Wrap>, start: us
     let lowest = start.saturating_sub(max_owned);
     spans
         .range((lowest, 0)..(end, 0))
-        .any(|(&(s, l), w)| w.owned && l > 0 && s + l > start && (s < start || s + l > end))
+        .any(|(&(s, l), w)| w.owned && w.canonical && l > 0 && s + l > start && (s < start || s + l > end))
 }
 
 /// Removes every `owned: true` span strictly inside `[start, end)` from `spans`
@@ -1275,7 +1282,7 @@ fn has_extending_owned_overlap(spans: &BTreeMap<(usize, usize), Wrap>, start: us
 fn take_superseded_owned_spans(spans: &mut BTreeMap<(usize, usize), Wrap>, start: usize, end: usize) -> Vec<(usize, Wrap)> {
     let keys: Vec<(usize, usize)> = spans
         .range((start, 0)..(end, 0))
-        .filter(|&(&(s, l), w)| w.owned && s >= start && s + l <= end)
+        .filter(|&(&(s, l), w)| w.owned && w.canonical && s >= start && s + l <= end)
         .map(|(&k, _)| k)
         .collect();
     let mut retired = Vec::with_capacity(keys.len());
@@ -1320,7 +1327,7 @@ fn mark_wraps_used(map: &BTreeMap<usize, Wrap>, start: usize, end: usize, wake_l
 /// `MTLBuffer`. Must be called outside `WRAPS` / `SPANS` / `BUILDING` locks.
 /// Returns `true` only when at least one descriptor slot was actually forgotten.
 pub(crate) fn drain_subsumed_wraps() -> bool {
-    if !canonical_spans_on() || SUBSUMED_COUNT.load(Ordering::Acquire) == 0 {
+    if SUBSUMED_COUNT.load(Ordering::Acquire) == 0 {
         return false;
     }
     let ids = {
@@ -1526,13 +1533,12 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
     let mut is_single = true;
     let found = match place {
         Some(p) if (p.left as u64) < len => match span(map, va as usize, len as usize) {
-            (Some((span, owned)), _map) => {
-                // Owned multi-wrap spans may only enter `WRAP_CACHE` and
-                // `Recording::wrap_cache` when `canonical_spans_on()` is active,
-                // because only then do sub-range lookups, GPU page tables, and
-                // `OWNED_SPAN_EPOCH` / `MOVE_EPOCH` invalidation all route
-                // through the canonical owned span.
-                is_single = owned && canonical_spans_on();
+            (Some((span, is_canon)), _map) => {
+                // Only canonical owned multi-wrap spans may enter `WRAP_CACHE`
+                // and `Recording::wrap_cache`, because only they route sub-range
+                // lookups, GPU page tables, and `OWNED_SPAN_EPOCH` / `MOVE_EPOCH`
+                // invalidation through one canonical `MTLBuffer`.
+                is_single = is_canon;
                 Some(span)
             }
             (None, _map) => {
@@ -1610,9 +1616,7 @@ fn span(
     }
     let canonical = canonical_spans_on();
     let find_span = |spans: &BTreeMap<(usize, usize), Wrap>| -> Option<(Place, bool)> {
-        if canonical
-            && let Some(key) = find_covering_owned_span_key(spans, va, end)
-        {
+        if let Some(key) = find_covering_owned_span_key(spans, va, end) {
             let w = &spans[&key];
             w.used();
             let offset = va - key.0;
@@ -1647,7 +1651,7 @@ fn span(
                 id: w.id,
                 wrap_id: w.wrap_id,
             },
-            w.owned,
+            w.owned && w.canonical,
         ))
     };
     let mut unmap_retries = 0u32;
@@ -1684,13 +1688,16 @@ fn span(
             }
         }
         let (mut span_start, mut span_end, mut span_same_section) = (first, run_end, same_section);
-        if canonical && may_overlap_owned_span_raw(span_start, span_end) {
+        let has_slice_constituent = map.range(span_start..span_end).any(|(_, w)| !w.owned);
+        let mut canonical_span = canonical || has_slice_constituent;
+        if may_overlap_owned_span_raw(span_start, span_end) {
             let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
             let (ms, me, overlapped) = coalesced_owned_bounds(&map, &spans, span_start, span_end);
             if overlapped || (ms, me) != (span_start, span_end) {
                 span_start = ms;
                 span_end = me;
                 span_same_section = false;
+                canonical_span = true;
             }
         }
         let span_len = span_end - span_start;
@@ -1710,6 +1717,7 @@ fn span(
                     id: None,
                     wrap_id: next_wrap_id(),
                     owned: false,
+                    canonical: false,
                     touched: AtomicBool::new(true),
                     lazy: AtomicBool::new(false),
                     last_used: AtomicU64::new(crate::frame::current()),
@@ -1717,7 +1725,7 @@ fn span(
                 None,
             )
         } else {
-            mark_wraps_used(&map, span_start, span_end, !canonical);
+            mark_wraps_used(&map, span_start, span_end, !canonical_span);
             let Some(m) = super::metal() else {
                 return (None, map);
             };
@@ -1772,6 +1780,7 @@ fn span(
                     id: None,
                     wrap_id: next_wrap_id(),
                     owned: true,
+                    canonical: canonical_span,
                     touched: AtomicBool::new(true),
                     lazy: AtomicBool::new(false),
                     last_used: AtomicU64::new(crate::frame::current()),
@@ -1779,8 +1788,8 @@ fn span(
                 Some((m, made.handle)),
             )
         };
-        let (w_handle, w_base, w_gpu, w_len, w_wrap_id, w_owned) =
-            (wrap.handle, wrap.base_offset, wrap.gpu, wrap.len, wrap.wrap_id, wrap.owned);
+        let (w_handle, w_base, w_gpu, w_len, w_wrap_id, w_owned, w_canon) =
+            (wrap.handle, wrap.base_offset, wrap.gpu, wrap.len, wrap.wrap_id, wrap.owned, wrap.canonical);
         let mut w_id = None;
         let mut retry = false;
         let mut superseded = Vec::new();
@@ -1801,13 +1810,13 @@ fn span(
                         id: w.id,
                         wrap_id: w.wrap_id,
                     },
-                    w.owned,
+                    w.owned && w.canonical,
                 ))
-            } else if w_owned && canonical && has_extending_owned_overlap(&spans, span_start, span_end) {
+            } else if w_owned && canonical_span && has_extending_owned_overlap(&spans, span_start, span_end) {
                 retry = true;
                 None
             } else {
-                let is_owned_canon = w_owned && canonical;
+                let is_owned_canon = w_owned && canonical_span;
                 if is_owned_canon {
                     record_subsumed_wraps(&map, &spans, span_start, span_len, w_wrap_id);
                     wrap.id = super::pages::take_over_pages(span_start as u64, span_len as u64, wrap.gpu, None);
@@ -1854,7 +1863,7 @@ fn span(
                     id: w_id,
                     wrap_id: w_wrap_id,
                 },
-                w_owned,
+                w_owned && w_canon,
             )),
             map,
         );
@@ -1935,6 +1944,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
                 id,
                 wrap_id: next_wrap_id(),
                 owned: false,
+                canonical: false,
                 touched: AtomicBool::new(false),
                 lazy: AtomicBool::new(lazy),
                 last_used: AtomicU64::new(crate::frame::current()),
@@ -2057,6 +2067,7 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
                         id,
                         wrap_id: next_wrap_id(),
                         owned: true,
+                        canonical: false,
                         touched: AtomicBool::new(false),
                         lazy: AtomicBool::new(lazy),
                         last_used: AtomicU64::new(crate::frame::current()),
@@ -3367,7 +3378,7 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                     spans.range((lowest, 0)..(end, 0)).filter(|&(&(s, l), _)| s + l > at).map(|(&k, _)| k).collect();
                 for key in gone {
                     if let Some(w) = spans.remove(&key) {
-                        if w.owned {
+                        if w.owned && w.canonical {
                             any_owned_removed = true;
                         }
                         removed_spans.push((key, w));
@@ -3381,12 +3392,11 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                 SPAN_MAX.store(0, Ordering::Release);
             }
         }
-        let canonical = canonical_spans_on();
         for (key, w) in removed_spans {
             removed.any_unmapped = true;
             removed.needs_wait = true;
             if let Some(id) = w.id {
-                if w.owned && canonical {
+                if w.owned && w.canonical {
                     let (live, _, deferred) = super::pages::unmap_deferred(
                         id,
                         key.0 as u64,
@@ -3627,6 +3637,7 @@ mod tests {
                         id: Some(at as u32 >> 16),
                         wrap_id: at as u64,
                         owned: true,
+                        canonical: false,
                         touched: AtomicBool::new(false),
                         lazy: AtomicBool::new(false),
                         last_used: AtomicU64::new(0),
@@ -3820,6 +3831,7 @@ mod tests {
             id: None,
             wrap_id,
             owned,
+            canonical: owned,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -3855,6 +3867,7 @@ mod tests {
             id: Some(7),
             wrap_id,
             owned: true,
+            canonical: true,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -3903,6 +3916,7 @@ mod tests {
             id: Some(wrap_id as u32),
             wrap_id,
             owned,
+            canonical: owned,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -3957,6 +3971,7 @@ mod tests {
             id: Some(wrap_id as u32),
             wrap_id,
             owned,
+            canonical: owned,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -3995,6 +4010,7 @@ mod tests {
             id: Some(wrap_id as u32),
             wrap_id,
             owned,
+            canonical: owned,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -4053,6 +4069,7 @@ mod tests {
                 id: Some(55),
                 wrap_id: 9001,
                 owned: true,
+                canonical: true,
                 touched: AtomicBool::new(true),
                 lazy: AtomicBool::new(false),
                 last_used: AtomicU64::new(0),
@@ -4114,6 +4131,7 @@ mod tests {
             id,
             wrap_id,
             owned: true,
+            canonical: false,
             touched: AtomicBool::new(true),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -4307,6 +4325,7 @@ mod tests {
             id: None,
             wrap_id,
             owned: false,
+            canonical: false,
             touched: AtomicBool::new(false),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -4387,6 +4406,7 @@ mod tests {
             id: None,
             wrap_id,
             owned: false,
+            canonical: false,
             touched: AtomicBool::new(false),
             lazy: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
@@ -4401,5 +4421,53 @@ mod tests {
         assert_eq!(wrapped_run_end_in(&map, 0x11_8000), Some(0x14_0000));
         assert_eq!(wrapped_run_end_in(&map, 0x14_0000), None);
         assert_eq!(wrapped_run_end_in(&map, 0x15_0000), Some(0x16_0000));
+    }
+
+    #[test]
+    fn physical_slice_owned_span_canonicalizes_subrange_lookups() {
+        let _guard = TEST_OWNED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        const PAGE: usize = 64 << 10;
+        let slice_base = 0xa_0000_0000usize;
+        let owned_base = 0xa_1000_0000usize;
+        let mk = |len, handle, gpu, owned, canonical, wrap_id| Wrap {
+            len,
+            handle,
+            base_offset: 0,
+            gpu,
+            id: Some(wrap_id as u32),
+            wrap_id,
+            owned,
+            canonical,
+            touched: AtomicBool::new(true),
+            lazy: AtomicBool::new(false),
+            last_used: AtomicU64::new(0),
+        };
+        // Non-contiguous physical-heap slice constituents trigger canonicalization.
+        let mut slice_map = BTreeMap::new();
+        slice_map.insert(slice_base, mk(PAGE, 10, 0x1000_0000, false, false, 1));
+        slice_map.insert(slice_base + PAGE, mk(PAGE, 20, 0x2000_0000, false, false, 2));
+        assert!(slice_map.range(slice_base..slice_base + 2 * PAGE).any(|(_, w)| !w.owned));
+
+        // Owned lazy-commit-step constituents remain non-canonical when HAYT_METAL_CANONICAL_SPANS=0.
+        let mut owned_map = BTreeMap::new();
+        owned_map.insert(owned_base, mk(PAGE, 30, 0x3000_0000, true, false, 3));
+        owned_map.insert(owned_base + PAGE, mk(PAGE, 40, 0x4000_0000, true, false, 4));
+        assert!(!owned_map.range(owned_base..owned_base + 2 * PAGE).any(|(_, w)| !w.owned));
+
+        let mut spans = BTreeMap::new();
+        spans.insert((slice_base, 2 * PAGE), mk(2 * PAGE, 100, 0xa000_0000, true, true, 100));
+        spans.insert((owned_base, 2 * PAGE), mk(2 * PAGE, 200, 0xb000_0000, true, false, 200));
+        sync_owned_index_from_spans(&spans);
+
+        let sub = find_covering_owned_span_fast(slice_base + 0x1000, slice_base + 0x3800)
+            .expect("canonical slice-backed span must cover sub-64 KiB lookups even with flag off");
+        assert_eq!(sub.handle, 100);
+        assert_eq!(sub.gpu, 0xa000_1000);
+        assert!(
+            find_covering_owned_span_fast(owned_base + 0x1000, owned_base + 0x3800).is_none(),
+            "non-canonical owned span must stay out of OWNED_SPANS"
+        );
+        assert!(find_covering_owned_span_key(&spans, owned_base + 0x1000, owned_base + 0x3800).is_none());
+        sync_owned_index_from_spans(&BTreeMap::new());
     }
 }
