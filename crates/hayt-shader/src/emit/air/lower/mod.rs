@@ -12,6 +12,7 @@
 //! instruction, intrinsic, binding kind, or type so the caller transparently
 //! falls back to the standard DXIL -> MSC pipeline.
 
+mod rt;
 mod tex;
 mod wave;
 
@@ -50,6 +51,8 @@ pub(super) enum MappedVal {
     Handle(Handle),
     /// Deferred aggregate (e.g. `cbufferLoadLegacy`, `rawBufferLoad`, `textureLoad`, `waveActiveBallot`).
     Fields(Vec<AirV>),
+    /// Inline ray query state allocated in `entry_ab`.
+    RayQuery { rq: AirV, meta_slot: AirV, valid_slot: AirV, static_flags: u32 },
 }
 
 pub(super) struct LowerCtx<'a> {
@@ -101,6 +104,8 @@ pub(super) struct LowerCtx<'a> {
     pub(super) read_f32_ret: AirTy,
     pub(super) read_i32_ret: AirTy,
     pub(super) cmp_f32_ret: AirTy,
+    pub(super) rq_p: AirTy,
+    pub(super) accel_p1: AirTy,
 
     // Kernel args
     pub(super) arg_lid: AirV,
@@ -370,6 +375,10 @@ pub(crate) fn lower_compute_module(
     let read_f32_ret = air.anon_struct(vec![v4f32_ty, i8_ty]);
     let read_i32_ret = air.anon_struct(vec![v4i32_ty, i8_ty]);
     let cmp_f32_ret = air.anon_struct(vec![f32_ty, i8_ty]);
+    let rq_s = air.opaque("struct._intersection_query_t");
+    let rq_p = air.ptr(rq_s, 0);
+    let accel_s = air.opaque("struct._instance_acceleration_structure_t");
+    let accel_p1 = air.ptr(accel_s, 1);
 
     let mut params = vec![v3i32_ty, v3i32_ty, i16_ty, i32_ty, v3i32_ty, top_ab_p, res_heap_p, smp_heap_p];
     if uses_lane_index {
@@ -465,6 +474,8 @@ pub(crate) fn lower_compute_module(
         read_f32_ret,
         read_i32_ret,
         cmp_f32_ret,
+        rq_p,
+        accel_p1,
         arg_lid: AirV::Arg(0),
         arg_tg_id: AirV::Arg(1),
         arg_tid_in_tg: AirV::Arg(3),
@@ -568,7 +579,7 @@ pub(crate) fn lower_compute_module(
                             let aty = ctx.ty_map[inst.ty.0 as usize]?;
                             MappedVal::Val(ctx.air.emit(ab, aty, AirOp::ExtractValue { agg: av, idx: *idx }))
                         }
-                        MappedVal::Handle(_) => return None,
+                        MappedVal::Handle(_) | MappedVal::RayQuery { .. } => return None,
                     },
                     _ => return None,
                 },
@@ -635,6 +646,8 @@ pub(crate) fn lower_compute_module(
                     let fname = dx_funcs[*fi as usize].name.as_str();
                     let opcode = ctx.const_u32(*args.first()?)?;
                     if let Some(res) = ctx.lower_wave_op(ab, fname, opcode, args) {
+                        res
+                    } else if let Some(res) = ctx.lower_rt_op(&mut ab, fname, opcode, args) {
                         res
                     } else {
                         match (fname, opcode) {
@@ -1765,5 +1778,193 @@ mod tests {
         let slots5 = vec![TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 0 }];
         let bc5 = lower_compute_module(&m5, [1, 1, 1], &slots5).expect("lower fixture 5 (bounds+minlod)");
         std::fs::write(dir.join("tier2_bounds_minlod.metallib"), super::super::metallib::build_mtlb(&bc5, "main")).unwrap();
+
+        // Kernel 6 (Tier-3 inline ray query): traces ray from origin (0,0,-1) + (tid*10,0,0) toward +Z
+        // against a single triangle at z=0 with contrib=0x1234, user_id=77, prim=0, geom=0.
+        // Writes 8 dwords per thread: [status, t_bits, u_bits, v_bits, front, inst_idx, inst_id, contrib].
+        let mut m6 = DxModule::default();
+        let i32t = m6.int(32);
+        let i8t = m6.int(8);
+        let i1t = m6.int(1);
+        let f32t = m6.float();
+        let void_t = m6.void();
+        let bind_t = m6.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let i8p = m6.ptr(i8t);
+        let handle_t = m6.named_struct("dx.types.Handle", vec![i8p]);
+        let bb0 = m6.new_block();
+        let bb_step = m6.new_block();
+        let bb_done = m6.new_block();
+
+        let mk_h_ty = m6.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let mk_h = m6.function("dx.op.createHandleFromBinding", mk_h_ty, Some(Attr::ReadNone), false);
+        let tid_ty = m6.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m6.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let alloc_ty = m6.func_ty(i32t, vec![i32t, i32t]);
+        let alloc_rq = m6.function("dx.op.allocateRayQuery", alloc_ty, Some(Attr::NoUnwind), false);
+        let trace_ty = m6.func_ty(void_t, vec![i32t, i32t, handle_t, i32t, i32t, f32t, f32t, f32t, f32t, f32t, f32t, f32t, f32t]);
+        let trace_rq = m6.function("dx.op.rayQuery_TraceRayInline", trace_ty, Some(Attr::NoUnwind), false);
+        let proc_ty = m6.func_ty(i1t, vec![i32t, i32t]);
+        let proceed_rq = m6.function("dx.op.rayQuery_Proceed.i1", proc_ty, Some(Attr::NoUnwind), false);
+        let sti32_ty = m6.func_ty(i32t, vec![i32t, i32t]);
+        let st_i32 = m6.function("dx.op.rayQuery_StateScalar.i32", sti32_ty, Some(Attr::ReadOnly), false);
+        let sti1_ty = m6.func_ty(i1t, vec![i32t, i32t]);
+        let st_i1 = m6.function("dx.op.rayQuery_StateScalar.i1", sti1_ty, Some(Attr::ReadOnly), false);
+        let stf32_ty = m6.func_ty(f32t, vec![i32t, i32t]);
+        let st_f32 = m6.function("dx.op.rayQuery_StateScalar.f32", stf32_ty, Some(Attr::ReadOnly), false);
+        let stvec_ty = m6.func_ty(f32t, vec![i32t, i32t, i8t]);
+        let st_vec = m6.function("dx.op.rayQuery_StateVector.f32", stvec_ty, Some(Attr::ReadOnly), false);
+        let st_ty = m6.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let st_f = m6.function("dx.op.rawBufferStore.i32", st_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m6.i32(0);
+        let c1 = m6.i32(1);
+        let c4 = m6.i32(4);
+        let c16 = m6.i32(16);
+        let c32 = m6.i32(32);
+        let c93 = m6.i32(93);
+        let c140 = m6.i32(140);
+        let c178 = m6.i32(178);
+        let c179 = m6.i32(179);
+        let c180 = m6.i32(180);
+        let c184 = m6.i32(184);
+        let c192 = m6.i32(192);
+        let c194 = m6.i32(194);
+        let c200 = m6.i32(200);
+        let c207 = m6.i32(207);
+        let c208 = m6.i32(208);
+        let c215 = m6.i32(215);
+        let c217 = m6.i32(217);
+        let c255 = m6.i32(0xff);
+        let c0_i8 = m6.i8(0);
+        let c1_i8 = m6.i8(1);
+        let c15_i8 = m6.i8(15);
+        let f = m6.bool(false);
+        let iu = m6.undef(i32t);
+        let f0 = m6.f32(0);
+        let f1 = m6.f32(1.0f32.to_bits());
+        let fm1 = m6.f32((-1.0f32).to_bits());
+        let f10 = m6.f32(10.0f32.to_bits());
+        let f001 = m6.f32(0.01f32.to_bits());
+        let f100 = m6.f32(100.0f32.to_bits());
+
+        let rtas_bind = m6.aggregate(bind_t, &[c0, c0, c1, c0_i8]);
+        let uav_bind = m6.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_rtas = m6.call(bb0, mk_h, vec![c217, rtas_bind, c0, f]);
+        let h_uav = m6.call(bb0, mk_h, vec![c217, uav_bind, c0, f]);
+        let tid = m6.call(bb0, tid_f, vec![c93, c0]);
+        let tid_f32 = m6.cast(bb0, Cast::UiToFp, tid, f32t);
+        let ox = m6.bin(bb0, Bin::Mul, tid_f32, f10);
+        let rq = m6.call(bb0, alloc_rq, vec![c178, c0]);
+        let _ = m6.call(bb0, trace_rq, vec![c179, rq, h_rtas, c0, c255, ox, f0, fm1, f001, f0, f0, f1, f100]);
+        m6.terminate(bb0, Term::Br(bb_step));
+
+        let more = m6.call(bb_step, proceed_rq, vec![c180, rq]);
+        m6.terminate(bb_step, Term::CondBr(more, bb_step, bb_done));
+
+        let status = m6.call(bb_done, st_i32, vec![c184, rq]);
+        let t_f = m6.call(bb_done, st_f32, vec![c200, rq]);
+        let u_f = m6.call(bb_done, st_vec, vec![c194, rq, c0_i8]);
+        let v_f = m6.call(bb_done, st_vec, vec![c194, rq, c1_i8]);
+        let ff_b = m6.call(bb_done, st_i1, vec![c192, rq]);
+        let inst_idx = m6.call(bb_done, st_i32, vec![c207, rq]);
+        let inst_id = m6.call(bb_done, st_i32, vec![c208, rq]);
+        let contrib = m6.call(bb_done, st_i32, vec![c215, rq]);
+        let t_i = m6.cast(bb_done, Cast::Bitcast, t_f, i32t);
+        let u_i = m6.cast(bb_done, Cast::Bitcast, u_f, i32t);
+        let v_i = m6.cast(bb_done, Cast::Bitcast, v_f, i32t);
+        let ff_i = m6.cast(bb_done, Cast::ZExt, ff_b, i32t);
+        let base_off = m6.bin(bb_done, Bin::Mul, tid, c32);
+        let off1 = m6.bin(bb_done, Bin::Add, base_off, c16);
+        let _ = m6.call(bb_done, st_f, vec![c140, h_uav, base_off, iu, status, t_i, u_i, v_i, c15_i8, c4]);
+        let _ = m6.call(bb_done, st_f, vec![c140, h_uav, off1, iu, ff_i, inst_idx, inst_id, contrib, c15_i8, c4]);
+        m6.terminate(bb_done, Term::Ret);
+        let slots6 = vec![
+            TopAbSlot::RootPtr { kind: RootKind::Srv, space: 1, register: 0, byte_offset: 0 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 8 },
+        ];
+        let bc6 = lower_compute_module(&m6, [2, 1, 1], &slots6).expect("lower fixture 6 (ray_query)");
+        std::fs::write(dir.join("tier3_ray_query.metallib"), super::super::metallib::build_mtlb(&bc6, "main")).unwrap();
+    }
+
+    #[test]
+    fn lowers_tier3_ray_query_and_verifies() {
+        let mut m = DxModule::default();
+        let i32t = m.int(32);
+        let i8t = m.int(8);
+        let i1t = m.int(1);
+        let f32t = m.float();
+        let void_t = m.void();
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let bb0 = m.new_block();
+        let bb_step = m.new_block();
+        let bb_done = m.new_block();
+
+        let mk_h_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let mk_h = m.function("dx.op.createHandleFromBinding", mk_h_ty, Some(Attr::ReadNone), false);
+        let alloc_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let alloc_rq = m.function("dx.op.allocateRayQuery", alloc_ty, Some(Attr::NoUnwind), false);
+        let trace_ty = m.func_ty(void_t, vec![i32t, i32t, handle_t, i32t, i32t, f32t, f32t, f32t, f32t, f32t, f32t, f32t, f32t]);
+        let trace_rq = m.function("dx.op.rayQuery_TraceRayInline", trace_ty, Some(Attr::NoUnwind), false);
+        let proc_ty = m.func_ty(i1t, vec![i32t, i32t]);
+        let proceed_rq = m.function("dx.op.rayQuery_Proceed.i1", proc_ty, Some(Attr::NoUnwind), false);
+        let commit_ty = m.func_ty(void_t, vec![i32t, i32t]);
+        let commit_rq = m.function("dx.op.rayQuery_CommitNonOpaqueTriangleHit", commit_ty, Some(Attr::NoUnwind), false);
+        let sti32_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let st_i32 = m.function("dx.op.rayQuery_StateScalar.i32", sti32_ty, Some(Attr::ReadOnly), false);
+        let st_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let st_f = m.function("dx.op.rawBufferStore.i32", st_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c4 = m.i32(4);
+        let c140 = m.i32(140);
+        let c178 = m.i32(178);
+        let c179 = m.i32(179);
+        let c180 = m.i32(180);
+        let c182 = m.i32(182);
+        let c184 = m.i32(184);
+        let c215 = m.i32(215);
+        let c217 = m.i32(217);
+        let c255 = m.i32(255);
+        let c0_i8 = m.i8(0);
+        let c1_i8 = m.i8(1);
+        let c3_i8 = m.i8(3);
+        let f = m.bool(false);
+        let iu = m.undef(i32t);
+        let f0 = m.f32(0);
+        let f1 = m.f32(1.0f32.to_bits());
+        let rtas_bind = m.aggregate(bind_t, &[c0, c0, c1, c0_i8]);
+        let uav_bind = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_rtas = m.call(bb0, mk_h, vec![c217, rtas_bind, c0, f]);
+        let h_uav = m.call(bb0, mk_h, vec![c217, uav_bind, c0, f]);
+        let rq = m.call(bb0, alloc_rq, vec![c178, c0]);
+        let _ = m.call(bb0, trace_rq, vec![c179, rq, h_rtas, c0, c255, f0, f0, f0, f0, f0, f0, f1, f1]);
+        m.terminate(bb0, Term::Br(bb_step));
+        let more = m.call(bb_step, proceed_rq, vec![c180, rq]);
+        let _ = m.call(bb_step, commit_rq, vec![c182, rq]);
+        m.terminate(bb_step, Term::CondBr(more, bb_step, bb_done));
+        let status = m.call(bb_done, st_i32, vec![c184, rq]);
+        let contrib = m.call(bb_done, st_i32, vec![c215, rq]);
+        let _ = m.call(bb_done, st_f, vec![c140, h_uav, c0, iu, status, contrib, c0, c0, c3_i8, c4]);
+        m.terminate(bb_done, Term::Ret);
+        let slots = vec![
+            TopAbSlot::RootPtr { kind: RootKind::Srv, space: 1, register: 0, byte_offset: 0 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 8 },
+        ];
+        let bc = lower_compute_module(&m, [1, 1, 1], &slots).expect("should lower Tier-3 ray query");
+        let opt = "/opt/homebrew/opt/llvm/bin/opt";
+        if std::path::Path::new(opt).exists() {
+            let tmp = std::env::temp_dir().join("hayt-air-tier3-rt.bc");
+            std::fs::write(&tmp, &bc).unwrap();
+            let out = std::process::Command::new(opt)
+                .args(["-mtriple=aarch64-apple-macosx", "-passes=verify", "-disable-output"])
+                .arg(&tmp)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_file(&tmp);
+            assert!(out.status.success(), "LLVM verify failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }

@@ -1148,10 +1148,9 @@ impl Shader {
             && let Some(threads) = self.threads
             && self.mesh.is_none()
             && self.gs.is_none()
-            && self.structures.is_empty()
         {
             let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
-            let s: Vec<u8> = self.root_srvs.iter().map(|&(s, _)| s).collect();
+            let s: Vec<u8> = self.root_srvs.iter().chain(&self.structures).map(|&(s, _)| s).collect();
             let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
             let marks_pair = self.view_writes.is_some();
             let extra = super::air::ComputeExtraSlots {

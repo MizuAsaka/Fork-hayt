@@ -307,6 +307,106 @@ precondition(bi[1] == 0, "OOB got \(bi[1]) exp 0")
 precondition(bi[2] == 0, "null got \(bi[2]) exp 0")
 precondition(abs(bf[3] - 0.9) < 1e-4, "min_lod clamp got \(bf[3]) exp 0.9")
 print("air-direct: tier2_bounds_minlod PASS (in-bounds=0x12345678, OOB=0, null=0, min_lod=0.9)")
+
+// 9. Tier-3: live Metal hardware inline ray query (BLAS + TLAS + Hayt 2-ptr header).
+if device.supportsRaytracing {
+    let rtURL = URL(fileURLWithPath: dir).appendingPathComponent("tier3_ray_query.metallib")
+    let rtData = try Data(contentsOf: rtURL)
+    let rtLib = try device.makeLibrary(data: rtData.withUnsafeBytes { DispatchData(bytes: $0) })
+    let rtFn = rtLib.makeFunction(name: "main")!
+    let rtPso = try device.makeComputePipelineState(function: rtFn)
+
+    // Triangle on z=0 spanning (-1,-1,0), (3,-1,0), (-1,3,0) -> ray from (0,0,-1) dir (0,0,1) hits at t=1.0, u=0.25, v=0.25.
+    let verts: [Float] = [-1, -1, 0,  3, -1, 0,  -1, 3, 0]
+    let vBuf = device.makeBuffer(bytes: verts, length: verts.count * 4, options: .storageModeShared)!
+    let geo = MTLAccelerationStructureTriangleGeometryDescriptor()
+    geo.vertexBuffer = vBuf
+    geo.vertexStride = 12
+    geo.triangleCount = 1
+    let primDesc = MTLPrimitiveAccelerationStructureDescriptor()
+    primDesc.geometryDescriptors = [geo]
+    let primSizes = device.accelerationStructureSizes(descriptor: primDesc)
+    let blas = device.makeAccelerationStructure(size: primSizes.accelerationStructureSize)!
+    let scratch1 = device.makeBuffer(length: max(primSizes.buildScratchBufferSize, 256), options: .storageModePrivate)!
+
+    let instBuf = device.makeBuffer(length: MemoryLayout<MTLAccelerationStructureUserIDInstanceDescriptor>.stride, options: .storageModeShared)!
+    var inst = MTLAccelerationStructureUserIDInstanceDescriptor()
+    inst.transformationMatrix = MTLPackedFloat4x3(columns: (
+        MTLPackedFloat3Make(1, 0, 0),
+        MTLPackedFloat3Make(0, 1, 0),
+        MTLPackedFloat3Make(0, 0, 1),
+        MTLPackedFloat3Make(0, 0, 0)
+    ))
+    inst.options = .opaque
+    inst.mask = 0xff
+    inst.intersectionFunctionTableOffset = 0
+    inst.accelerationStructureIndex = 0
+    inst.userID = 77
+    instBuf.contents().storeBytes(of: inst, as: MTLAccelerationStructureUserIDInstanceDescriptor.self)
+
+    let topDesc = MTLInstanceAccelerationStructureDescriptor()
+    topDesc.instancedAccelerationStructures = [blas]
+    topDesc.instanceDescriptorType = .userID
+    topDesc.instanceDescriptorBuffer = instBuf
+    topDesc.instanceCount = 1
+    let topSizes = device.accelerationStructureSizes(descriptor: topDesc)
+    let tlas = device.makeAccelerationStructure(size: topSizes.accelerationStructureSize)!
+    let scratch2 = device.makeBuffer(length: max(topSizes.buildScratchBufferSize, 256), options: .storageModePrivate)!
+
+    let buildCb = queue.makeCommandBuffer()!
+    let asEnc = buildCb.makeAccelerationStructureCommandEncoder()!
+    asEnc.build(accelerationStructure: blas, descriptor: primDesc, scratchBuffer: scratch1, scratchBufferOffset: 0)
+    asEnc.endEncoding()
+    let asEnc2 = buildCb.makeAccelerationStructureCommandEncoder()!
+    asEnc2.build(accelerationStructure: tlas, descriptor: topDesc, scratchBuffer: scratch2, scratchBufferOffset: 0)
+    asEnc2.endEncoding()
+    buildCb.commit()
+    buildCb.waitUntilCompleted()
+    precondition(buildCb.status == .completed, "AS build failed: \(String(describing: buildCb.error))")
+
+    let metaBuf = device.makeBuffer(length: 16, options: .storageModeShared)!
+    metaBuf.contents().storeBytes(of: UInt32(0x1234), toByteOffset: 0, as: UInt32.self)
+    let hdrBuf = device.makeBuffer(length: 16, options: .storageModeShared)!
+    hdrBuf.contents().storeBytes(of: tlas.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
+    hdrBuf.contents().storeBytes(of: metaBuf.gpuAddress, toByteOffset: 8, as: UInt64.self)
+
+    let rtOut = device.makeBuffer(length: 64, options: .storageModeShared)!
+    memset(rtOut.contents(), 0xff, 64)
+    let rtTop = device.makeBuffer(length: 16, options: .storageModeShared)!
+    rtTop.contents().storeBytes(of: hdrBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    rtTop.contents().storeBytes(of: rtOut.gpuAddress, toByteOffset: 8, as: UInt64.self)
+
+    let rtCb = queue.makeCommandBuffer()!
+    let rtEnc = rtCb.makeComputeCommandEncoder()!
+    rtEnc.setComputePipelineState(rtPso)
+    rtEnc.setBuffer(bHeap, offset: 0, index: 0)
+    rtEnc.setBuffer(smpHeap, offset: 0, index: 1)
+    rtEnc.setBuffer(rtTop, offset: 0, index: 2)
+    rtEnc.useResource(tlas, usage: .read)
+    rtEnc.useResource(blas, usage: .read)
+    rtEnc.useResource(hdrBuf, usage: .read)
+    rtEnc.useResource(metaBuf, usage: .read)
+    rtEnc.useResource(rtOut, usage: .write)
+    rtEnc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                               threadsPerThreadgroup: MTLSize(width: 2, height: 1, depth: 1))
+    rtEnc.endEncoding()
+    rtCb.commit()
+    rtCb.waitUntilCompleted()
+    precondition(rtCb.status == .completed, "tier3 ray_query cb failed: \(String(describing: rtCb.error))")
+
+    let ri = rtOut.contents().bindMemory(to: UInt32.self, capacity: 16)
+    let rf = rtOut.contents().bindMemory(to: Float.self, capacity: 16)
+    precondition(ri[0] == 1, "hit status got \(ri[0]) exp 1")
+    precondition(abs(rf[1] - 1.0) < 1e-4, "hit t got \(rf[1]) exp 1.0")
+    precondition(abs(rf[2] - 0.25) < 1e-4 && abs(rf[3] - 0.25) < 1e-4, "hit bary got (\(rf[2]), \(rf[3])) exp (0.25, 0.25)")
+    precondition(ri[5] == 0, "hit inst_idx got \(ri[5]) exp 0")
+    precondition(ri[6] == 77, "hit inst_id got \(ri[6]) exp 77")
+    precondition(ri[7] == 0x1234, "hit contrib got \(String(ri[7], radix: 16)) exp 1234")
+    precondition(ri[8] == 0, "miss status got \(ri[8]) exp 0")
+    print("air-direct: tier3_ray_query PASS (hit t=\(rf[1]) bary=(\(rf[2]),\(rf[3])) id=\(ri[6]) contrib=0x\(String(ri[7], radix: 16)), miss=0)")
+} else {
+    print("air-direct: tier3_ray_query SKIP (device does not support raytracing)")
+}
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"
