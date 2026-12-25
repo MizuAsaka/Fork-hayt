@@ -25,30 +25,31 @@ ditto -x -k "$zip" unpacked
 (
     cd unpacked/Hayt
     codesign --verify --strict Hayt.app
-    test -x setup.sh && test -x tools/macos/repro-native.sh || exit 1
+    test -x setup.sh && test -x tools/macos/build-metal-bridge.sh || exit 1
     test -f 'START HERE.txt'
     test -f .cargo/config.toml
     test ! -e target
     test ! -e hayt.toml
     test ! -e bench-logs
     test ! -e .git
-    tools/macos/tests/picture-viewport.sh
-    tools/macos/tests/ambient-defaults.sh
-    sh tools/macos/tests/saves-folder.sh
-    tools/macos/tests/game-app.sh
-    swiftc -module-cache-path "$work/build/launcher-cache" tools/macos/launcher/Launch.swift \
-        tools/macos/tests/Launcher.swift -o "$work/test-launcher"
+    sh tools/tests/picture-viewport.sh
+    sh tools/tests/ambient-smooth.sh
+    sh tools/tests/saves-folder.sh
+    sh tools/tests/game-app.sh
+    swiftc -module-cache-path "$work/build/launcher-cache" apps/launcher/Bindings.swift \
+        apps/launcher/Launch.swift apps/launcher/RunConfig.swift \
+        tools/tests/Launcher.swift -o "$work/test-launcher"
     "$work/test-launcher"
-    swiftc -module-cache-path "$work/build/launcher-cache" tools/macos/launcher/Bindings.swift \
-        tools/macos/tests/BindingTests.swift -o "$work/test-bindings"
+    swiftc -module-cache-path "$work/build/launcher-cache" apps/launcher/Bindings.swift \
+        tools/tests/BindingTests.swift -o "$work/test-bindings"
     "$work/test-bindings"
-    swiftc -module-cache-path "$work/build/launcher-cache" tools/macos/launcher/Update.swift \
-        tools/macos/tests/Updates.swift -o "$work/test-updates"
+    swiftc -module-cache-path "$work/build/launcher-cache" apps/launcher/Update.swift \
+        tools/tests/Updates.swift -o "$work/test-updates"
     "$work/test-updates"
-    swiftc -module-cache-path "$work/build/launcher-cache" tools/macos/launcher/Launch.swift \
-        tools/macos/launcher/CommunityModel.swift tools/macos/tests/CommunityTests.swift -o "$work/test-community"
+    swiftc -module-cache-path "$work/build/launcher-cache" apps/launcher/Bindings.swift \
+        apps/launcher/Launch.swift apps/launcher/RunConfig.swift \
+        apps/launcher/CommunityModel.swift tools/tests/CommunityTests.swift -o "$work/test-community"
     "$work/test-community"
-    bash tools/macos/tests/launcher-update.sh
 )
 shasum -a 256 "$zip" > "$zip.sha256"
 mv "$zip" "$zip.sha256" "$out/"

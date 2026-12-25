@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 
 /// The library's version of the entries, structs and stream commands;
-/// raised with any change (tools/metal/bridge/bridge-config.h has the same).
+/// raised with any change (bridge/metal/bridge-config.h has the same).
 pub const ABI: u64 = hayt_metal_proto::config::BRIDGE_ABI_VERSION;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
@@ -395,7 +395,7 @@ pub const ONLY_CACHED: u64 = 1 << 32;
 /// only, without compiling a PSO.
 pub const WARM_IR_ONLY: u64 = 1 << 33;
 /// `GraphicsArgs::kind` flag: the bridge's wire coverage fragment program in place of the title's
-/// (`HAYT_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
+/// (`HAYT_WIRE_OVERLAY`, bridge/metal/wire-overlay.h); not cached in binary archives.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const WIRE_OVERLAY: u64 = 1 << 34;
 /// Set alongside [`WARM_IR_ONLY`] when the shader being warmed is a compute program.

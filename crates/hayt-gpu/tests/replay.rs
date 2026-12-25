@@ -1,5 +1,5 @@
 //! The frame recorder and replayer on this machine's own GPU (skipped
-//! without one): a made-up frame (`hayt_gpu::replay::testing`) runs
+//! without one): a made-up frame (`hayt_gpu::replay_testing`) runs
 //! through the host layer with the recorder on, as a title's frames do, one
 //! frame of it is captured, and the capture is run again without the host
 //! layer, in every way a replay can be sent. Every run must leave the
@@ -10,10 +10,11 @@
 
 use hayt_gpu::replay::play::{self, Detail, Options, Player, Waits};
 use hayt_gpu::replay::record;
-use hayt_gpu::replay::testing::{self, RESULTS, SIZE, TARGET};
+use hayt_gpu::replay_testing::{self, RESULTS, SIZE, TARGET};
 
 #[test]
 fn a_frame_recorded_through_the_host_layer_is_replayed() {
+    hayt_gpu::register_replay_hooks();
     let dir = tempfile::tempdir().unwrap();
     // Asked for as a title's run asks: by the environment, before the host
     // device is made; five frames after the world's first.

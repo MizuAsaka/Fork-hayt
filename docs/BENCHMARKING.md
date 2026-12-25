@@ -15,7 +15,7 @@ Hayt ships **zero** third-party benchmark binaries, mod DLLs, track coordinates,
 # Run a benchmark track under Hayt (default: arm64-crossarch, bench-seriesx-1440p-nofg)
 hayt bench run --repo . --game /path/to/title.exe --bench-dir /path/to/pack --track <track.toml>
 
-# Run with opt-in native Metal visual checkpoint capture (built into tools/metal/bridge/visual-shot.h)
+# Run with opt-in native Metal visual checkpoint capture (built into bridge/metal/visual-shot.h)
 hayt bench run --repo . --game /path/to/title.exe --bench-dir /path/to/pack \
   --track <track.toml> --visual-shots --visual-burst 5 --visual-burst-stride 4
 
@@ -35,7 +35,7 @@ hayt bench ab --arm-a-ref main --arm-b-ref HEAD --profile bench-seriesx-1440p-no
 
 ## Native Metal Visual Capture (`visual-shot.h`)
 
-`tools/metal/bridge/visual-shot.h` is compiled directly into Hayt's ARM64 Metal bridge and remains completely inactive (zero overhead) unless both `HAYT_VISUAL_SHOT_DIR` and `HAYT_VISUAL_SHOT_TRIGGER` are set to absolute paths.
+`bridge/metal/visual-shot.h` is compiled directly into Hayt's ARM64 Metal bridge and remains completely inactive (zero overhead) unless both `HAYT_VISUAL_SHOT_DIR` and `HAYT_VISUAL_SHOT_TRIGGER` are set to absolute paths.
 
 - Works on both Metal 3 and Metal 4 present paths, including locked or remote SSH sessions where macOS `screencapture` cannot capture windows.
 - Supports single-frame and multi-frame burst captures (`<label> <burst_count> <stride>`).

@@ -203,8 +203,21 @@ mod recent;
 // Its rules are plain std, so their tests run everywhere.
 #[cfg(any(windows, test))]
 mod release_copies;
-// The capture format is plain std: read, and tested, everywhere.
-pub mod replay;
+// The capture format and replay engine live in `hayt-replay`.
+pub use hayt_replay as replay;
+#[cfg(all(windows, feature = "replay-testing"))]
+#[doc(hidden)]
+pub mod replay_testing;
+
+/// Registers `hayt-gpu` callbacks used by `hayt-replay` during playback and retranslation.
+pub fn register_replay_hooks() {
+    #[cfg(windows)]
+    hayt_replay::register_play_hooks(hayt_replay::PlayHooks {
+        replay_listed: pipeline::no_depth_write::replay_listed,
+        zero_write_mask: pipeline::no_depth_write::zero_write_mask,
+        retranslate_stages: pipeline::host::retranslated,
+    });
+}
 pub mod resource;
 pub mod root;
 /// mac: the title's write-combined heap committed as it is used.

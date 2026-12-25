@@ -38,33 +38,33 @@ step "Bailout-safe live smoke harness self-tests"
 PYTHONDONTWRITEBYTECODE=1 python3 tools/tests/live-smoke.py --self-test
 
 step "Swift launcher unit test suites (BindingTests, Updates, CommunityTests, Launcher)"
-swiftc tools/macos/launcher/Bindings.swift tools/macos/tests/BindingTests.swift -o "$TMP/binding-tests"
+swiftc apps/launcher/Bindings.swift tools/tests/BindingTests.swift -o "$TMP/binding-tests"
 "$TMP/binding-tests"
-swiftc tools/macos/launcher/Update.swift tools/macos/tests/Updates.swift -o "$TMP/update-tests"
+swiftc apps/launcher/Update.swift tools/tests/Updates.swift -o "$TMP/update-tests"
 "$TMP/update-tests"
-swiftc tools/macos/launcher/Bindings.swift tools/macos/launcher/Launch.swift tools/macos/launcher/RunConfig.swift \
-    tools/macos/launcher/CommunityModel.swift tools/macos/tests/CommunityTests.swift -o "$TMP/community-tests"
+swiftc apps/launcher/Bindings.swift apps/launcher/Launch.swift apps/launcher/RunConfig.swift \
+    apps/launcher/CommunityModel.swift tools/tests/CommunityTests.swift -o "$TMP/community-tests"
 "$TMP/community-tests"
-swiftc tools/macos/launcher/Bindings.swift tools/macos/launcher/Launch.swift tools/macos/launcher/RunConfig.swift \
-    tools/macos/tests/Launcher.swift -o "$TMP/launcher-tests"
+swiftc apps/launcher/Bindings.swift apps/launcher/Launch.swift apps/launcher/RunConfig.swift \
+    tools/tests/Launcher.swift -o "$TMP/launcher-tests"
 "$TMP/launcher-tests"
 
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
     step "Full 12-file SwiftUI launcher type-check (Xcode)"
     DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc \
         -target arm64-apple-macosx15.0 -typecheck \
-        tools/macos/launcher/RunConfig.swift \
-        tools/macos/launcher/Launch.swift \
-        tools/macos/launcher/Bindings.swift \
-        tools/macos/launcher/Controls.swift \
-        tools/macos/launcher/Update.swift \
-        tools/macos/launcher/Session.swift \
-        tools/macos/launcher/Style.swift \
-        tools/macos/launcher/SetupGuide.swift \
-        tools/macos/launcher/DualSense.swift \
-        tools/macos/launcher/App.swift \
-        tools/macos/launcher/CommunityModel.swift \
-        tools/macos/launcher/Community.swift
+        apps/launcher/RunConfig.swift \
+        apps/launcher/Launch.swift \
+        apps/launcher/Bindings.swift \
+        apps/launcher/Controls.swift \
+        apps/launcher/Update.swift \
+        apps/launcher/Session.swift \
+        apps/launcher/Style.swift \
+        apps/launcher/SetupGuide.swift \
+        apps/launcher/DualSense.swift \
+        apps/launcher/App.swift \
+        apps/launcher/CommunityModel.swift \
+        apps/launcher/Community.swift
 else
     printf '==> [tier3] Xcode.app not installed; skipping full SwiftUI macro type-check\n'
 fi
@@ -74,33 +74,33 @@ for test_script in \
     tools/tests/fg-scene-latch.sh \
     tools/tests/residency-teardown.sh \
     tools/tests/visual-shot-roundtrip.sh \
-    tools/macos/tests/present-in-turn.sh \
-    tools/macos/tests/mtl4-cmd.sh \
-    tools/macos/tests/fg-settle.sh \
-    tools/macos/tests/fg-settle-hud.sh \
-    tools/macos/tests/residency-partition.sh \
-    tools/macos/tests/fg-spacing.sh \
-    tools/macos/tests/archive-batch.sh \
-    tools/macos/tests/msc-pool.sh \
-    tools/macos/tests/placed-atomic.sh \
-    tools/macos/tests/matmul-dispatch.sh \
-    tools/macos/tests/game-app.sh \
-    tools/macos/tests/picture-viewport.sh \
-    tools/macos/tests/indirect-scratch.sh \
-    tools/macos/tests/rt-overlap.sh \
-    tools/macos/tests/fg-drawable.sh \
-    tools/macos/tests/fg-ui-bindings.sh \
-    tools/macos/tests/fg-guard-ui-split.sh \
-    tools/macos/tests/fg-ui-split.sh \
-    tools/macos/tests/hdr-shadows.sh \
-    tools/macos/tests/hud-thermal.sh \
-    tools/macos/tests/shadow-backoff.sh \
-    tools/macos/tests/tex-census.sh \
-    tools/macos/tests/frame-pace.sh \
-    tools/macos/tests/saves-folder.sh \
-    tools/macos/tests/ambient-smooth.sh \
-    tools/macos/tests/mfx-calm.sh \
-    tools/macos/tests/single-clamp.sh
+    tools/tests/present-in-turn.sh \
+    tools/tests/mtl4-cmd.sh \
+    tools/tests/fg-settle.sh \
+    tools/tests/fg-settle-hud.sh \
+    tools/tests/residency-partition.sh \
+    tools/tests/fg-spacing.sh \
+    tools/tests/archive-batch.sh \
+    tools/tests/msc-pool.sh \
+    tools/tests/placed-atomic.sh \
+    tools/tests/matmul-dispatch.sh \
+    tools/tests/game-app.sh \
+    tools/tests/picture-viewport.sh \
+    tools/tests/indirect-scratch.sh \
+    tools/tests/rt-overlap.sh \
+    tools/tests/fg-drawable.sh \
+    tools/tests/fg-ui-bindings.sh \
+    tools/tests/fg-guard-ui-split.sh \
+    tools/tests/fg-ui-split.sh \
+    tools/tests/hdr-shadows.sh \
+    tools/tests/hud-thermal.sh \
+    tools/tests/shadow-backoff.sh \
+    tools/tests/tex-census.sh \
+    tools/tests/frame-pace.sh \
+    tools/tests/saves-folder.sh \
+    tools/tests/ambient-smooth.sh \
+    tools/tests/mfx-calm.sh \
+    tools/tests/single-clamp.sh
 do
     step "$test_script"
     sh "$test_script"

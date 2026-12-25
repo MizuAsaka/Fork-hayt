@@ -24,8 +24,8 @@ Included third-party material
   (MIT licence, notice kept in the file).
 - crates/hayt-formats/src/texture.rs: tiling rules derived from AMD addrlib
   (MIT licence, notice kept in the file).
-- tools/metal/fsr4/simd_kernels.metal: the simdgroup kernels of the FSR 4 Metal
-  port that tools/macos/fsr4/install.sh downloads, optimised for Apple GPU
+- bridge/fsr4/simd_kernels.metal: the simdgroup kernels of the FSR 4 Metal
+  port that bridge/fsr4/install.sh downloads, optimised for Apple GPU
   family 9 (MIT licence, notice kept in the file).
 - third-party/libdeflate-1.27/: vendored libdeflate 1.27 C decompression
   sources (MIT licence, notice kept in the folder).
@@ -49,7 +49,7 @@ or platform holder. All trademarks belong to their owners.
 ----------------------------------------------------------------------
 AMD FidelityFX SDK 1.1.4 (optical flow)
 
-tools/metal/bridge/fg-settle-source.h (FG_FLOW_SOURCE): the block search, vector median,
+bridge/metal/fg-settle-source.h (FG_FLOW_SOURCE): the block search, vector median,
 upscale, half-time field and scene-change measure are rewritten for Metal from it.
 
 Copyright (C) 2024 Advanced Micro Devices, Inc.

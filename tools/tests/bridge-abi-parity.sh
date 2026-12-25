@@ -1,7 +1,7 @@
 #!/bin/sh
 # Verifies exact byte-for-byte ABI layout parity between Rust's
 # crates/hayt-metal-proto/src/config.rs (BridgeConfig) and C/Obj-C's
-# tools/metal/bridge/bridge-config.h (struct hayt_bridge_config).
+# bridge/metal/bridge-config.h (struct hayt_bridge_config).
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
@@ -57,7 +57,7 @@ int main(void) {
 }
 C
 
-/usr/bin/clang -Wall -Werror -I"$ROOT/tools/metal/bridge" "$TMP/c_layout.c" -o "$TMP/c_layout"
+/usr/bin/clang -Wall -Werror -I"$ROOT/bridge/metal" "$TMP/c_layout.c" -o "$TMP/c_layout"
 "$TMP/c_layout" > "$TMP/c.txt"
 
 (

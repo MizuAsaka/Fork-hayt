@@ -232,6 +232,7 @@ fn main() -> Result<()> {
     hayt_core::heapprof::init();
     hayt_gpu::register_runtime_hooks();
     hayt_hle::register_subsystem_hooks();
+    hayt_gpu::register_replay_hooks();
     // The audio recorder `run` starts for `HAYT_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if hayt_hle::modules::audio::capture::child() {

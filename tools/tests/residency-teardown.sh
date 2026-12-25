@@ -1,6 +1,6 @@
 #!/bin/sh
 # Live host test for partitioned MTLResidencySet queue attach/detach and clean halt teardown
-# (tools/metal/bridge/residency-sets.h, #648).
+# (bridge/metal/residency-sets.h, #648).
 set -eu
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -90,6 +90,6 @@ int main(void) {
 OBJC
 
 /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
-    -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/test.m" \
+    -iquote "$REPO/bridge/metal" -x objective-c "$TMP/test.m" \
     -framework Foundation -framework Metal -o "$TMP/test"
 HAYT_METAL_RESIDENCY_PARTITION=1 "$TMP/test"

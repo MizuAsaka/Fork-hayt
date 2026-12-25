@@ -1,6 +1,6 @@
 #!/bin/sh
 # Standalone roundtrip test for Hayt's built-in opt-in Metal visual capture hook
-# (tools/metal/bridge/visual-shot.h).
+# (bridge/metal/visual-shot.h).
 # 1. Verifies zero activation when env vars are unset.
 # 2. Triggers capture on a synthetic 64x64 Metal texture, drains the I/O queue,
 #    and verifies a valid PNG (\x89PNG, 64x64 IHDR) is written cleanly.
@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
 OBJC
 
 /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
-    -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/test.m" \
+    -iquote "$REPO/bridge/metal" -x objective-c "$TMP/test.m" \
     -framework Foundation -framework Metal -framework AppKit -o "$TMP/test"
 
 # 1. Opt-in disabled by default.

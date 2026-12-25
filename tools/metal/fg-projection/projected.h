@@ -7,7 +7,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "../bridge/fg-settle-source.h" // there, as every header of that folder is tracked for a rebuild
+#include "../../../bridge/metal/fg-settle-source.h" // there, as every header of that folder is tracked for a rebuild
 
 // Adaptive balanced path, measured on M5 Pro only.
 static BOOL fg_project_adaptive;

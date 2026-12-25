@@ -1,7 +1,7 @@
 //! The bridge's end-to-end test under Wine: `hayt-metal-host` injected,
 //! commands through the ring, title-style memory shared with the GPU.
 //!   bridge_smoke.exe <bridge.metallib, Windows path>
-//! Built and run by tools/metal/bridge/run.sh.
+//! Built and run by bridge/metal/run.sh.
 
 #[cfg(not(windows))]
 fn main() {

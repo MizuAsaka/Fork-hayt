@@ -12,7 +12,7 @@ mkdir -p target/metal
     echo '#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>'
-    cat tools/metal/bridge/ambient-source.h
+    cat bridge/metal/ambient-source.h
     cat <<'OBJC'
 enum { W = 1280, H = 720, POINT_FLOATS = 160*90*12, CELLS = 64*36, SAMPLES = 21, COPIES = 4 };
 

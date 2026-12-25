@@ -5,7 +5,7 @@ bridge="$root/tools/macos/build-metal-bridge.sh"
 source_dir="$root/tools/metal/frame-replay"
 binary="$root/target/frame-replay"
 rebuild=0
-for input in "$bridge" "$0" "$source_dir/../bridge/shadow-blur.h" "$source_dir/../bridge/shadow-mask.h" "$source_dir"/*.h "$source_dir/main.m" "$source_dir"/*.metal; do
+for input in "$bridge" "$0" "$root/bridge/metal/shadow-blur.h" "$root/bridge/metal/shadow-mask.h" "$source_dir"/*.h "$source_dir/main.m" "$source_dir"/*.metal; do
     if [ ! -x "$binary" ] || [ "$input" -nt "$binary" ]; then
         rebuild=1
         break

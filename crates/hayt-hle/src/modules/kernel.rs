@@ -250,7 +250,7 @@ pub extern "C" fn exit(code: i32) -> ! {
 /// docs/replay.md) gets to write down what it is in the middle of.
 fn recorder_ending() {
     #[cfg(windows)]
-    hayt_gpu::replay::record::ending();
+    hayt_replay::record::ending();
 }
 
 /// The CRT's `abort` (also reached from `terminate`): logged like [`exit`].

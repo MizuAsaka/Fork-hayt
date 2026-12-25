@@ -180,7 +180,7 @@ pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
 }
 
-/// Matches wm_dualsense in tools/metal/bridge/dualsense.h. The bridge assigns
+/// Matches wm_dualsense in bridge/metal/dualsense.h. The bridge assigns
 /// a new nonzero connection on each attach, so stale feedback is harmless.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -511,7 +511,7 @@ mod tests {
     // Run alone, using a dedicated Metal bridge that never opens a device.
     #[cfg(windows)]
     #[test]
-    #[ignore = "run tools/metal/bridge/test-dualsense.sh --wine"]
+    #[ignore = "run bridge/metal/test-dualsense.sh --wine"]
     fn scripted_pad_over_wine() {
         let bridge = crate::bridge::Bridge::load().expect("test Metal bridge");
         crate::bridge::register_active(bridge);

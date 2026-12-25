@@ -3,7 +3,7 @@
 ## Completed in Initial Bootstrap (`v0.1.0`)
 
 - Clean-room ARM64-only Apple Silicon foundation (Rosetta 2 / CrossOver paths removed; Native ARM64 Wine 12 + ARM64EC CrossArch/FEX).
-- Modular ARM64 Metal 3 / Metal 4 bridge (`tools/metal/bridge/`) with Settle FG, `#633` one-way refusal latch fix, M3/M4 simdgroup FSR 4 kernels (`#607`), opt-in Metal 4 present/stall controls (`#617`), and native opt-in `visual-shot.h` capture.
+- Modular ARM64 Metal 3 / Metal 4 bridge (`bridge/metal/`) with Settle FG, `#633` one-way refusal latch fix, M3/M4 simdgroup FSR 4 kernels (`#607`), opt-in Metal 4 present/stall controls (`#617`), and native opt-in `visual-shot.h` capture.
 - Full `#604` configuration overhaul: typed `run_config.rs`, Apple 7–10 / RAM / macOS `HardwarePolicy`, 7 declarative `profiles/*.toml`, `hayt-run:` startup manifest with `blake3` hashes, `shader_cache.rs` decoupling, and `BridgeConfig` ABI 41 with Rust ↔ Obj-C layout parity checks.
 - Native host CLI (`hayt`) and ARM64-only SwiftUI launcher (`Hayt.app`) with live JSON config resolution, pre-flight fallback banner, and safe offline config import/export (`#506` + `#640`).
 - Clean-room `tools/bench/` (`scenario.jsonl` protocol + interleaved A/B harness + visual/flicker tools) and `#488` CI + PR triage governance.

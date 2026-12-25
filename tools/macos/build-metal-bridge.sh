@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Hayt's ARM64 native Metal bridge (tools/metal/bridge/bridge.m):
+# Builds Hayt's ARM64 native Metal bridge (bridge/metal/bridge.m):
 #   sh tools/macos/build-metal-bridge.sh OUTPUT_DIR [ARM64EC_CC|none]
 # Writes:
 #   OUTPUT_DIR/aarch64-unix/hayt_metal.so
@@ -12,7 +12,7 @@ cc="${2:-none}"
 [ -n "$out" ] || { echo "usage: $0 OUTPUT_DIR [ARM64EC_CC|none]" >&2; exit 2; }
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$script_dir/../.." && pwd)"
-bridge="$root/tools/metal/bridge"
+bridge="$root/bridge/metal"
 controller="$bridge/dualsense.m"
 usb_flags="-DWM_USB_AUDIO_TRIAL -framework IOKit"
 case "${3:-}" in
@@ -57,7 +57,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 set -- -mmacosx-version-min=15.0
 if [ "${HAYT_BUILD_FSR4:-0}" = 1 ]; then
     usb_flags="$usb_flags -DWM_USB_SPEAKER"
-    fsr_src="$script_dir/fsr4"
+    fsr_src="$root/bridge/fsr4"
     fsr_dir="$out/fsr4"
     mkdir -p "$fsr_dir"
     HAYT_BRIDGE_ARCH=arm64 sh "$fsr_src/build.sh" "${HAYT_FSR4_ROOT:-$HOME/Library/Application Support/fsr4-native-macos}" "$fsr_dir/hayt_fsr4.o"

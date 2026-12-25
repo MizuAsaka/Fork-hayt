@@ -3,7 +3,7 @@
 //!
 //! Every field is a 64-bit unsigned integer so Win64/ARM64EC and macOS ARM64
 //! SysV ABIs produce identical struct size and field offsets. Verified by
-//! `tools/tests/bridge-abi-parity.sh` against `tools/metal/bridge/bridge-config.h`.
+//! `tools/tests/bridge-abi-parity.sh` against `bridge/metal/bridge-config.h`.
 
 use std::collections::BTreeMap;
 use std::mem::{offset_of, size_of};

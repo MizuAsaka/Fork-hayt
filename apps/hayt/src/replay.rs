@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use hayt_gpu::replay::look;
+use hayt_replay::look;
 #[cfg(windows)]
-use hayt_gpu::replay::play::{self, Detail, Options, Waits};
+use hayt_replay::play::{self, Detail, Options, Waits};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Timing {
@@ -147,6 +147,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
 
 #[cfg(windows)]
 fn replay(r: Replay) -> Result<()> {
+    hayt_gpu::register_replay_hooks();
     // What a replay writes is made of the title's data, as the capture is.
     for out in r.retranslate.iter().chain(&r.image) {
         hayt_core::ensure_outside_repo(out)?;

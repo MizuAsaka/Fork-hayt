@@ -53,4 +53,4 @@ Unknown `HAYT_*` variables produce a Levenshtein typo suggestion and fail under 
 ## Shader Cache Decoupling & BridgeConfig ABI 41
 
 - `crates/hayt-gpu/src/shader_cache.rs` keys cache buckets on explicit `SHADER_CACHE_FORMAT_VERSION` and `shader_option_bitmask()` rather than `include_bytes!("shader_cache.rs")`, avoiding spurious cache invalidations on unrelated edits.
-- `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` ↔ `tools/metal/bridge/bridge-config.h`) defines 38 explicit `u64` fields (ABI 41) sent to the Metal bridge via `Call::Configure = 31` right after `Call::Init`. Exact struct size and field offsets are verified by `tools/tests/bridge-abi-parity.sh`.
+- `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`) defines 38 explicit `u64` fields (ABI 41) sent to the Metal bridge via `Call::Configure = 31` right after `Call::Init`. Exact struct size and field offsets are verified by `tools/tests/bridge-abi-parity.sh`.

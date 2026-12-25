@@ -20,7 +20,7 @@
 //! against the jitter the frame is expected to have, which repeats ([`Jitters`]).
 //!
 //! Right after the upscale, in submission order (`metal::queue`), a compute pass (`K_WIRE_RESOLVE`,
-//! tools/metal/bridge/wire-overlay.h) takes out what jitter is left in the coverage, drops what is behind
+//! bridge/metal/wire-overlay.h) takes out what jitter is left in the coverage, drops what is behind
 //! the scene depth and darkens the upscaled colour toward the wire colour by the rest, in a tone-mapped
 //! space, so a sub-pixel wire against bright sky stays a smooth, anti-aliased line once the title tone-maps.
 //!

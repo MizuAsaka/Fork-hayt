@@ -29,3 +29,14 @@ pub use config::{Config, normalize_host_path};
 pub use platform::{crossarch, native_arm64_wine, rosetta, under_wine, wine_darwin};
 pub use platform::{read_file, window_title};
 pub use policy::{PolicyError, ensure_outside_repo};
+
+/// Makes folder `dir` and its parents unless it is there. Avoids
+/// `create_dir_all`'s metadata probe on an existing directory (which hits
+/// Wine's mount manager on hot cache/save paths).
+pub fn make_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(dir),
+        made => made,
+    }
+}

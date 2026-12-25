@@ -94,7 +94,7 @@ The older GPTK cask (Wine 7.7 with the D3DMetal of GPTK 1.1) gives a working D3D
 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast
 ```
 
-`test-wine.sh` builds for `x86_64-pc-windows-gnullvm` and runs the tests under this checkout's Wine (`target/wine-cx`) unless `WINE` names another. The override makes Wine load D3DMetal's `d3d12`, `d3d12core` and `dxgi`, which the GPU tests need. The xtask policy test starts git from inside Wine, so run `cargo xtask policy` natively instead. Wine lacks three network exports (`WSAConnectByList`, `GetAddrInfoExA` and `WinHttpGetProxySettingsEx`), and Hayt fails those calls cleanly. Build-script regression checks for controller support (no controller or Wine build needed): `zsh tools/macos/tests/controller-build.sh`.
+`test-wine.sh` builds for `x86_64-pc-windows-gnullvm` and runs the tests under this checkout's Wine (`target/wine-cx`) unless `WINE` names another. The override makes Wine load D3DMetal's `d3d12`, `d3d12core` and `dxgi`, which the GPU tests need. The xtask policy test starts git from inside Wine, so run `cargo xtask policy` natively instead. Wine lacks three network exports (`WSAConnectByList`, `GetAddrInfoExA` and `WinHttpGetProxySettingsEx`), and Hayt fails those calls cleanly. Build-script regression checks for controller support (no controller or Wine build needed): `zsh tools/tests/controller-build.sh`.
 
 ## Controls
 
@@ -208,7 +208,7 @@ wrapper's environment. Open the app executable from that wrapper each time. The 
 copyable command for these profiles because it would leave out the wrapper. Missing or unreadable presets
 stop startup. Ordinary Finder launches keep their original preferences.
 
-Run `tools/macos/tests/bench-dualsense.sh` from the repository root for five rounds of simulated input,
+Run `tools/tests/bench-dualsense.sh` from the repository root for five rounds of simulated input,
 feedback and audio on Apple Silicon and Rosetta, plus launcher settings timings. The optional first argument
 is a local text file of normalized peak amplitudes, one per line. All waveforms and devices are simulated.
 
@@ -248,13 +248,13 @@ hold a request for up to four poll intervals (about 33 ms) from the original wri
 bridge discards any pending effect on focus loss or disconnect. This option leaves trigger
 levels and the strength of each pulse unchanged. It cannot supply effects absent from GameInput.
 
-Run `tools/metal/bridge/test-dualsense.sh` for the Mac and Rosetta synthetic tests. Add `--live` for a
+Run `bridge/metal/test-dualsense.sh` for the Mac and Rosetta synthetic tests. Add `--live` for a
 60-second interactive check outside Wine. Squeeze each trigger separately for light feedback. Options
 exits. In play, check one press per button, touchpad click, Create + Options, focus loss, disconnect and
 reconnect on both USB and Bluetooth. Check that vibration stops on exit. No performance or hardware
 compatibility claim is made from the synthetic tests.
 
-Run `tools/metal/bridge/test-dualsense.sh --wine` after setup to exercise the Windows to Mac
+Run `bridge/metal/test-dualsense.sh --wine` after setup to exercise the Windows to Mac
 controller interface without a game or controller. It builds a separate scripted bridge in
 `target/metal-dualsense-test`. The test checks vehicle changes, F10 map interruptions, light
 events, stereo haptic samples, mute, stale buffers and 64 reconnects. It runs the audio
@@ -311,7 +311,7 @@ push through to full throttle. Exit the car, switch focus and reconnect the cont
 stuck resistance after each transition. Repeat over USB and Bluetooth. The automated tests use a
 simulated trigger and cannot measure physical force or verify driving behaviour.
 
-To check just the controller, quit the game and run `tools/metal/bridge/test-dualsense.sh --live-notch`.
+To check just the controller, quit the game and run `bridge/metal/test-dualsense.sh --live-notch`.
 This opens a temporary Mac app. Click **Start test** and keep its window in front. Switching apps
 pauses the timer and releases R2. The launcher saves the log under `target/controller-tests`.
 Pull R2 slowly, releasing it fully between trials. Try R2 alone, then with Cross held (the vehicle
@@ -465,7 +465,7 @@ For a measurement without playback, select **Trace only** or set
 and buffer counts, without opening audio output or saving samples. A stored F10 choice
 overrides the launch mode. Choose **Default** in F10 to follow the launcher.
 
-Run `tools/metal/bridge/test-dualsense.sh --probe-usb` to check the device format without
+Run `bridge/metal/test-dualsense.sh --probe-usb` to check the device format without
 playing anything. With the game closed, `--probe-usb-output` also queues about 200 ms
 of silence. It checks that the output callback runs and closes the stream. Both the probe
 and the live USB path disable and verify all input streams for their own callback before
@@ -482,7 +482,7 @@ do not list native Mac support for the full haptic feature. A supported endpoint
 rendered samples do not prove that the actuators moved.
 
 **Wired comparison with the game closed.** Run
-`tools/metal/bridge/test-dualsense-usb.sh` for offline checks or add `--inspect`
+`bridge/metal/test-dualsense-usb.sh` for offline checks or add `--inspect`
 to read the USB endpoint, gamepad and available output controls. With just one
 DualSense wired and Bluetooth disconnected, `--compare` sends short left and
 right cues. The comparison makes two nonexclusive HID output requests
@@ -624,7 +624,7 @@ completion. A chime request can be accepted before any samples play.
 These counters measure digital output. Only listening confirms audibility.
 No audio recording is saved.
 
-Run `sh tools/metal/bridge/test-dualsense-speaker.sh` for offline checks on
+Run `sh bridge/metal/test-dualsense-speaker.sh` for offline checks on
 both architectures. `target/test-dualsense-speaker --inspect-jack` reads
 jack status only. The optional standalone `--speaker-test` needs a single
 foreground wired pad set to −12 dB with no headphones. A plays two notes,

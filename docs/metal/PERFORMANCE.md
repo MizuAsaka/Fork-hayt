@@ -40,7 +40,7 @@ Getting to 30 fps needs B plus GPU work (resolution, passes) and textures off th
 | Compute check plus write, 256 MiB | 3.0 ms |
 | Incoherent cases, out of 15 | 0 |
 
-### M1 bridge (28 Nov 2026; `tools/metal/bridge/run.sh`, 3 runs)
+### M1 bridge (28 Nov 2026; `bridge/metal/run.sh`, 3 runs)
 | Measurement | Result |
 |---|---:|
 | Queuing one dispatch on the PE side | 0.07–0.12 µs |

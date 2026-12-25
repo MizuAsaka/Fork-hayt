@@ -13,6 +13,7 @@ miniz_oxide.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 hayt-core.workspace = true
+hayt-replay.workspace = true
 hayt-formats.workspace = true
 hayt-shader = { workspace = true, features = ["host"] }
 hayt-metal-proto = { path = "../hayt-metal-proto" }
@@ -30,7 +31,7 @@ hayt-gpu = { path = ".", features = ["replay-testing"] }
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
 # A made-up frame run through the host layer, for the tests of the frame
-# recorder (`replay::testing`). Not in any build of the runtime.
+# recorder (`replay_testing`). Not in any build of the runtime.
 replay-testing = []
 
 [lints]

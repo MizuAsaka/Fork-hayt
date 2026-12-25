@@ -6,7 +6,7 @@ Hayt runs natively on Apple Silicon via **ARM64 Wine 12 + ARM64EC** (Apple `Cros
 
 ## Key Architecture Highlights
 
-- **ARM64-Only Native Pipeline:** No Rosetta 2 or x86_64 Wine shim layers. Native `arm64` Metal bridge (`tools/metal/bridge/`), native ARM64 Wine 12 host, and `arm64ec-pc-windows-msvc` runtime (`hayt-rt.exe`).
+- **ARM64-Only Native Pipeline:** No Rosetta 2 or x86_64 Wine shim layers. Native `arm64` Metal bridge (`bridge/metal/`), native ARM64 Wine 12 host, and `arm64ec-pc-windows-msvc` runtime (`hayt-rt.exe`).
 - **Unified Typed Configuration (`crates/hayt-core/src/run_config.rs`):**
   - 5-layer linear precedence (`Built-in Defaults → Declarative Profile → Hardware Policy → F10 settings.ini → Explicit CLI / Env Overrides`).
   - Deterministic `HardwarePolicy` covering Apple GPU families 7–10, 16 GB–64 GB+ unified memory tiers, and macOS 15/26/27+ safety clamps.
@@ -14,7 +14,7 @@ Hayt runs natively on Apple Silicon via **ARM64 Wine 12 + ARM64EC** (Apple `Cros
   - Single-line `hayt-run:` startup manifest with `blake3` `intent=` and `effective=` hashes for reproducible bug reports and A/B runs.
   - Strict unknown-variable validation with Levenshtein typo suggestions (`--strict`, `--allow-var`).
 - **Typed Rust ↔ Obj-C Bridge ABI (`BridgeConfig`, ABI 41):**
-  - Shared `#[repr(C)]` configuration block (`crates/hayt-metal-proto/src/config.rs` ↔ `tools/metal/bridge/bridge-config.h`) transmitted via `Call::Configure` and verified in CI by `tools/tests/bridge-abi-parity.sh`.
+  - Shared `#[repr(C)]` configuration block (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`) transmitted via `Call::Configure` and verified in CI by `tools/tests/bridge-abi-parity.sh`.
   - Modular Metal bridge headers (`bridge-{preamble,init,present,pipelines,submit,resources}.h`) with Settle Frame Generation, partitioned `MTLResidencySet`s, M3/M4 simdgroup FSR 4 kernels, opt-in Metal 4 present/stall controls, and native opt-in `visual-shot.h` frame capture.
 - **Single Native Host CLI (`hayt`) & SwiftUI Launcher (`Hayt.app`):**
   - `hayt run`, `hayt config`, `hayt prewarm`, `hayt doctor`, `hayt bench`, `hayt test`.

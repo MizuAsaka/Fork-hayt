@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regression test for #633 one-way fg_split_refusals latch fix
-# (tools/metal/bridge/fg-split-repeat.h + fg-scene.h).
+# (bridge/metal/fg-split-repeat.h + fg-scene.h).
 # Verifies 8+ refusals saturate at 8, fg_split_refusals_reset() clears back to 0,
 # a clean projection resets refusals, and fg_scene_on() recovers on an HDR10 scene.
 set -eu
@@ -94,6 +94,6 @@ int main(void) {
 OBJC
 
 /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
-    -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/test.m" \
+    -iquote "$REPO/bridge/metal" -x objective-c "$TMP/test.m" \
     -framework Foundation -framework Metal -o "$TMP/test"
 "$TMP/test"

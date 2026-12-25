@@ -361,7 +361,12 @@ fn create() -> windows::core::Result<Host> {
         crate::native_metal::connect();
         // The frame recorder (`HAYT_RECORD`, docs/replay.md), before
         // anything is made with the device: it sees what the device makes.
-        crate::replay::record::from_env(&device);
+        crate::replay::record::from_env(
+            &device,
+            crate::mac_switches::alias_physical()
+                .gpu()
+                .then(|| crate::mac_switches::alias_physical().name()),
+        );
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
         let depth_bounds_supported = device
             .CheckFeatureSupport(

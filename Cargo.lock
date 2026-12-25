@@ -342,6 +342,7 @@ dependencies = [
  "hayt-metal-bridge",
  "hayt-metal-proto",
  "hayt-pipeline",
+ "hayt-replay",
  "hayt-shader",
  "miniz_oxide",
  "rayon",
@@ -368,6 +369,7 @@ dependencies = [
  "hayt-loader",
  "hayt-metal-bridge",
  "hayt-pe",
+ "hayt-replay",
  "miniz_oxide",
  "opus-pure",
  "tempfile",
@@ -446,6 +448,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hayt-replay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "hayt-core",
+ "miniz_oxide",
+ "tempfile",
+ "tracing",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "hayt-runtime"
 version = "0.1.0"
 dependencies = [
@@ -459,6 +475,7 @@ dependencies = [
  "hayt-loader",
  "hayt-metal-bridge",
  "hayt-pe",
+ "hayt-replay",
  "hayt-shader",
  "hayt-ultrawide",
  "memchr",

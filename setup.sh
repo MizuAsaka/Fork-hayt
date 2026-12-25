@@ -434,7 +434,7 @@ fi
 # 9. Build native ARM64 Metal bridge and verify arm64ec hayt.exe starts under ARM64 Wine.
 bridge_dll="$ROOT/target/metal-arm64/aarch64-windows/hayt_metal.dll"
 bridge_so="$ROOT/target/metal-arm64/aarch64-unix/hayt_metal.so"
-if [[ ! -f $bridge_dll || ! -f $bridge_so || tools/macos/build-metal-bridge.sh -nt $bridge_so || tools/metal/bridge/arm64-wine.h -nt $bridge_so ]]; then
+if [[ ! -f $bridge_dll || ! -f $bridge_so || tools/macos/build-metal-bridge.sh -nt $bridge_so || bridge/metal/arm64-wine.h -nt $bridge_so ]]; then
   say "building the native ARM64 Metal bridge"
   HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-metal-bridge.sh "$ROOT/target/metal-arm64" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \
     || die "the ARM64 Metal bridge failed to build"
@@ -445,14 +445,14 @@ fsr_noted="$(cat "$ROOT/target/metal-fsr4/fsr4-root" 2>/dev/null || true)"
 fsr_root="${HAYT_FSR4_ROOT:-${fsr_noted:-$HOME/Library/Application Support/fsr4-native-macos}}"
 fsr_arm64_dll="$ROOT/target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll"
 if [[ -d $fsr_root/src && -d $fsr_root/build/fsr412_native_1080 ]] &&
-   [[ ! -f $fsr_arm64_dll || tools/macos/build-metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ||
-      tools/macos/fsr4/simd_kernels.py -nt $fsr_arm64_dll || tools/metal/fsr4/simd_kernels.metal -nt $fsr_arm64_dll ||
-      tools/metal/fsr4/simd_epilogue.h -nt $fsr_arm64_dll ]]; then
+   [[ ! -f $fsr_arm64_dll || tools/macos/build-metal-bridge.sh -nt $fsr_arm64_dll || bridge/fsr4/build.sh -nt $fsr_arm64_dll ||
+      bridge/fsr4/simd_kernels.py -nt $fsr_arm64_dll || bridge/fsr4/simd_kernels.metal -nt $fsr_arm64_dll ||
+      bridge/fsr4/simd_epilogue.h -nt $fsr_arm64_dll ]]; then
   say "building the native ARM64 FSR 4 Metal bridge"
   HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$fsr_root" HAYT_BUILD_FSR4=1 \
     sh tools/macos/build-metal-bridge.sh "$ROOT/target/metal-arm64-fsr4" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \
     && printf '%s\n' "$fsr_root" > "$ROOT/target/metal-arm64-fsr4/fsr4-root" \
-    || warn "the ARM64 FSR 4 bridge failed to build; MetalFX temporal upscales until sh tools/macos/fsr4/install.sh succeeds"
+    || warn "the ARM64 FSR 4 bridge failed to build; MetalFX temporal upscales until sh bridge/fsr4/install.sh succeeds"
 fi
 
 say "building native Hayt host CLI (hayt)"

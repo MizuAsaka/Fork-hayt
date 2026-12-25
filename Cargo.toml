@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/hayt", "apps/hayt-cli", "xtask"]
 # Fixtures are standalone crates built on demand by integration tests.
 exclude = ["tests/fixtures"]
 
@@ -20,6 +20,7 @@ hayt-hle = { path = "crates/hayt-hle" }
 hayt-audio = { path = "crates/hayt-audio" }
 hayt-input = { path = "crates/hayt-input" }
 hayt-gpu = { path = "crates/hayt-gpu" }
+hayt-replay = { path = "crates/hayt-replay" }
 hayt-metal-bridge = { path = "crates/hayt-metal-bridge" }
 hayt-shader = { path = "crates/hayt-shader" }
 hayt-formats = { path = "crates/hayt-formats" }

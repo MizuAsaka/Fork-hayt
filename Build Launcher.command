@@ -2,7 +2,7 @@
 # Finder can run this independently on an existing Hayt installation.
 set -euo pipefail
 cd "$(dirname "$0")"
-src=tools/macos/launcher
+src=apps/launcher
 version=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Cargo workspace version" >&2; exit 1; }
 bundle=Hayt.app/Contents
@@ -20,7 +20,7 @@ iconutil -c icns "$work/Hayt.iconset" -o "$bundle/Resources/Hayt.icns"
 # Reflect changes to registered switches and documented flags on each build.
 LC_ALL=C grep -Eoh 'HAYT_[A-Z0-9_]+|WINEMSYNC' \
     crates/hayt-core/src/run_config.rs \
-    tools/macos/launcher/CommunityModel.swift \
+    apps/launcher/CommunityModel.swift \
     profiles/*.toml docs/{tuning,macos,macos-arm64}.md hayt.example.toml |
     LC_ALL=C sort -u > "$bundle/Resources/switches.txt"
 cp "$src"/{update.sh,mirror-update.sh,mirrors.txt,release-signers.txt} "$bundle/Resources/"

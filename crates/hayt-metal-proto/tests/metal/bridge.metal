@@ -1,4 +1,4 @@
-// Kernels for examples/bridge_smoke.rs. Built by tools/metal/bridge/run.sh.
+// Kernels for examples/bridge_smoke.rs. Built by bridge/metal/run.sh.
 #include <metal_stdlib>
 using namespace metal;
 

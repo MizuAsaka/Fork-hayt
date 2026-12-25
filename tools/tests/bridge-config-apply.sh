@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
 }
 C
 /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -Wall -Wextra -Werror \
-    -iquote "$REPO/tools/metal/bridge" "$TMP/dlopen_test.c" -o "$TMP/dlopen_test"
+    -iquote "$REPO/bridge/metal" "$TMP/dlopen_test.c" -o "$TMP/dlopen_test"
 "$TMP/dlopen_test" "$DYLIB"
 
 # 2. Standalone header test verifying g_bridge_cfg overrides unset HAYT_* env vars.
@@ -126,6 +126,6 @@ int main(void) {
 }
 OBJC
 /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -Wno-unused-function \
-    -iquote "$REPO/tools/metal/bridge" -x objective-c "$TMP/override_test.m" \
+    -iquote "$REPO/bridge/metal" -x objective-c "$TMP/override_test.m" \
     -framework Foundation -framework Metal -o "$TMP/override_test"
 env -i PATH=/usr/bin:/bin "$TMP/override_test"

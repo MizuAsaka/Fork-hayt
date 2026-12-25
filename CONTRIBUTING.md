@@ -12,7 +12,7 @@ Thank you for contributing to Hayt. Every pull request is held to strict clean-r
 
 - All user-facing `HAYT_*` environment variables must be registered in `crates/hayt-core/src/run_config.rs` with explicit metadata and precedence layer handling.
 - Hardware-specific behavior (Apple GPU families 7–10, RAM tiers, macOS versions) must live in `HardwarePolicy` (`crates/hayt-core/src/run_config.rs`), not scattered across shell scripts or ad-hoc `getenv()` checks.
-- Bridge-visible configuration fields belong in `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` and `tools/metal/bridge/bridge-config.h`). Run `sh tools/tests/bridge-abi-parity.sh` whenever touching either file.
+- Bridge-visible configuration fields belong in `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` and `bridge/metal/bridge-config.h`). Run `sh tools/tests/bridge-abi-parity.sh` whenever touching either file.
 
 ## 4-Tier Regression Test Pyramid
 

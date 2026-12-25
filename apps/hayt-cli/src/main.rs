@@ -457,7 +457,7 @@ fn bridge_needs_rebuild(repo_root: &Path, bridge_dir: &Path) -> bool {
             return true;
         }
     }
-    if let Ok(entries) = std::fs::read_dir(repo_root.join("tools/metal/bridge")) {
+    if let Ok(entries) = std::fs::read_dir(repo_root.join("bridge/metal")) {
         for entry in entries.flatten() {
             let p = entry.path();
             if let Some(ext) = p.extension().and_then(|e| e.to_str())

@@ -176,7 +176,8 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         && matches!(ext.as_deref(), Some("svg" | "png" | "jpg" | "jpeg" | "gif"));
     // Our own C, Objective-C and Metal sources of the native Metal bridge's
     // probes and tests (docs/metal), and only in the two folders they live in.
-    let metal_source = (path.starts_with("tools/metal/")
+    let metal_source = (path.starts_with("bridge/")
+        || path.starts_with("tools/metal/")
         || path.starts_with("tools/tests/")
         || path.starts_with("crates/hayt-metal-proto/tests/metal/"))
         && matches!(ext.as_deref(), Some("m" | "c" | "h" | "metal"));
@@ -184,12 +185,9 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let launcher_source = matches!(
         path,
         "Build Launcher.command"
-            | "tools/macos/tests/BindingTests.swift"
-            | "tools/macos/tests/Launcher.swift"
-            | "tools/macos/tests/Updates.swift"
-            | "tools/macos/tests/CommunityTests.swift"
-            | "tools/macos/launcher/Info.plist"
-    ) || (path.starts_with("tools/macos/launcher/") && ext.as_deref() == Some("swift"));
+            | "apps/launcher/Info.plist"
+    ) || (path.starts_with("apps/launcher/") && ext.as_deref() == Some("swift"))
+        || (path.starts_with("tools/tests/") && ext.as_deref() == Some("swift"));
     // The community config server (a Cloudflare Worker, its schema and its page), only in its own folder.
     let community_source = path.starts_with("tools/community/")
         && matches!(ext.as_deref(), Some("js" | "html" | "sql" | "jsonc"));
@@ -198,7 +196,6 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         || community_source
         || launcher_source
         || metal_source
-        || path == "tools/macos/tests/FrameMotion.swift"
         || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
@@ -393,6 +390,8 @@ mod tests {
 
     #[test]
     fn metal_sources_pass_only_in_their_folders() {
+        assert!(check("bridge/metal/bridge.m", b"int main() {}\n").is_empty());
+        assert!(check("bridge/fsr4/simd_kernels.metal", b"kernel void k() {}\n").is_empty());
         assert!(check("tools/metal/m0/m0metal.m", b"int main() {}\n").is_empty());
         assert!(
             check(
