@@ -1102,9 +1102,12 @@ pub struct Options {
     /// (`HAYT_AGX_FAST_VALU=1`). Off by default; the shader cache keys on it.
     pub agx_fast_valu: bool,
     /// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 emission for eligible
-    /// Tier-1 compute shaders (`HAYT_AIR_DIRECT=1`). Off by default; embeds an
+    /// shaders (`HAYT_AIR_DIRECT=1`). Off by default; embeds an
     /// optional `HAIR` FourCC part in the DXBC container and keys the shader cache.
     pub air_direct: bool,
+    /// Emit explicit per-access heap buffer bounds checks in Direct-AIR when
+    /// `HAYT_METAL_BOUNDS` is enabled; `false` matches `HAYT_METAL_BOUNDS=0` on Apple 9/10.
+    pub air_bounds_check: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1846,6 +1849,7 @@ fn emit_form_with(
             dxil_fast_math: options.dxil_fast_math,
             agx_fast_valu: options.agx_fast_valu,
             air_direct: options.air_direct,
+            air_bounds_check: options.air_bounds_check,
             reflection_limit: options.reflection_limit,
             no_read_marks: options.no_read_marks,
             no_write_marks: options.no_write_marks,

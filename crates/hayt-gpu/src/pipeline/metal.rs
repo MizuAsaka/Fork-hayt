@@ -802,11 +802,10 @@ impl MetalPipeline {
         let l = layout(&[(&translated.host, vis)], vis == Visibility::All, true);
         let container = with_root_signature(&translated.host.dxil, &l.root.for_stage(vis).serialize())
             .map_err(|e| format!("root signature: {e}"))?;
-        if vis == Visibility::All
-            && crate::mac_switches::air_direct()
+        if crate::mac_switches::air_direct()
             && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&container)
         {
-            if m.warm_shader_ir(hair, true).is_ok() {
+            if m.warm_shader_ir(hair, vis == Visibility::All).is_ok() {
                 return Ok(());
             }
         }
@@ -1021,12 +1020,35 @@ impl MetalPipeline {
             return refuse(2, "container", shaders);
         };
         let is_mesh = stages[0].1 == Visibility::Mesh;
-        let fragment = (containers.len() > 1).then(|| containers[1].as_slice());
+        let dual_blend = {
+            let b = targets.blend[0];
+            (b & 1) != 0 && [1, 6, 14, 19].iter().any(|&s| (15..=18).contains(&((b >> s) & 31)))
+        };
+        // Guard graphics Direct-AIR against `layout.marks` ABI shift: when a
+        // paired stage enables `view_marks`, `layout::layout` appends the
+        // `Visibility::All` marks pair right before static samplers, shifting
+        // `StaticSamplersTable` by +16 bytes for a stage without `view_marks`.
+        let stage_slice = |i: usize| -> &[u8] {
+            let c = containers[i].as_slice();
+            if geometry.is_none()
+                && !(i == 1 && dual_blend)
+                && crate::mac_switches::air_direct()
+                && (layout.marks.is_none() || host[i].0.view_marks || host[i].0.static_samplers.is_empty())
+                && let Some(hair) = hayt_shader::emit::air::extract_hair_part(c)
+            {
+                hair
+            } else {
+                c
+            }
+        };
+        let fragment = (containers.len() > 1).then(|| stage_slice(1));
         let first = match &geometry {
             Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
-            None if is_mesh => Program::Mesh(&containers[0]),
-            None => Program::Vertex(&containers[0]),
+            None if is_mesh => Program::Mesh(stage_slice(0)),
+            None => Program::Vertex(stage_slice(0)),
         };
+        let used_hair = matches!(first, Program::Vertex(b) | Program::Mesh(b) if b.starts_with(&hayt_shader::emit::air::HAIR_MAGIC))
+            || fragment.is_some_and(|b| b.starts_with(&hayt_shader::emit::air::HAIR_MAGIC));
         let glass = if let Some(limit) = glass_limit()
             && let (Some(ms), Some(ps)) = (mesh, find("pixel"))
             && static_glass(&ms.hash, &ps.hash, targets.colors[0], targets.blend[0])
@@ -1071,7 +1093,16 @@ impl MetalPipeline {
                     render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc)
                 })
             }
-            None => render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc),
+            None => match render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc) {
+                Err(error) if used_hair && !crate::metal::not_cached() => {
+                    tracing::warn!(%error, ?shaders, "metal: direct AIR render refused; falling back to DXIL/MSC");
+                    let fb_first = if is_mesh { Program::Mesh(&containers[0]) } else { Program::Vertex(&containers[0]) };
+                    let fb_frag = containers.get(1).map(Vec::as_slice);
+                    frag_used = fb_frag;
+                    render_shared(m, share, fb_first, fb_frag, &targets, &inputs, make_vsrc)
+                }
+                other => other,
+            },
         };
         // Same pipeline without the grid's geometry shader: for draws that are not triangle lists,
         // passes without the grid's layers, and fallback if Metal refuses the geometry pipeline.

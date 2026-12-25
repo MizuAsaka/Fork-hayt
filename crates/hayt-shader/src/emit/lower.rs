@@ -1736,7 +1736,7 @@ impl<'a> Lower<'a> {
                     mesh::renumber_rows(&mut self.s.outputs, keep);
                 }
                 let ud_dwords = user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
-                self.s.finish_with_air(ud_dwords, self.x.mac.air_direct)
+                self.s.finish_with_air(ud_dwords, self.x.mac.air_direct, self.x.mac.air_bounds_check)
             },
             user_data,
             samplers: self.samplers,

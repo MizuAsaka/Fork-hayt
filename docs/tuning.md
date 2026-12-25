@@ -847,31 +847,55 @@ All switches below are shader-cache-neutral (no retranslation required).
 ## Direct SSA to AIR (`HAYT_AIR_DIRECT`)
 
 - **`HAYT_AIR_DIRECT`** *(default `0`, `affects_shader_cache: true`)*: Opts into
-  the experimental pure-Rust Tier-1 compute emitter that lowers Hayt's SSA IR
-  directly to AIR 2.7 LLVM bitcode wrapped in a minimal `MTLB` v2.8 container
-  (16-byte-aligned wrapped bitcode section for `gpuarchiver` compatibility) and
-  embeds it inside the cached DXBC container as a `"HAIR"` envelope. Zero ABI
-  bump (`HAYT_METAL_ABI` unchanged). When the Metal bridge sees `"HAIR"`, it
-  calls `newLibraryWithData:` directly in parallel, bypassing
-  `libmetalirconverter` and the global conversion lock; any shader using an
-  unsupported opcode falls back cleanly to `libmetalirconverter` with zero
-  errors.
-- **M4 Max (Apple family 9, 1440p RT, `FG=1`) measurements:**
-  - Prewarm (`--mode only`, 25,985 containers): `299 / 2,759` compute shaders
-    (`10.8%`) lowered directly with `0` failures and `0` refused warnings;
-    `20 µs` average conversion latency vs `95,220 µs` for `libmetalirconverter`
-    (`~4,761×` faster conversion stage). Metal 4 binary archive serialization
-    succeeded cleanly (`shards_written=8`, `failures=0`). Total prewarm wall
-    time was `318.3 s` vs `318.2 s` off (dominated by graphics IR and Metal
-    PSO compilation).
-  - Live downtown flyover A/B (warm 8-shard cache, `0` hitches, `0` GPU
-    errors): `35.34` mean FPS / `28.3 ms` GPU (`HAYT_AIR_DIRECT=0`) vs `35.27`
-    mean FPS / `28.5 ms` GPU (`HAYT_AIR_DIRECT=1`); CPU `p50=29.1 ms`,
-    `p99=33.3` vs `33.4 ms`. Day/night captures remained clean with minor
-    shadow-side darkening (`01-day-start` mean `96.5` → `85.1`, `04-night-3q`
-    mean `25.5` → `23.5`, `05-night-end` mean `24.2` → `24.0`), so the switch
-    stays opt-in (`0`) pending precision auditing and Tier-2 opcode coverage
-    (sampled/gathered textures, image size queries, and 2D-array/3D images).
+  the pure-Rust emitter that lowers Hayt's SSA IR directly to AIR 2.7 LLVM
+  bitcode wrapped in a minimal `MTLB` v2.8 container (16-byte-aligned wrapped
+  bitcode section for `gpuarchiver` compatibility) and embeds it inside the
+  cached DXBC container as a `"HAIR"` envelope. Zero ABI bump (`HAYT_METAL_ABI`
+  unchanged). When the Metal bridge sees `"HAIR"`, it calls
+  `newLibraryWithData:` directly in parallel, bypassing `libmetalirconverter`
+  and the global conversion lock; any shader using an unsupported opcode,
+  binding layout, or Metal payload constraint falls back cleanly to
+  `libmetalirconverter` with zero errors.
+- **Stage coverage (M1–M4, Apple family 9 / M4 Max, 1440p RT, `FG=1`):**
+  - Supports Tier-1/2/3 compute (`sample*`/`gather*`/`getDimensions`,
+    `2d_array`/`3d`/cube textures, `simd_*`/`quad_*` ops, inline ray queries
+    via `air.raytracing.*`), vertex (`SV_VertexID`/`SV_InstanceID` base
+    subtraction, `SV_ClipDistance`), fragment (implicit-derivative sampling,
+    `SV_Position.w` inversion, `SV_IsFrontFace` as `bool`/`i1`,
+    `SV_Barycentrics`, `SV_Target` 4-component padding, `discard_fragment`,
+    `depth_qualifier`, `air.atomic.fence` without `mem_threadgroup`), and mesh
+    (triangle emission, integer vertex attrs, `SV_ClipDistance`, 32,768-byte
+    payload guard).
+  - Mirrors `HAYT_METAL_BOUNDS`: when `HAYT_METAL_BOUNDS=0` (default on Apple
+    9/10), Direct-AIR omits redundant per-access `ptrtoint` + 2-block heap
+    buffer bounds-check diamonds so large fragment shaders compile cleanly and
+    fast without triggering backend CFG bloat. On Apple 7/8
+    (`HAYT_METAL_BOUNDS=1`), bounds checks stay enabled with a conservative
+    fragment basic-block guard (`> 700` blocks falls back to
+    `libmetalirconverter`).
+  - Emits standard LLVM VERSION=2 parameter attribute groups (`nounwind`,
+    `convergent nounwind`, `nounwind memory(none)`,
+    `nounwind memory(argmem: read)`, `convergent nounwind memory(argmem: read)`)
+    and constant zero offset vectors (`zeroinitializer`).
+- **M4 Max cold prewarm & verification (`--mode only`, 25,783 translated shaders):**
+  - Direct-AIR `"HAIR"` coverage: **VS `1,783 / 2,192 (81.3%)`**,
+    **PS `8,451 / 12,067 (70.0%)`**, **MS `5,069 / 8,765 (57.8%)`**,
+    **CS `1,174 / 2,759 (42.6%)`** (**graphics `15,303 / 23,024 = 66.5%`**,
+    **total `16,477 / 25,783 = 63.9%`**).
+  - Cold prewarm wall time: **`289.5 s`** vs **`321.2 s`** baseline
+    (`-31.7 s`, `-9.9%`); cache size `1,013 MB` (`shards_written=7`,
+    `failures=0`); `direct AIR: ok=8196 fail=0 avg=30 µs` vs MSC
+    `avg=127,921 µs` (`~4,264×` faster conversion stage).
+  - Verification: `0 / 8,443` unique bitcode LLVM verifier errors, `12 / 12`
+    live Apple Silicon GPU parity tests passing (`tools/tests/air-direct.sh`),
+    `33 / 33` `sample_texture_2d_array_grad >= 10` fragment PSOs passing,
+    `30 / 30` largest fragment PSOs passing, and `14 / 14` sampled/largest mesh
+    PSOs passing.
+  - Live downtown flyover (1440p RT, `FG=1`, `0` hitches, `0` GPU errors,
+    `0` `XPC_ERROR_CONNECTION_INTERRUPTED`, `0` refused Direct-AIR pipelines):
+    `gpu=28.5/28.8 ms` (`33.92` median FPS with `+105` live flight IR misses) vs
+    compute-only `gpu=29.5/29.3 ms` (`34.97` median FPS). Remains opt-in (`0`)
+    pending lean-binding and AGX optimization passes.
 
 
 

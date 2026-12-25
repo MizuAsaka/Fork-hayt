@@ -761,6 +761,14 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
     } else {
         key
     };
+    let key = if options.air_bounds_check {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"air bounds check");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     let key = if let Some(limit) = options.reflection_limit {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&key);
@@ -885,6 +893,7 @@ pub(crate) fn runtime_options() -> hayt_shader::emit::Options {
         dxil_fast_math: crate::mac_switches::dxil_fast_math(),
         agx_fast_valu: crate::mac_switches::agx_fast_valu(),
         air_direct: crate::mac_switches::air_direct(),
+        air_bounds_check: crate::mac_switches::air_bounds_check(),
         reflection_limit: None,
         // mac (prep115): `HAYT_READ_MARKS`, `HAYT_WRITE_MARKS`.
         no_read_marks: crate::marks::read_marks() == crate::marks::ReadMarks::Off,

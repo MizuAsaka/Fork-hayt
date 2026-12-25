@@ -380,6 +380,19 @@ pub(crate) fn air_direct() -> bool {
     })
 }
 
+/// Whether Direct-AIR emits explicit per-access heap buffer bounds checks.
+/// Mirrors `HAYT_METAL_BOUNDS` (`1`, `graphics`, or `nobounds_compute` -> on;
+/// `0` / default on Apple 9/10 -> off).
+pub(crate) fn air_bounds_check() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("HAYT_METAL_BOUNDS").ok().as_deref(),
+            Some("1" | "graphics" | "nobounds_compute")
+        )
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`hayt_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `HAYT_F16_LEAN=1`. Produces the same bits as the default exact forms.

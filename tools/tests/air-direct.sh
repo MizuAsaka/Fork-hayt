@@ -407,6 +407,113 @@ if device.supportsRaytracing {
 } else {
     print("air-direct: tier3_ray_query SKIP (device does not support raytracing)")
 }
+
+// 10. Graphics: live VS+PS offscreen render pipeline parity.
+func loadLib(_ name: String) throws -> MTLLibrary {
+    let u = URL(fileURLWithPath: dir).appendingPathComponent(name)
+    let d = try Data(contentsOf: u)
+    return try device.makeLibrary(data: d.withUnsafeBytes { DispatchData(bytes: $0) })
+}
+let vsLib = try loadLib("gfx_vs.metallib")
+let psLib = try loadLib("gfx_ps.metallib")
+let msLib = try loadLib("gfx_ms.metallib")
+
+let rtd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 4, height: 4, mipmapped: false)
+rtd.usage = [.renderTarget, .shaderRead]
+rtd.storageMode = .shared
+let rtTex = device.makeTexture(descriptor: rtd)!
+
+let rpDesc = MTLRenderPipelineDescriptor()
+rpDesc.vertexFunction = vsLib.makeFunction(name: "main")!
+rpDesc.fragmentFunction = psLib.makeFunction(name: "main")!
+rpDesc.colorAttachments[0].pixelFormat = .rgba8Unorm
+let rp = try device.makeRenderPipelineState(descriptor: rpDesc)
+
+let rpd = MTLRenderPassDescriptor()
+rpd.colorAttachments[0].texture = rtTex
+rpd.colorAttachments[0].loadAction = .clear
+rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+rpd.colorAttachments[0].storeAction = .store
+let gCb = queue.makeCommandBuffer()!
+let gEnc = gCb.makeRenderCommandEncoder(descriptor: rpd)!
+gEnc.setRenderPipelineState(rp)
+// Non-zero vertexStart tests SV_VertexID = air.vertex_id - air.base_vertex.
+gEnc.drawPrimitives(type: .triangle, vertexStart: 3, vertexCount: 3)
+gEnc.endEncoding()
+gCb.commit()
+gCb.waitUntilCompleted()
+precondition(gCb.status == .completed, "VS+PS render failed: \(String(describing: gCb.error))")
+var px = [UInt8](repeating: 0, count: 4 * 4 * 4)
+rtTex.getBytes(&px, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+precondition(abs(Int(px[0]) - 64) <= 2 && abs(Int(px[1]) - 128) <= 2 && abs(Int(px[2]) - 191) <= 2 && px[3] == 0,
+             "VS+PS pixel got (\(px[0]), \(px[1]), \(px[2]), \(px[3])) exp (64, 128, 191, 0)")
+print("air-direct: gfx_vs_ps PASS (pixel=(\(px[0]),\(px[1]),\(px[2]),\(px[3])))")
+
+// 11. Graphics: live MS+PS mesh render pipeline parity (2 vertex attrs + clip w=2 + unwritten alpha zero-init).
+let msDesc = MTLMeshRenderPipelineDescriptor()
+msDesc.meshFunction = msLib.makeFunction(name: "main")!
+msDesc.fragmentFunction = psLib.makeFunction(name: "main")!
+msDesc.colorAttachments[0].pixelFormat = .rgba8Unorm
+let (mp, _) = try device.makeRenderPipelineState(descriptor: msDesc, options: [])
+let rtTex2 = device.makeTexture(descriptor: rtd)!
+let rpd2 = MTLRenderPassDescriptor()
+rpd2.colorAttachments[0].texture = rtTex2
+rpd2.colorAttachments[0].loadAction = .clear
+rpd2.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+rpd2.colorAttachments[0].storeAction = .store
+let mCb = queue.makeCommandBuffer()!
+let mEnc = mCb.makeRenderCommandEncoder(descriptor: rpd2)!
+mEnc.setRenderPipelineState(mp)
+mEnc.drawMeshThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                          threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1),
+                          threadsPerMeshThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+mEnc.endEncoding()
+mCb.commit()
+mCb.waitUntilCompleted()
+precondition(mCb.status == .completed, "MS+PS render failed: \(String(describing: mCb.error))")
+var px2 = [UInt8](repeating: 0, count: 4 * 4 * 4)
+rtTex2.getBytes(&px2, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+precondition(abs(Int(px2[0]) - 64) <= 2 && abs(Int(px2[1]) - 128) <= 2 && abs(Int(px2[2]) - 191) <= 2 && px2[3] == 0,
+             "MS+PS pixel got (\(px2[0]), \(px2[1]), \(px2[2]), \(px2[3])) exp (64, 128, 191, 0)")
+print("air-direct: gfx_ms_ps PASS (pixel=(\(px2[0]),\(px2[1]),\(px2[2]),\(px2[3])))")
+
+// 12. Graphics: Fragment SV_IsFrontFace (bool/i1) + 2-col DXIL SV_Target padded to float4 bound to RGBA8Unorm.
+let ffPsLib = try loadLib("gfx_ps_ff_pad.metallib")
+let ffVsSrc = """
+#include <metal_stdlib>
+using namespace metal;
+vertex float4 vff(uint vid [[vertex_id]]) {
+    float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+    return float4(p, 0.0, 1.0);
+}
+"""
+let ffVsLib = try device.makeLibrary(source: ffVsSrc, options: nil)
+let ffDesc = MTLRenderPipelineDescriptor()
+ffDesc.vertexFunction = ffVsLib.makeFunction(name: "vff")!
+ffDesc.fragmentFunction = ffPsLib.makeFunction(name: "main")!
+ffDesc.colorAttachments[0].pixelFormat = .rgba8Unorm
+let ffRp = try device.makeRenderPipelineState(descriptor: ffDesc)
+let rtTex3 = device.makeTexture(descriptor: rtd)!
+let rpd3 = MTLRenderPassDescriptor()
+rpd3.colorAttachments[0].texture = rtTex3
+rpd3.colorAttachments[0].loadAction = .clear
+rpd3.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+rpd3.colorAttachments[0].storeAction = .store
+let ffCb = queue.makeCommandBuffer()!
+let ffEnc = ffCb.makeRenderCommandEncoder(descriptor: rpd3)!
+ffEnc.setRenderPipelineState(ffRp)
+ffEnc.setFrontFacing(.counterClockwise)
+ffEnc.setCullMode(.none)
+ffEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+ffEnc.endEncoding()
+ffCb.commit()
+ffCb.waitUntilCompleted()
+precondition(ffCb.status == .completed, "FF+pad render failed: \(String(describing: ffCb.error))")
+var px3 = [UInt8](repeating: 0, count: 4 * 4 * 4)
+rtTex3.getBytes(&px3, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+precondition(px3[0] == 255 && abs(Int(px3[1]) - 64) <= 2 && px3[2] == 0 && px3[3] == 0,
+             "FF+pad pixel got (\(px3[0]), \(px3[1]), \(px3[2]), \(px3[3])) exp (255, 64, 0, 0)")
+print("air-direct: gfx_ps_ff_pad PASS (pixel=(\(px3[0]),\(px3[1]),\(px3[2]),\(px3[3])))")
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"

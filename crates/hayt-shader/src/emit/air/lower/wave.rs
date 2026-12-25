@@ -22,15 +22,25 @@ impl<'a> LowerCtx<'a> {
             // waveReadLaneAt (117)
             ("dx.op.waveReadLaneAt.i32", 117) => {
                 let a0 = self.val_of(*args.get(1)?)?;
-                let lane32 = self.val_of(*args.get(2)?)?;
-                let lane16 = self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 });
+                let lane_arg = *args.get(2)?;
+                let lane16 = if let Some(c) = self.const_u32(lane_arg) {
+                    self.air.c_i16(c as i16)
+                } else {
+                    let lane32 = self.val_of(lane_arg)?;
+                    self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 })
+                };
                 let fn_id = self.air.declare_fn("air.simd_shuffle.u.i32", self.i32_ty, vec![self.i32_ty, self.i16_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![a0, lane16] })))
             }
             ("dx.op.waveReadLaneAt.f32", 117) => {
                 let a0 = self.val_of(*args.get(1)?)?;
-                let lane32 = self.val_of(*args.get(2)?)?;
-                let lane16 = self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 });
+                let lane_arg = *args.get(2)?;
+                let lane16 = if let Some(c) = self.const_u32(lane_arg) {
+                    self.air.c_i16(c as i16)
+                } else {
+                    let lane32 = self.val_of(lane_arg)?;
+                    self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 })
+                };
                 let fn_id = self.air.declare_fn("air.simd_shuffle.f32", self.f32_ty, vec![self.f32_ty, self.i16_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.f32_ty, AirOp::Call { func: fn_id, args: vec![a0, lane16] })))
             }
@@ -108,8 +118,13 @@ impl<'a> LowerCtx<'a> {
             // quadReadLaneAt (122) -> air.quad_shuffle.u.i32
             ("dx.op.quadReadLaneAt.i32", 122) => {
                 let a0 = self.val_of(*args.get(1)?)?;
-                let lane32 = self.val_of(*args.get(2)?)?;
-                let lane16 = self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 });
+                let lane_arg = *args.get(2)?;
+                let lane16 = if let Some(c) = self.const_u32(lane_arg) {
+                    self.air.c_i16(c as i16)
+                } else {
+                    let lane32 = self.val_of(lane_arg)?;
+                    self.air.emit(ab, self.i16_ty, AirOp::Cast { op: CastOp::Trunc, v: lane32 })
+                };
                 let fn_id = self.air.declare_fn("air.quad_shuffle.u.i32", self.i32_ty, vec![self.i32_ty, self.i16_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![a0, lane16] })))
             }

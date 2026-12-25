@@ -768,10 +768,15 @@ impl Shader {
 
     /// The finished container.
     pub fn finish(self) -> Vec<u8> {
-        self.finish_with_air(0, false)
+        self.finish_with_air(0, false, false)
     }
 
-    pub fn finish_with_air(mut self, user_data_dwords: u32, air_direct: bool) -> Vec<u8> {
+    pub fn finish_with_air(
+        mut self,
+        user_data_dwords: u32,
+        air_direct: bool,
+        air_bounds_check: bool,
+    ) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // Mac: the clean-up passes, before anything is declared about the
@@ -1143,12 +1148,8 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
-        // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible compute shaders.
-        let hair = if air_direct
-            && let Some(threads) = self.threads
-            && self.mesh.is_none()
-            && self.gs.is_none()
-        {
+        // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible compute, vertex, fragment, and mesh shaders.
+        let hair = if air_direct && self.gs.is_none() {
             let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
             let s: Vec<u8> = self.root_srvs.iter().chain(&self.structures).map(|&(s, _)| s).collect();
             let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
@@ -1162,7 +1163,29 @@ impl Shader {
                 static_samplers: self.samplers > 0,
             };
             let slots = super::air::canonical_compute_top_ab(user_data_dwords.next_multiple_of(4), &c, &s, &u, extra);
-            super::air::emit_compute_hair(&self.m, threads, &slots)
+            if let Some(threads) = self.threads
+                && self.mesh.is_none()
+            {
+                super::air::emit_compute_hair(&self.m, threads, &slots, air_bounds_check)
+            } else {
+                let stage = if self.mesh.is_some() {
+                    super::air::metallib::StageKind::Mesh
+                } else if self.pixel {
+                    super::air::metallib::StageKind::Fragment
+                } else {
+                    super::air::metallib::StageKind::Vertex
+                };
+                let spec = super::air::lower::GfxSpec {
+                    stage,
+                    inputs: &self.inputs,
+                    outputs: &self.outputs,
+                    prims: &self.prims,
+                    mesh: self.mesh,
+                    threads: self.threads,
+                    early_depth: (self.flags & flags::EARLY_DEPTH_STENCIL) != 0,
+                };
+                super::air::emit_graphics_hair(&self.m, &spec, &slots, air_bounds_check)
+            }
         } else {
             None
         };

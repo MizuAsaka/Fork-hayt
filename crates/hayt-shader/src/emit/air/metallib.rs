@@ -13,8 +13,42 @@
 /// Metal bridge (`bridge/metal/bridge-pipelines.h` checks this before MSC).
 pub const HAIR_MAGIC: [u8; 4] = *b"HAIR";
 
-/// Wraps a raw LLVM `VERSION=2` AIR 2.7 bitcode module in a minimal `MTLB` v2.8 container.
+/// Shader stage mapped to exact `MTLB` v2.8 `TYPE` bytes and reflection JSON names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageKind {
+    Vertex,
+    Fragment,
+    Compute,
+    Mesh,
+}
+
+impl StageKind {
+    pub fn mtlb_type(self) -> u8 {
+        match self {
+            StageKind::Vertex => 0x00,
+            StageKind::Fragment => 0x01,
+            StageKind::Compute => 0x02,
+            StageKind::Mesh => 0x07,
+        }
+    }
+
+    pub fn json_name(self) -> &'static str {
+        match self {
+            StageKind::Vertex => "Vertex",
+            StageKind::Fragment => "Fragment",
+            StageKind::Compute => "Compute",
+            StageKind::Mesh => "Mesh",
+        }
+    }
+}
+
+/// Wraps a raw LLVM `VERSION=2` AIR 2.7 compute bitcode module in a minimal `MTLB` v2.8 container.
 pub fn build_mtlb(bitcode: &[u8], entry: &str) -> Vec<u8> {
+    build_mtlb_for(bitcode, entry, StageKind::Compute)
+}
+
+/// Wraps a raw LLVM `VERSION=2` AIR 2.7 bitcode module for `stage` in a minimal `MTLB` v2.8 container.
+pub fn build_mtlb_for(bitcode: &[u8], entry: &str, stage: StageKind) -> Vec<u8> {
     let bc_pad = (4 - (bitcode.len() & 3)) & 3;
     let body_len = bitcode.len() + bc_pad;
     let wrap_unpadded = 20 + body_len;
@@ -36,8 +70,8 @@ pub fn build_mtlb(bitcode: &[u8], entry: &str) -> Vec<u8> {
     let mut entry_tags = Vec::with_capacity(140);
     // NAME (NUL-terminated)
     push_tag(&mut entry_tags, b"NAME", &[entry.as_bytes(), &[0]].concat());
-    // TYPE (2 = compute kernel)
-    push_tag(&mut entry_tags, b"TYPE", &[2u8]);
+    // TYPE (0 = vertex, 1 = fragment, 2 = compute kernel, 7 = mesh)
+    push_tag(&mut entry_tags, b"TYPE", &[stage.mtlb_type()]);
     // HASH (SHA-256 of wrapped + 16-byte-padded bitcode)
     push_tag(&mut entry_tags, b"HASH", &digest);
     // OFFT (public, private, bitcode offsets relative to section starts)
@@ -104,9 +138,16 @@ pub fn build_mtlb(bitcode: &[u8], entry: &str) -> Vec<u8> {
 /// `convert_as_ex` in `bridge/metal/bridge-pipelines.h` to bypass
 /// `libmetalirconverter.dylib` completely.
 pub fn wrap_hair(entry: &str, tg_size: [u32; 3], mtlb: &[u8]) -> Vec<u8> {
+    let extra = format!(",\"state\":{{\"tg_size\":[{},{},{}]}}", tg_size[0], tg_size[1], tg_size[2]);
+    wrap_hair_for(entry, StageKind::Compute, &extra, mtlb)
+}
+
+/// Wraps an `MTLB` payload for any `StageKind` with caller-supplied JSON fields
+/// (e.g. `, "vertex_inputs":[...]` for Vertex or `, "state":{"tg_size":[...]}` for Compute/Mesh).
+pub fn wrap_hair_for(entry: &str, stage: StageKind, extra_json: &str, mtlb: &[u8]) -> Vec<u8> {
     let json = format!(
-        "{{\"EntryPoint\":\"{entry}\",\"ShaderType\":\"Compute\",\"state\":{{\"tg_size\":[{},{},{}]}}}}",
-        tg_size[0], tg_size[1], tg_size[2]
+        "{{\"EntryPoint\":\"{entry}\",\"ShaderType\":\"{}\"{extra_json}}}",
+        stage.json_name()
     );
     let elen = entry.len() as u32;
     let jlen = json.len() as u32;

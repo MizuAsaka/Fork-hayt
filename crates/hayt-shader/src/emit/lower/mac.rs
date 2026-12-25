@@ -299,6 +299,9 @@ pub(crate) struct Mac {
     /// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 emission for eligible
     /// Tier-1 compute shaders (`emit::Options::air_direct`, `HAYT_AIR_DIRECT=1`).
     pub air_direct: bool,
+    /// Emit explicit per-access heap buffer bounds checks in Direct-AIR when
+    /// `HAYT_METAL_BOUNDS` is enabled; `false` matches `HAYT_METAL_BOUNDS=0` on Apple 9/10.
+    pub air_bounds_check: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Parts::view_marks`](super::Parts): image reads of texture
     /// views taken from the heap set no read marks

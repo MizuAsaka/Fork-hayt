@@ -358,7 +358,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
     static const uint32_t HAIR_MAGIC = 0x52494148u; // "HAIR"
     // Zero-ABI direct SSA -> AIR 2.7 bypass: loads pre-built MTLB v2.8 directly via
     // [device newLibraryWithData:] in parallel, bypassing libmetalirconverter and convert_lock.
-    if (len >= 16 && (mode == PLAIN || mode == COMPUTE_PLAIN)) {
+    if (len >= 16 && dual == 0 && (mode == PLAIN || mode == COMPUTE_PLAIN)) {
         const uint8_t *raw = (const uint8_t *)(uintptr_t)dxil;
         uint32_t h[4];
         memcpy(h, raw, 16);

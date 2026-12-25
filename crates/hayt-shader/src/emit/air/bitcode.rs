@@ -105,6 +105,7 @@ pub(crate) enum Op {
     ExtractElement { vec: V, idx: V },
     InsertElement { vec: V, elt: V, idx: V },
     ExtractValue { agg: V, idx: u32 },
+    InsertValue { agg: V, elt: V, idx: u32 },
     Gep { inbounds: bool, pointee: Ty, ptr: V, indices: Vec<V> },
     Load { ptr: V, align_log2: u8, volatile: bool },
     Store { ptr: V, val: V, align_log2: u8, volatile: bool },
@@ -118,6 +119,7 @@ pub(crate) enum Op {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Term {
     Ret,
+    RetVal(V),
     Br(usize),
     CondBr(V, usize, usize),
 }
@@ -267,6 +269,27 @@ impl AirModule {
         let t = self.i64();
         self.const_val(t, Const::Int(v))
     }
+    pub fn c_v2i32(&mut self, x: i32, y: i32) -> V {
+        let i32_ty = self.i32();
+        let vty = self.vec(2, i32_ty);
+        if x == 0 && y == 0 {
+            return self.c_zero(vty);
+        }
+        let V::Const(ix) = self.c_i32(x) else { unreachable!() };
+        let V::Const(iy) = self.c_i32(y) else { unreachable!() };
+        self.c_agg(vty, &[ix, iy])
+    }
+    pub fn c_v3i32(&mut self, x: i32, y: i32, z: i32) -> V {
+        let i32_ty = self.i32();
+        let vty = self.vec(3, i32_ty);
+        if x == 0 && y == 0 && z == 0 {
+            return self.c_zero(vty);
+        }
+        let V::Const(ix) = self.c_i32(x) else { unreachable!() };
+        let V::Const(iy) = self.c_i32(y) else { unreachable!() };
+        let V::Const(iz) = self.c_i32(z) else { unreachable!() };
+        self.c_agg(vty, &[ix, iy, iz])
+    }
     pub fn c_f32(&mut self, bits: u32) -> V {
         let t = self.f32();
         self.const_val(t, Const::Float(bits))
@@ -308,7 +331,11 @@ impl AirModule {
 
     pub fn define_entry(&mut self, name: &str, params: Vec<Ty>) -> u32 {
         let void = self.void();
-        let fn_ty = self.fn_ty(void, params.clone());
+        self.define_entry_with_ret(name, void, params)
+    }
+
+    pub fn define_entry_with_ret(&mut self, name: &str, ret_ty: Ty, params: Vec<Ty>) -> u32 {
+        let fn_ty = self.fn_ty(ret_ty, params.clone());
         let idx = self.funcs.len() as u32;
         self.funcs.push(Func {
             name: name.to_owned(),
@@ -338,6 +365,10 @@ impl AirModule {
         });
         self.func_map.insert(name.to_owned(), idx);
         idx
+    }
+
+    pub fn entry_fn_ty(&self) -> Ty {
+        self.funcs[self.entry_func as usize].fn_ty
     }
 
     pub fn add_block(&mut self) -> usize {
@@ -393,6 +424,7 @@ impl AirModule {
             let mut blk = slots[old_i].take().unwrap();
             blk.term = blk.term.map(|t| match t {
                 Term::Ret => Term::Ret,
+                Term::RetVal(v) => Term::RetVal(v),
                 Term::Br(dst) => Term::Br(old_to_new[dst]),
                 Term::CondBr(c, t, f) => Term::CondBr(c, old_to_new[t], old_to_new[f]),
             });
@@ -464,11 +496,9 @@ impl AirModule {
         self.named_mds.push((name.to_owned(), nodes));
     }
 
-    /// Emits standard AIR 2.7 module flags, version, language version, ident, and kernel metadata.
-    pub fn finish_kernel_metadata(&mut self, max_work_group_size: u32, args_md: Vec<u32>) {
+    /// Emits standard AIR 2.7 module flags, version, language version, ident, and stage metadata.
+    pub fn finish_stage_metadata(&mut self, named_key: &str, entry_md_ops: Vec<Option<u32>>) {
         let i32_ty = self.i32();
-        let entry_fn_ty = self.funcs[self.entry_func as usize].fn_ty;
-        let entry_ptr_ty = self.ptr(entry_fn_ty, 0);
         let _ = self.metadata_ty();
         let _ = self.label_ty();
 
@@ -482,7 +512,6 @@ impl AirModule {
         let c16 = self.c_i32(16);
         let c31 = self.c_i32(31);
         let c128 = self.c_i32(128);
-        let cwg = self.c_u32(max_work_group_size.max(1));
 
         let mut flags = Vec::with_capacity(8);
         for (beh, name, val) in [
@@ -517,14 +546,23 @@ impl AirModule {
         let lang_ver = self.md_node(vec![Some(metal_s), Some(mv3), Some(mv2), Some(mv0)]);
         self.named_md("air.language_version", vec![lang_ver]);
 
+        let stage_md = self.md_node(entry_md_ops);
+        self.named_md(named_key, vec![stage_md]);
+    }
+
+    /// Emits standard AIR 2.7 module flags, version, language version, ident, and kernel metadata.
+    pub fn finish_kernel_metadata(&mut self, max_work_group_size: u32, args_md: Vec<u32>) {
+        let i32_ty = self.i32();
+        let entry_fn_ty = self.funcs[self.entry_func as usize].fn_ty;
+        let entry_ptr_ty = self.ptr(entry_fn_ty, 0);
+        let cwg = self.c_u32(max_work_group_size.max(1));
         let empty = self.md_node(vec![]);
         let entry_md = self.md_val(entry_ptr_ty, V::Func(self.entry_func));
         let args_node = self.md_node(args_md.into_iter().map(Some).collect());
         let wg_s = self.md_str("air.max_work_group_size");
         let wg_v = self.md_val(i32_ty, cwg);
         let wg_node = self.md_node(vec![Some(wg_s), Some(wg_v)]);
-        let kernel = self.md_node(vec![Some(entry_md), Some(empty), Some(args_node), Some(wg_node)]);
-        self.named_md("air.kernel", vec![kernel]);
+        self.finish_stage_metadata("air.kernel", vec![Some(entry_md), Some(empty), Some(args_node), Some(wg_node)]);
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -589,12 +627,19 @@ impl AirModule {
 
         // PARAMATTR_GROUP_BLOCK (10) & PARAMATTR_BLOCK (9)
         // LLVM VERSION=2 enum IDs (verified via llvm-as + llvm-bcanalyzer):
-        //   18 = nounwind, 43 = convergent.
-        // Group 1 = { nounwind }, Group 2 = { convergent nounwind }.
+        //   18 = nounwind, 20 = readnone, 21 = readonly, 43 = convergent, 45 = argmemonly.
+        // Group 1 = { nounwind }
+        // Group 2 = { convergent nounwind }
+        // Group 3 = { nounwind readnone }
+        // Group 4 = { argmemonly nounwind readonly }
+        // Group 5 = { argmemonly convergent nounwind readonly }
         w.enter(10, 3);
         for (id, attrs) in [
             (1u64, &[18u64][..]),
             (2u64, &[43u64, 18u64][..]),
+            (3u64, &[18u64, 20u64][..]),
+            (4u64, &[45u64, 18u64, 21u64][..]),
+            (5u64, &[45u64, 43u64, 18u64, 21u64][..]),
         ] {
             let mut rec = vec![id, 0xFFFF_FFFF];
             for &a in attrs {
@@ -607,6 +652,9 @@ impl AirModule {
         w.enter(9, 3);
         w.record(2, &[1]);
         w.record(2, &[2]);
+        w.record(2, &[3]);
+        w.record(2, &[4]);
+        w.record(2, &[5]);
         w.exit();
 
         // TYPE_BLOCK (17)
@@ -667,7 +715,7 @@ impl AirModule {
 
         // FUNCTION (8) in VERSION=2: 21 operands [strtab_off, strtab_len, fn_ty, cc, isproto, linkage, paramattr, align, sec, vis, gc, unnamed_addr, ...]
         for (f, &(off, len)) in self.funcs.iter().zip(&f_spans) {
-            let attr = f.param_attr.min(2);
+            let attr = f.param_attr.min(5);
             w.record(
                 8,
                 &[
@@ -768,6 +816,9 @@ impl AirModule {
                         w.record(7, &[rel(*vec), rel(*elt), rel(*idx)])
                     }
                     Op::ExtractValue { agg, idx } => w.record(26, &[rel(*agg), u64::from(*idx)]),
+                    Op::InsertValue { agg, elt, idx } => {
+                        w.record(27, &[rel(*agg), rel(*elt), u64::from(*idx)])
+                    }
                     Op::Cmp { pred, a, b } => w.record(28, &[rel(*a), rel(*b), u64::from(*pred)]),
                     Op::Select { cond, t, f } => w.record(29, &[rel(*t), rel(*f), rel(*cond)]),
                     Op::Gep { inbounds, pointee, ptr, indices } => {
@@ -861,6 +912,11 @@ impl AirModule {
             }
             match b.term.expect("AIR block missing terminator") {
                 Term::Ret => w.record(10, &[]),
+                Term::RetVal(v) => {
+                    let a = abs(v);
+                    assert!(a < cur_id, "forward ret ref in AIR ({a} >= {cur_id})");
+                    w.record(10, &[u64::from(cur_id - a)]);
+                }
                 Term::Br(t) => w.record(11, &[t as u64]),
                 Term::CondBr(c, t, f) => {
                     let a = abs(c);
