@@ -14,14 +14,22 @@ pub mod metallib;
 
 pub use metallib::HAIR_MAGIC;
 
+/// Root descriptor kind for collision-free lookup inside `top_level_global_ab`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RootKind {
+    Srv,
+    Uav,
+    Cbv,
+}
+
 /// Exact byte offset inside `top_level_global_ab` (`buffer(2)`) for a root
 /// parameter bound to a compute shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopAbSlot {
     /// Root constants (`b0, space 0`), always starting at offset 0.
     UserData { dwords: u32 },
-    /// Root descriptor pointer (`ptr addrspace(1)`) for `(space, register, is_uav)`.
-    RootPtr { space: u32, register: u32, byte_offset: u32 },
+    /// Root descriptor pointer (`ptr addrspace(1)`) for `(kind, space, register)`.
+    RootPtr { kind: RootKind, space: u32, register: u32, byte_offset: u32 },
 }
 
 /// Attempts to lower a post-opt compute `bitcode::Module` directly into a
@@ -52,11 +60,12 @@ pub(crate) fn canonical_compute_top_ab(
         slots.push(TopAbSlot::UserData { dwords: user_data_dwords });
         off = user_data_dwords.saturating_mul(4);
     }
-    let mut push_ptr = |space: u32, reg: u32| {
+    let mut push_ptr = |kind: RootKind, space: u32, reg: u32| {
         if !off.is_multiple_of(8) {
             off = off.next_multiple_of(8);
         }
         slots.push(TopAbSlot::RootPtr {
+            kind,
             space,
             register: reg,
             byte_offset: off,
@@ -64,13 +73,13 @@ pub(crate) fn canonical_compute_top_ab(
         off += 8;
     };
     for &r in root_cbvs {
-        push_ptr(crate::emit::ROOT_CBV_SPACE, u32::from(r));
+        push_ptr(RootKind::Cbv, crate::emit::ROOT_CBV_SPACE, u32::from(r));
     }
     for &r in root_srvs {
-        push_ptr(crate::emit::ROOT_CBV_SPACE, u32::from(r));
+        push_ptr(RootKind::Srv, crate::emit::ROOT_CBV_SPACE, u32::from(r));
     }
     for &r in root_uavs {
-        push_ptr(crate::emit::ROOT_CBV_SPACE, u32::from(r));
+        push_ptr(RootKind::Uav, crate::emit::ROOT_CBV_SPACE, u32::from(r));
     }
     slots
 }

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::TopAbSlot;
+use super::{RootKind, TopAbSlot};
 use super::bitcode::{AirModule, BinOp, CastOp, Const as AirConst, Op as AirOp, RmwOp, Term as AirTerm, Ty as AirTy, V as AirV};
 use crate::emit::bitcode::{Bin, Cast, Const as DxConst, Module as DxModule, Op as DxOp, Rmw, Term as DxTerm, TypeDef as DxTypeDef, V as DxV};
 
@@ -25,8 +25,8 @@ enum Handle {
     UserData,
     /// Root descriptor pointer in `top_ab` at `byte_offset`.
     RootBuf { byte_offset: u32 },
-    /// Heap-indexed resource (`idx` in AIR `i32`, `kind` from `annotateHandle`).
-    Heap { idx: AirV, kind: u8 },
+    /// Heap-indexed resource (`idx` in AIR `i32`, `kind` and `uav` from `annotateHandle`).
+    Heap { idx: AirV, kind: u8, uav: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -57,11 +57,11 @@ pub(crate) fn lower_compute_module(
         return None;
     }
 
-    // Build root pointer byte-offset lookup table `(space, reg) -> offset`.
-    let mut root_ptrs: HashMap<(u32, u32), u32> = HashMap::new();
+    // Build root pointer byte-offset lookup table `(kind, space, reg) -> offset`.
+    let mut root_ptrs: HashMap<(RootKind, u32, u32), u32> = HashMap::new();
     for &slot in top_ab_slots {
-        if let TopAbSlot::RootPtr { space, register, byte_offset } = slot {
-            root_ptrs.insert((space, register), byte_offset);
+        if let TopAbSlot::RootPtr { kind, space, register, byte_offset } = slot {
+            root_ptrs.insert((kind, space, register), byte_offset);
         }
     }
 
@@ -181,7 +181,9 @@ pub(crate) fn lower_compute_module(
 
     let dx_insts = dx.air_insts();
     let dx_funcs = dx.air_funcs();
-    let fast_math = dx.air_fast_math();
+    // Convert DXIL LLVM 3.7 fast-math flag presence into LLVM VERSION=2 bitmask
+    // matching MSC: `reassoc (0x80) | afn (0x40) | contract (0x20) | arcp (0x10) | nsz (0x08) = 0xf8`.
+    let fast_math = if dx.air_fast_math() != 0 { 0xf8 } else { 0 };
     let mut inst_map: Vec<Option<MappedVal>> = vec![None; dx_insts.len()];
 
     let parse_bind_const = |v: DxV| -> Option<(u32, u32, u32)> {
@@ -199,11 +201,14 @@ pub(crate) fn lower_compute_module(
         Some((get_i(elts[3])?, get_i(elts[0])?, get_i(elts[2])?))
     };
 
-    let parse_res_kind = |v: DxV| -> Option<u8> {
+    let parse_res_props = |v: DxV| -> Option<(u8, bool)> {
         let DxV::Const(ci) = v else { return None };
         let (_, DxConst::Aggregate(elts)) = &dx_consts[ci as usize] else { return None };
         match dx_consts[*elts.first()? as usize].1 {
-            DxConst::Int(n) => Some((n as u32 & 0xff) as u8),
+            DxConst::Int(n) => {
+                let w = n as u32;
+                Some(((w & 0xff) as u8, (w & 0x1000) != 0))
+            }
             _ => None,
         }
     };
@@ -446,9 +451,15 @@ pub(crate) fn lower_compute_module(
                             if idx_v != reg && idx_v != 0 {
                                 return None;
                             }
-                            if kind == 2 && space == 0 && reg == 0 {
+                            let rk = match kind {
+                                0 => RootKind::Srv,
+                                1 => RootKind::Uav,
+                                2 => RootKind::Cbv,
+                                _ => return None,
+                            };
+                            if rk == RootKind::Cbv && space == 0 && reg == 0 {
                                 MappedVal::Handle(Handle::UserData)
-                            } else if let Some(&byte_offset) = root_ptrs.get(&(space, reg)) {
+                            } else if let Some(&byte_offset) = root_ptrs.get(&(rk, space, reg)) {
                                 MappedVal::Handle(Handle::RootBuf { byte_offset })
                             } else {
                                 return None;
@@ -461,7 +472,7 @@ pub(crate) fn lower_compute_module(
                                 return None;
                             }
                             let idx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(1)?)?;
-                            MappedVal::Handle(Handle::Heap { idx, kind: 0 })
+                            MappedVal::Handle(Handle::Heap { idx, kind: 0, uav: false })
                         }
                         // annotateHandle(216, handle, props)
                         ("dx.op.annotateHandle", 216) => {
@@ -470,8 +481,10 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
-                            if let Handle::Heap { ref mut kind, .. } = h {
-                                *kind = parse_res_kind(*args.get(2)?)?;
+                            if let Handle::Heap { ref mut kind, ref mut uav, .. } = h {
+                                let (k, u) = parse_res_props(*args.get(2)?)?;
+                                *kind = k;
+                                *uav = u;
                             }
                             MappedVal::Handle(h)
                         }
@@ -527,6 +540,9 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
+                            if !matches!(h, Handle::RootBuf { .. } | Handle::Heap { kind: 11 | 12, .. }) {
+                                return None;
+                            }
                             let is_f32 = n.ends_with(".f32");
                             let idx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(2)?)?;
                             let elem_off = args.get(3).copied()?;
@@ -565,6 +581,9 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
+                            if !matches!(h, Handle::RootBuf { .. } | Handle::Heap { kind: 11 | 12, .. }) {
+                                return None;
+                            }
                             let is_f32 = n.ends_with(".f32");
                             let idx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(2)?)?;
                             let elem_off = args.get(3).copied()?;
@@ -600,6 +619,9 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
+                            if !matches!(h, Handle::RootBuf { .. } | Handle::Heap { kind: 11, .. }) {
+                                return None;
+                            }
                             let atom_op = const_u32(*args.get(2)?)?;
                             // Only handle raw buffer (c1 and c2 undef).
                             if !matches!(args.get(4), Some(DxV::Const(ci)) if matches!(dx_consts[*ci as usize].1, DxConst::Undef)) {
@@ -625,12 +647,13 @@ pub(crate) fn lower_compute_module(
                             let p_i8 = air.emit(ab, i8_p1, AirOp::Gep { inbounds: false, pointee: i8_ty, ptr: ptr_b, indices: vec![off64] });
                             let p_i32 = air.emit(ab, i32_p1, AirOp::Cast { op: CastOp::Bitcast, v: p_i8 });
                             let c0 = air.c_i32(0); // memory_order_relaxed
-                            let c1 = air.c_i32(1); // thread_scope_device
-                            let f = air.c_i1(false);
+                            let c2 = air.c_i32(2); // device scope (matches MSC)
+                            let t = air.c_i1(true); // volatile/device-visible (matches MSC)
                             let fn_id = air.declare_fn(air_name, i32_ty, vec![i32_p1, i32_ty, i32_ty, i32_ty, i1_ty], 0);
-                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![p_i32, val, c0, c1, f] }))
+                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![p_i32, val, c0, c2, t] }))
                         }
-                        // barrier(80, mode)
+                        // barrier(80, mode): bit 1 = SyncThreadGroup, bit 2 = UAVFenceGlobal,
+                        // bit 4 = UAVFenceThreadGroup, bit 8 = TGSMFence.
                         ("dx.op.barrier", 80) => {
                             let mode = const_u32(*args.get(1)?)?;
                             let c0 = air.c_i32(0);
@@ -638,14 +661,20 @@ pub(crate) fn lower_compute_module(
                             let c2 = air.c_i32(2);
                             let c3 = air.c_i32(3);
                             let c4 = air.c_i32(4);
+                            let c5 = air.c_i32(5);
                             let c7 = air.c_i32(7);
                             if (mode & 2) != 0 {
                                 let fence = air.declare_fn("air.atomic.fence", void_ty, vec![i32_ty, i32_ty, i32_ty], 2);
                                 air.emit(ab, void_ty, AirOp::Call { func: fence, args: vec![c7, c4, c3] });
+                            } else if (mode & 4) != 0 {
+                                let fence = air.declare_fn("air.atomic.fence", void_ty, vec![i32_ty, i32_ty, i32_ty], 2);
+                                air.emit(ab, void_ty, AirOp::Call { func: fence, args: vec![c5, c4, c3] });
                             }
-                            let wg = air.declare_fn("air.wg.barrier", void_ty, vec![i32_ty, i32_ty], 2);
-                            let mem_flags = if (mode & 8) != 0 { c2 } else { c0 };
-                            air.emit(ab, void_ty, AirOp::Call { func: wg, args: vec![mem_flags, c1] });
+                            if (mode & 1) != 0 {
+                                let wg = air.declare_fn("air.wg.barrier", void_ty, vec![i32_ty, i32_ty], 2);
+                                let mem_flags = if (mode & 8) != 0 { c2 } else { c0 };
+                                air.emit(ab, void_ty, AirOp::Call { func: wg, args: vec![mem_flags, c1] });
+                            }
                             MappedVal::Val(c0)
                         }
                         // textureLoad(66, handle, mip, c0, c1, c2, o0, o1, o2) for 2D textures
@@ -655,10 +684,23 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
-                            let Handle::Heap { kind: 2, .. } = h else { return None };
+                            let Handle::Heap { kind: 2, uav, .. } = h else { return None };
+                            // Bail on 2D-array slice coord (`c2`) or texel offsets (`o0..o2`) in Tier 1.
+                            for arg_idx in 5..9 {
+                                if let Some(DxV::Const(ci)) = args.get(arg_idx) {
+                                    if !matches!(dx_consts[*ci as usize].1, DxConst::Undef) {
+                                        return None;
+                                    }
+                                } else if args.get(arg_idx).is_some() {
+                                    return None;
+                                }
+                            }
                             let is_i32 = n.ends_with(".i32");
                             let tex = resolve_tex_ptr(&mut air, ab, h, false)?;
-                            let mip = val_of(&mut air, &mut const_cache, &inst_map, *args.get(2)?)?;
+                            let mip = match args.get(2).copied()? {
+                                DxV::Const(ci) if matches!(dx_consts[ci as usize].1, DxConst::Undef) => air.c_i32(0),
+                                other => val_of(&mut air, &mut const_cache, &inst_map, other)?,
+                            };
                             let cx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(3)?)?;
                             let cy = val_of(&mut air, &mut const_cache, &inst_map, *args.get(4)?)?;
                             let c0 = air.c_i32(0);
@@ -671,8 +713,9 @@ pub(crate) fn lower_compute_module(
                             } else {
                                 ("air.read_texture_2d.v4f32", read_f32_ret, v4f32_ty, f32_ty)
                             };
+                            let acc = air.c_i32(if uav { 3 } else { 0 });
                             let fn_id = air.declare_fn(air_name, rty, vec![tex2d_p, v2i32_ty, i32_ty, i32_ty], 1);
-                            let res = air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tex, coord, mip, c0] });
+                            let res = air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tex, coord, mip, acc] });
                             let vec4 = air.emit(ab, vty, AirOp::ExtractValue { agg: res, idx: 0 });
                             let mut fields = Vec::with_capacity(5);
                             for k in 0..4i32 {
@@ -690,6 +733,13 @@ pub(crate) fn lower_compute_module(
                                 _ => return None,
                             };
                             let Handle::Heap { kind: 2, .. } = h else { return None };
+                            if let Some(DxV::Const(ci)) = args.get(4) {
+                                if !matches!(dx_consts[*ci as usize].1, DxConst::Undef) {
+                                    return None;
+                                }
+                            } else if args.get(4).is_some() {
+                                return None;
+                            }
                             let is_i32 = n.ends_with(".i32");
                             let tex = resolve_tex_ptr(&mut air, ab, h, false)?;
                             let cx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(2)?)?;
@@ -710,8 +760,9 @@ pub(crate) fn lower_compute_module(
                                 let ck = air.c_i32(k as i32);
                                 val_vec = air.emit(ab, vty, AirOp::InsertElement { vec: val_vec, elt: vk, idx: ck });
                             }
+                            let c3 = air.c_i32(3); // read_write access flag (matches MSC)
                             let fn_id = air.declare_fn(air_name, void_ty, vec![tex2d_p, v2i32_ty, vty, i32_ty, i32_ty], 1);
-                            air.emit(ab, void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c0] });
+                            air.emit(ab, void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c3] });
                             MappedVal::Val(c0)
                         }
                         // bufferLoad(68, handle, index, undef) for typed 1D texture buffer
@@ -721,7 +772,7 @@ pub(crate) fn lower_compute_module(
                                 MappedVal::Handle(h) => *h,
                                 _ => return None,
                             };
-                            let Handle::Heap { kind: 10, .. } = h else { return None };
+                            let Handle::Heap { kind: 10, uav, .. } = h else { return None };
                             let is_i32 = n.ends_with(".i32");
                             let tbuf = resolve_tex_ptr(&mut air, ab, h, true)?;
                             let idx = val_of(&mut air, &mut const_cache, &inst_map, *args.get(2)?)?;
@@ -731,8 +782,9 @@ pub(crate) fn lower_compute_module(
                             } else {
                                 ("air.read_texture_buffer_1d.v4f32", read_f32_ret, v4f32_ty, f32_ty)
                             };
+                            let acc = air.c_i32(if uav { 3 } else { 0 });
                             let fn_id = air.declare_fn(air_name, rty, vec![tbuf_p, i32_ty, i32_ty], 1);
-                            let res = air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tbuf, idx, c0] });
+                            let res = air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tbuf, idx, acc] });
                             let vec4 = air.emit(ab, vty, AirOp::ExtractValue { agg: res, idx: 0 });
                             let mut fields = Vec::with_capacity(5);
                             for k in 0..4i32 {
@@ -765,8 +817,9 @@ pub(crate) fn lower_compute_module(
                                 let ck = air.c_i32(k as i32);
                                 val_vec = air.emit(ab, vty, AirOp::InsertElement { vec: val_vec, elt: vk, idx: ck });
                             }
+                            let c3 = air.c_i32(3); // read_write access flag (matches MSC)
                             let fn_id = air.declare_fn(air_name, void_ty, vec![tbuf_p, i32_ty, vty, i32_ty], 1);
-                            air.emit(ab, void_ty, AirOp::Call { func: fn_id, args: vec![tbuf, idx, val_vec, c0] });
+                            air.emit(ab, void_ty, AirOp::Call { func: fn_id, args: vec![tbuf, idx, val_vec, c3] });
                             MappedVal::Val(c0)
                         }
                         // unary float math (`dx.op.unary.f32`)
@@ -847,16 +900,28 @@ pub(crate) fn lower_compute_module(
                             MappedVal::Val(air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![a0] }))
                         }
                         ("dx.op.unaryBits.i32", 32) => {
+                            // DXIL FirstbitLo: index of lowest set bit, or -1 (0xffffffff) when x == 0.
                             let a0 = val_of(&mut air, &mut const_cache, &inst_map, *args.get(1)?)?;
-                            let fn_id = air.declare_fn("air.ctz.i32", i32_ty, vec![i32_ty, i1_ty], 0);
+                            let c0 = air.c_i32(0);
+                            let cm1 = air.c_i32(-1);
+                            let is_zero = air.emit(ab, i1_ty, AirOp::Cmp { pred: 32, a: a0, b: c0 }); // ICMP_EQ = 32
+                            let fn_id = air.declare_fn("air.ctz.i32", i32_ty, vec![i32_ty, i1_ty], 1);
                             let f = air.c_i1(false);
-                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![a0, f] }))
+                            let ctz = air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![a0, f] });
+                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Select { cond: is_zero, t: cm1, f: ctz }))
                         }
                         ("dx.op.unaryBits.i32", 33) => {
+                            // DXIL FirstbitHi: index of highest set bit (31 - clz), or -1 when x == 0.
                             let a0 = val_of(&mut air, &mut const_cache, &inst_map, *args.get(1)?)?;
-                            let fn_id = air.declare_fn("air.clz.i32", i32_ty, vec![i32_ty, i1_ty], 0);
+                            let c0 = air.c_i32(0);
+                            let c31 = air.c_i32(31);
+                            let cm1 = air.c_i32(-1);
+                            let is_zero = air.emit(ab, i1_ty, AirOp::Cmp { pred: 32, a: a0, b: c0 }); // ICMP_EQ = 32
+                            let fn_id = air.declare_fn("air.clz.i32", i32_ty, vec![i32_ty, i1_ty], 1);
                             let f = air.c_i1(false);
-                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![a0, f] }))
+                            let clz = air.emit(ab, i32_ty, AirOp::Call { func: fn_id, args: vec![a0, f] });
+                            let pos = air.emit(ab, i32_ty, AirOp::Bin { op: BinOp::Sub, a: c31, b: clz, fast_math: 0 });
+                            MappedVal::Val(air.emit(ab, i32_ty, AirOp::Select { cond: is_zero, t: cm1, f: pos }))
                         }
                         // waveReadLaneFirst (118)
                         ("dx.op.waveReadLaneFirst.i32", 118) => {
@@ -1048,7 +1113,7 @@ mod tests {
 
         let slots = vec![
             TopAbSlot::UserData { dwords: 4 },
-            TopAbSlot::RootPtr { space: 1, register: 0, byte_offset: 16 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 16 },
         ];
         let bc = lower_compute_module(&m, [64, 1, 1], &slots).expect("should lower Tier-1 compute");
         assert_eq!(&bc[0..4], b"BC\xC0\xDE");
@@ -1142,12 +1207,74 @@ mod tests {
 
         let slots = vec![
             TopAbSlot::UserData { dwords: 4 },
-            TopAbSlot::RootPtr { space: 1, register: 0, byte_offset: 16 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 16 },
         ];
         let bc = lower_compute_module(&m, [64, 1, 1], &slots).expect("lower fixture 1");
         let mtlb = super::super::metallib::build_mtlb(&bc, "main");
         let hair = super::super::metallib::wrap_hair("main", [64, 1, 1], &mtlb);
         std::fs::write(dir.join("alu_root_uav.metallib"), &mtlb).unwrap();
         std::fs::write(dir.join("alu_root_uav.hair"), &hair).unwrap();
+
+        // Kernel 2: reads input[tid] from root SRV 0, writes FirstbitLo (32) and FirstbitHi (33) pairs to root UAV 0.
+        let mut m2 = DxModule::default();
+        let i32t = m2.int(32);
+        let i8t = m2.int(8);
+        let i1t = m2.int(1);
+        let bind_t = m2.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let i8p = m2.ptr(i8t);
+        let handle_t = m2.named_struct("dx.types.Handle", vec![i8p]);
+        let res_ret_i32 = m2.named_struct("dx.types.ResRet.i32", vec![i32t, i32t, i32t, i32t, i32t]);
+        let void_t = m2.void();
+        let bb = m2.new_block();
+        let mk_h_ty = m2.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let mk_h = m2.function("dx.op.createHandleFromBinding", mk_h_ty, Some(Attr::ReadNone), false);
+        let tid_ty = m2.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m2.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let ld_ty = m2.func_ty(res_ret_i32, vec![i32t, handle_t, i32t, i32t, i8t, i32t]);
+        let ld_f = m2.function("dx.op.rawBufferLoad.i32", ld_ty, Some(Attr::ReadOnly), false);
+        let ub_ty = m2.func_ty(i32t, vec![i32t, i32t]);
+        let ub_f = m2.function("dx.op.unaryBits.i32", ub_ty, Some(Attr::ReadNone), false);
+        let st_ty = m2.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let st_f = m2.function("dx.op.rawBufferStore.i32", st_ty, Some(Attr::NoUnwind), false);
+        let bar_ty = m2.func_ty(void_t, vec![i32t, i32t]);
+        let bar_f = m2.function("dx.op.barrier", bar_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m2.i32(0);
+        let c1 = m2.i32(1);
+        let c4 = m2.i32(4);
+        let c8 = m2.i32(8);
+        let c32 = m2.i32(32);
+        let c33 = m2.i32(33);
+        let c80 = m2.i32(80);
+        let c93 = m2.i32(93);
+        let c139 = m2.i32(139);
+        let c140 = m2.i32(140);
+        let c217 = m2.i32(217);
+        let c0_i8 = m2.i8(0);
+        let c1_i8 = m2.i8(1);
+        let c3_i8 = m2.i8(3);
+        let f = m2.bool(false);
+        let iu = m2.undef(i32t);
+        let srv_bind = m2.aggregate(bind_t, &[c0, c0, c1, c0_i8]);
+        let uav_bind = m2.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_srv = m2.call(bb, mk_h, vec![c217, srv_bind, c0, f]);
+        let h_uav = m2.call(bb, mk_h, vec![c217, uav_bind, c0, f]);
+        let tid = m2.call(bb, tid_f, vec![c93, c0]);
+        let in_off = m2.bin(bb, Bin::Mul, tid, c4);
+        let ld = m2.call(bb, ld_f, vec![c139, h_srv, in_off, iu, c1_i8, c4]);
+        let val = m2.extract(bb, ld, 0);
+        let flo = m2.call(bb, ub_f, vec![c32, val]);
+        let fhi = m2.call(bb, ub_f, vec![c33, val]);
+        let _ = m2.call(bb, bar_f, vec![c80, c1]);
+        let out_off = m2.bin(bb, Bin::Mul, tid, c8);
+        let _ = m2.call(bb, st_f, vec![c140, h_uav, out_off, iu, flo, fhi, iu, iu, c3_i8, c4]);
+        m2.terminate(bb, Term::Ret);
+        let slots2 = vec![
+            TopAbSlot::RootPtr { kind: RootKind::Srv, space: 1, register: 0, byte_offset: 0 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 8 },
+        ];
+        let bc2 = lower_compute_module(&m2, [8, 1, 1], &slots2).expect("lower fixture 2 (firstbit+barrier)");
+        let mtlb2 = super::super::metallib::build_mtlb(&bc2, "main");
+        std::fs::write(dir.join("firstbit_check.metallib"), &mtlb2).unwrap();
     }
 }

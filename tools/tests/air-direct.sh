@@ -112,6 +112,42 @@ if #available(macOS 26.0, *) {
     precondition(m4Bytes > 0, "MTL4 archive output was empty")
     print("air-direct: MTL4 serializeAsArchiveAndFlush OK (\(m4Bytes) B)")
 }
+
+// 5. Verify FirstbitLo (32), FirstbitHi (33), convergent barrier, and SRV/UAV root_ptr kind separation.
+let fbURL = URL(fileURLWithPath: dir).appendingPathComponent("firstbit_check.metallib")
+let fbData = try Data(contentsOf: fbURL)
+let fbLib = try device.makeLibrary(data: fbData.withUnsafeBytes { DispatchData(bytes: $0) })
+let fbFn = fbLib.makeFunction(name: "main")!
+let fbPso = try device.makeComputePipelineState(function: fbFn)
+let inputs: [UInt32] = [0, 1, 2, 0x8000_0000, 0x0010_0100, 0x0000_0080, 0xffff_ffff, 0x0000_0010]
+let inBuf = device.makeBuffer(bytes: inputs, length: inputs.count * 4, options: .storageModeShared)!
+let resBuf = device.makeBuffer(length: inputs.count * 8, options: .storageModeShared)!
+let fbTop = device.makeBuffer(length: 16, options: .storageModeShared)!
+fbTop.contents().storeBytes(of: inBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
+fbTop.contents().storeBytes(of: resBuf.gpuAddress, toByteOffset: 8, as: UInt64.self)
+let fbCb = queue.makeCommandBuffer()!
+let fbEnc = fbCb.makeComputeCommandEncoder()!
+fbEnc.setComputePipelineState(fbPso)
+fbEnc.setBuffer(dummyHeap, offset: 0, index: 0)
+fbEnc.setBuffer(dummyHeap, offset: 0, index: 1)
+fbEnc.setBuffer(fbTop, offset: 0, index: 2)
+fbEnc.useResource(inBuf, usage: .read)
+fbEnc.useResource(resBuf, usage: .write)
+fbEnc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                           threadsPerThreadgroup: MTLSize(width: inputs.count, height: 1, depth: 1))
+fbEnc.endEncoding()
+fbCb.commit()
+fbCb.waitUntilCompleted()
+precondition(fbCb.status == .completed, "firstbit GPU cb failed: \(String(describing: fbCb.error))")
+let fbPtr = resBuf.contents().bindMemory(to: Int32.self, capacity: inputs.count * 2)
+for i in 0..<inputs.count {
+    let x = inputs[i]
+    let expLo: Int32 = x == 0 ? -1 : Int32(x.trailingZeroBitCount)
+    let expHi: Int32 = x == 0 ? -1 : Int32(31 - x.leadingZeroBitCount)
+    precondition(fbPtr[i * 2] == expLo && fbPtr[i * 2 + 1] == expHi,
+                 "firstbit[\(i)] x=\(String(x, radix: 16)): got (\(fbPtr[i*2]), \(fbPtr[i*2+1])), expected (\(expLo), \(expHi))")
+}
+print("air-direct: firstbit_check PASS (8/8 bit-exact incl. 0 -> -1, 0x80000000 -> 31, SRV/UAV t0/u0 distinct)")
 SWIFT
 
 swift "$tmp/check.swift" "$tmp"

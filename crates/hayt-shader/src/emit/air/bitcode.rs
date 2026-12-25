@@ -510,17 +510,16 @@ impl AirModule {
         w.record(1, &[2]); // VERSION = 2
 
         // PARAMATTR_GROUP_BLOCK (10) & PARAMATTR_BLOCK (9)
-        // Groups: 1 = nounwind memory(none), 2 = convergent nounwind, 3 = nounwind memory(argmem: read), 4 = nounwind memory(argmem: write)
+        // LLVM VERSION=2 enum IDs (verified via llvm-as + llvm-bcanalyzer):
+        //   18 = nounwind, 43 = convergent.
+        // Group 1 = { nounwind }, Group 2 = { convergent nounwind }.
         w.enter(10, 3);
         for (id, attrs) in [
-            (1u64, &[18u64, 0, 52][..]),   // nounwind + memory? Wait: use safe universal nounwind (18) + convergent (52=readnone? keep minimal!)
-            (2u64, &[18u64]),              // nounwind
+            (1u64, &[18u64][..]),
+            (2u64, &[43u64, 18u64][..]),
         ] {
             let mut rec = vec![id, 0xFFFF_FFFF];
             for &a in attrs {
-                if a == 0 {
-                    continue;
-                }
                 rec.push(0);
                 rec.push(a);
             }
@@ -590,7 +589,7 @@ impl AirModule {
 
         // FUNCTION (8) in VERSION=2: 21 operands [strtab_off, strtab_len, fn_ty, cc, isproto, linkage, paramattr, align, sec, vis, gc, unnamed_addr, ...]
         for (f, &(off, len)) in self.funcs.iter().zip(&f_spans) {
-            let attr = if f.param_attr != 0 { 2 } else { 0 };
+            let attr = f.param_attr.min(2);
             w.record(
                 8,
                 &[
