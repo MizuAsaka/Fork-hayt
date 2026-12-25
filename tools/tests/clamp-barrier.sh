@@ -106,6 +106,20 @@ static struct new_buffer_args buffer(u64 len)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
+        id<MTLDevice> probe = MTLCreateSystemDefaultDevice();
+        if (!probe || ![probe supportsFamily:MTLGPUFamilyApple7]) {
+            puts("clamp-barrier: no Apple Silicon Metal device (paravirtual/headless); skipping");
+            return 0;
+        }
+        if (@available(macOS 26.0, *)) {
+            if (![probe newMTL4CommandQueue]) {
+                puts("clamp-barrier: Metal 4 unavailable on this host; skipping");
+                return 0;
+            }
+        } else {
+            puts("clamp-barrier: macOS 26+ required for Metal 4; skipping");
+            return 0;
+        }
         void *lib = argc == 2 ? dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) : NULL;
         calls = lib ? dlsym(lib, "__wine_unix_call_funcs") : NULL;
         if (!calls) { fprintf(stderr, "no bridge: %s\n", dlerror()); return 2; }
@@ -186,6 +200,10 @@ for on in 0 1; do
         echo "clamp-barrier.sh: failed with HAYT_MTL4_CLAMP_BARRIER=$on" >&2
         exit 1
     }
+    if grep -q 'skipping' "$TMP/log"; then
+        cat "$TMP/log"
+        exit 0
+    fi
     grep -q 'Metal 4 command path active' "$TMP/log"
     if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/log"; then
         cat "$TMP/log"
