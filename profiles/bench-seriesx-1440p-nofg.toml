@@ -12,5 +12,5 @@ lighting = "1"
 frame_rate = 120
 
 [experimental_overrides]
-HAYT_SHADER_CLEAN_PASSES = "223"
+HAYT_SHADER_CLEAN_PASSES = "991"
 HAYT_METAL_STATS = "1"

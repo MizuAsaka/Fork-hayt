@@ -24,6 +24,7 @@ use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source, USER
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
 mod barriers;
+mod class_range;
 mod atomics;
 mod buffer;
 mod bvh;

@@ -324,7 +324,7 @@ mod deltas;
 mod rect;
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
-pub use rect::{rectangle_gs, right_angle};
+pub use rect::{CONSERVATIVE_MARGIN, Culled, conservative_gs, only_flat_inputs, rectangle_gs, right_angle};
 #[cfg(all(test, windows))]
 mod memory_tests;
 #[cfg(test)]
@@ -1148,7 +1148,13 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// Branches round a few instructions that may as well run.
+    pub const FLAT: u32 = super::bitcode::opt::FLAT;
+    /// Ways that join only to part again on the same condition.
+    pub const JOIN: u32 = super::bitcode::opt::JOIN;
+    /// Every pass there is, those only run when named included.
+    pub const MODULE: u32 = super::bitcode::opt::MODULE;
+    /// The passes a program gets when none are named.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 

@@ -1828,6 +1828,17 @@ impl<'a> Lower<'a> {
                     self.lane_bits_for(inst, r);
                     return Ok(());
                 }
+                if !f16
+                    && self.x.mac.native_metal
+                    && let Some((p, least)) = self.s.m.int_value(mask).and_then(super::class_range::class_range)
+                {
+                    let abs = self.s.m.i32(0x7fff_ffff);
+                    let mag = self.s.m.bin(c, Bin::And, x, abs);
+                    let least = self.s.m.i32(least);
+                    let r = self.s.m.cmp(c, p, mag, least);
+                    self.lane_bits_for(inst, r);
+                    return Ok(());
+                }
                 let k = |l: &mut Self, v: u32| l.s.m.i32(v);
                 let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
                     (10, 15, 0x1F, 0x03FF, 0x0200)

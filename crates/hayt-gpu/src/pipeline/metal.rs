@@ -80,6 +80,10 @@ pub(crate) struct MetalPipeline {
     /// A pipeline with a geometry program: its draw sizes. Its vertex
     /// program's arguments go to the object stage.
     pub(crate) geometry: Option<GeometrySizes>,
+    /// `HAYT_CONSERVATIVE_GRID`: the geometry program stands in for conservative rasterization
+    /// ([`conservative_grid`]). The same pipeline without it, for draws that are no triangle lists
+    /// or run in a pass without the grid's layers.
+    pub(crate) grid_plain: Option<Arc<SharedRender>>,
     /// The title's vertex buffer slots its input layout reads (bit per slot).
     pub(crate) vertex_slots: u32,
     /// Per-vertex input elements `(slot, byte_offset, dxgi_format)` when this
@@ -120,7 +124,7 @@ fn bury_handle(h: Handle) {
 /// that draw with it: released (once no list names it) when the last of
 /// them goes.
 pub(crate) struct SharedRender {
-    handle: Handle,
+    pub(crate) handle: Handle,
     /// A mesh or geometry program's thread-group sizes.
     threads: [u64; 3],
     /// What a render pipeline is made of again for other target formats.
@@ -634,6 +638,54 @@ fn static_glass(mesh: &str, pixel: &str, color: u64, blend: u64) -> bool {
     mesh == STATIC_GLASS_MESH && pixel == STATIC_GLASS_PIXEL && color == 115 && blend == 0x788843c3
 }
 
+/// `HAYT_CONSERVATIVE_GRID=1`: programs that bin volumes into a grid get every cell a volume touches.
+///
+/// The title draws a box for each light and fog volume into its view-space grids, one pixel a cell (35x20
+/// at 1120x624), with conservative rasterization and no target: the pixel program tests its cell against the
+/// volume and sets the volume's bit in the cell's mask. Apple GPUs lack conservative rasterization, so a
+/// cell whose centre a box missed never ran, dropping the volume from the entire 32x32-pixel cell.
+///
+/// Such pipelines (conservative, a triangle vertex program without an input layout, no colour, depth or
+/// stencil target, and a pixel program whose inputs are all flat) draw through
+/// [`hayt_shader::emit::conservative_gs`]. Read once.
+fn conservative_grid_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("HAYT_CONSERVATIVE_GRID"))
+}
+
+/// The layers a grid is drawn in (`HAYT_CONSERVATIVE_GRID_LAYERS`, a power of two up to 64; 8 unless set,
+/// 1 for a single layer). A grid is roughly a tile or two on Apple Silicon, so spreading volumes across
+/// layers distributes the pass across more GPU cores.
+pub(crate) fn grid_layers() -> u32 {
+    static LAYERS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LAYERS.get_or_init(|| {
+        let asked = std::env::var("HAYT_CONSERVATIVE_GRID_LAYERS").ok().and_then(|v| v.trim().parse::<u32>().ok());
+        if conservative_grid_on() {
+            asked.filter(|n| n.is_power_of_two() && *n <= 64).unwrap_or(8)
+        } else {
+            1
+        }
+    })
+}
+
+/// Whether a pipeline with rasterizer state `r` and targets `t` draws volumes into a grid: conservative
+/// triangles of a vertex program without an input layout, and no target.
+fn volume_draw(r: &D3D12_RASTERIZER_DESC, t: &RenderTargets, vertex: bool, inputs: usize) -> bool {
+    r.ConservativeRaster.0 != 0
+        && r.FillMode != D3D12_FILL_MODE_WIREFRAME
+        && vertex
+        && inputs == 0
+        && t.topology == 3
+        && t.colors.iter().all(|&c| c == 0)
+        && t.depth == 0
+        && t.stencil == 0
+}
+
+/// [`volume_draw`] with a pixel program that runs identically over the grid's rectangles.
+fn conservative_grid(r: &D3D12_RASTERIZER_DESC, t: &RenderTargets, vertex: bool, inputs: usize, pixel: Option<&[u8]>) -> bool {
+    volume_draw(r, t, vertex, inputs) && pixel.is_some_and(hayt_shader::emit::only_flat_inputs)
+}
+
 /// `HAYT_WIRE_OVERLAY` (Windows side: the module that draws the overlay).
 fn wire_overlay_on() -> bool {
     #[cfg(windows)]
@@ -856,6 +908,7 @@ impl MetalPipeline {
                     plans: stages.iter().map(|_| Default::default()).collect(),
                     stages,
                     geometry: None,
+                    grid_plain: None,
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
                     static_samplers: compute_samplers,
@@ -906,6 +959,28 @@ impl MetalPipeline {
             Ok(t) => t,
             Err(why) => return refuse(2, why, shaders),
         };
+        // `HAYT_CONSERVATIVE_GRID`: the geometry shader that covers every cell a volume touches.
+        let grid = geometry.is_none()
+            && conservative_grid_on()
+            && conservative_grid(
+                &g.rasterizer,
+                &targets,
+                stages[0].1 == Visibility::Vertex,
+                inputs.len(),
+                host.get(1).map(|(ps, _)| ps.dxil.as_slice()),
+            );
+        let geometry = if grid {
+            let culled = match raster.cull {
+                1 => hayt_shader::emit::Culled::Front,
+                2 => hayt_shader::emit::Culled::Back,
+                _ => hayt_shader::emit::Culled::None,
+            };
+            hayt_shader::emit::conservative_gs(&host[0].0.dxil, culled, raster.winding == 1, grid_layers())
+                .inspect_err(|e| tracing::warn!(error = %e, ?shaders, "HAYT_CONSERVATIVE_GRID: no geometry shader; drawn as before"))
+                .ok()
+        } else {
+            geometry
+        };
         let containers: Option<Vec<Vec<u8>>> = host.iter().map(|&(s, v)| container(s, v).ok()).collect();
         let Some(containers) = containers else {
             return refuse(2, "container", shaders);
@@ -934,9 +1009,10 @@ impl MetalPipeline {
         } else {
             None
         };
-        let geometry_bytes = geometry.clone();
+        let mut has_geometry = geometry.is_some();
+        let mut geometry_bytes = geometry.clone();
         let share = shared_pso();
-        let kind = if geometry.is_some() { 3 } else if is_mesh { 2 } else { 1 };
+        let mut kind = if has_geometry { 3 } else if is_mesh { 2 } else { 1 };
         let make_vsrc = || VariantSource {
             containers: containers.clone(),
             glass: glass.clone(),
@@ -962,6 +1038,43 @@ impl MetalPipeline {
             }
             None => render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc),
         };
+        // Same pipeline without the grid's geometry shader: for draws that are not triangle lists,
+        // passes without the grid's layers, and fallback if Metal refuses the geometry pipeline.
+        let mut grid_plain = None;
+        let result = if grid && has_geometry {
+            let make_plain_vsrc = || VariantSource {
+                containers: containers.clone(),
+                glass: glass.clone(),
+                geometry: None,
+                mesh: false,
+                targets,
+                inputs: inputs.clone(),
+            };
+            match (result, render_shared(m, share, Program::Vertex(&containers[0]), fragment, &targets, &inputs, make_plain_vsrc)) {
+                (Ok((r, s)), Ok((plain, _))) => {
+                    grid_plain = Some(plain);
+                    tracing::info!(?shaders, cull = raster.cull, layers = grid_layers(), "HAYT_CONSERVATIVE_GRID: draws into every cell its volumes touch");
+                    Ok((r, s))
+                }
+                (Err(e), Ok((plain, s))) => {
+                    if crate::metal::not_cached() {
+                        return None;
+                    }
+                    tracing::warn!(error = %e, ?shaders, "HAYT_CONSERVATIVE_GRID: refused; drawn as before");
+                    has_geometry = false;
+                    geometry_bytes = None;
+                    kind = 1;
+                    Ok((plain, s))
+                }
+                (made, Err(e)) => {
+                    drop(made);
+                    Err(e)
+                }
+            }
+        } else {
+            result
+        };
+        let _ = geometry_bytes;
         let (render, shared) = match result {
             Ok((render, shared)) => {
                 if shared {
@@ -993,7 +1106,7 @@ impl MetalPipeline {
             s.translated().is_none_or(|t| t.host.memory_writes || t.host.heap_writes || !t.host.root_uavs.is_empty())
         });
         let raster = Raster { scene_wire: raster.scene_wire && !writes, ..raster };
-        let overlay_src = (raster.scene_wire && wire_overlay_on() && geometry.is_none() && inputs.is_empty() && !prebuild)
+        let overlay_src = (raster.scene_wire && wire_overlay_on() && !has_geometry && inputs.is_empty() && !prebuild)
             .then(|| Box::new(OverlaySrc { first: containers[0].clone(), mesh: is_mesh, topology: targets.topology }));
         let handle = render.handle;
         let threads = render.threads;
@@ -1015,7 +1128,8 @@ impl MetalPipeline {
             #[cfg(windows)]
             plans: stages.iter().map(|_| Default::default()).collect(),
             stages,
-            geometry: geometry.map(|_| threads),
+            geometry: has_geometry.then_some(threads),
+            grid_plain,
             vertex_slots,
             rect_inputs,
             static_samplers,
@@ -1145,6 +1259,30 @@ mod tests {
         assert_eq!((r.cull, r.winding, r.clip), (0, 1, 0));
         // D3D12's default blend: one, zero, add, every channel.
         assert_eq!(t.blend[0], blend_word(false, [1, 0, 0], [1, 0, 0], 15));
+    }
+
+    #[test]
+    fn only_conservative_draws_without_targets_bin_volumes() {
+        let mut g = GraphicsState::default();
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        let (t, ..) = graphics(&g).unwrap();
+        let mut r = g.rasterizer;
+        assert!(!conservative_grid(&r, &t, true, 0, Some(b"")), "not conservative");
+        r.ConservativeRaster.0 = 1;
+        assert!(!conservative_grid(&r, &t, true, 0, None), "no pixel program");
+        assert!(!conservative_grid(&r, &t, true, 0, Some(b"")), "inputs not readable");
+        assert!(volume_draw(&r, &t, true, 0));
+        assert!(!volume_draw(&r, &t, false, 0), "a mesh program");
+        assert!(!volume_draw(&r, &t, true, 1), "an input layout");
+        for change in [
+            |t: &mut RenderTargets| t.colors[2] = mtl::RGBA8_UNORM,
+            |t: &mut RenderTargets| t.depth = mtl::DEPTH32_FLOAT_STENCIL8,
+            |t: &mut RenderTargets| t.topology = 1,
+        ] {
+            let (mut other, ..) = graphics(&g).unwrap();
+            change(&mut other);
+            assert!(!volume_draw(&r, &other, true, 0));
+        }
     }
 
     #[test]

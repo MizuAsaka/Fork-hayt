@@ -1214,7 +1214,8 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 /// 2 constants and identities, 4 one instruction for one value, 8 what a
 /// branch taken says, 16 one read for one place within a block, 32 one read for one place of the host's
 /// own tables wherever an earlier one reaches, 64 old register values nothing reads, 128 meetings of a thread
-/// group at a barrier that nothing needs). Off by
+/// group at a barrier that nothing needs, 256 branches round a few instructions that may as well run, 512 ways
+/// that join only to part again on the same condition). Off by
 /// default. Exact: fewer instructions, the same results. It changes every
 /// translation, so the first run with it translates every program again.
 pub(crate) fn shader_clean() -> u32 {
@@ -1241,7 +1242,7 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => v.parse().ok(),
     });
-    mask.map_or(all, |m: u32| m & all)
+    mask.map_or(all, |m: u32| m & hayt_shader::emit::clean::MODULE)
 }
 
 #[cfg(test)]
@@ -1259,6 +1260,10 @@ mod shader_clean_tests {
         assert_eq!(shader_clean_passes(Some("1"), Some("6")), 6);
         assert_eq!(shader_clean_passes(Some("1"), Some("0x1")), 1);
         assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all);
+        // Every pass can be asked for individually, including those left out of defaults.
+        for n in 0..10 {
+            assert_eq!(shader_clean_passes(Some("1"), Some(&(1u32 << n).to_string())), 1 << n);
+        }
         assert_eq!(shader_clean_passes(Some("1"), Some("0")), 0);
     }
 }
