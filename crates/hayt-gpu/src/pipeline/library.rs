@@ -639,6 +639,7 @@ fn metal_prebuilt_tag() -> String {
         "HAYT_CONSERVATIVE_HIZ",
         "HAYT_CONSERVATIVE_GRID",
         "HAYT_CONSERVATIVE_GRID_LAYERS",
+        "HAYT_HAIR_BLUR",
     ] {
         h.update(&[0]);
         if let Ok(v) = std::env::var(var) {

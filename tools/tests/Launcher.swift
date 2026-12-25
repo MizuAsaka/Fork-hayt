@@ -131,6 +131,29 @@ struct LauncherTests {
             precondition(resolved!.fallbacks.contains { $0.key == "HAYT_METALFX_FG" })
         }
 
+        // 7. Visual polish & title quality composition into HAYT_TITLE_SET
+        var gfx = Settings(exe: exe.path, folder: temp.path)
+        gfx.values["HAYT_HAIR_BLUR"] = "0.35"
+        gfx.values["HAYT_METALFX_UNCOVERED"] = "1"
+        gfx.values["HAYT_TITLE_FIELD_reflection_quality"] = "2"
+        gfx.values["HAYT_TITLE_FIELD_global_illumination_quality"] = "2"
+        gfx.values["HAYT_TITLE_FIELD_rt_directional_shadows"] = "2"
+        gfx.values["HAYT_TITLE_FIELD_water_res"] = "1024x512"
+        let gfxEnv = gfx.environment
+        precondition(gfxEnv["HAYT_HAIR_BLUR"] == "0.35")
+        precondition(gfxEnv["HAYT_METALFX_UNCOVERED"] == "1")
+        precondition(
+            gfxEnv["HAYT_TITLE_SET"] == "global_illumination_quality=2,reflection_quality=2,rt_directional_shadows=2,water_reflection_res_x=1024,water_reflection_res_y=512",
+            "unexpected HAYT_TITLE_SET: \(gfxEnv["HAYT_TITLE_SET"] ?? "nil")"
+        )
+        precondition(!gfxEnv.keys.contains { $0.hasPrefix("HAYT_TITLE_FIELD_") }, "synthetic key leaked")
+        // Explicit Advanced HAYT_TITLE_SET merges and wins on duplicates
+        gfx.extra["HAYT_TITLE_SET"] = "reflection_quality=1,sharpen_intensity=0.5"
+        precondition(
+            gfx.environment["HAYT_TITLE_SET"] == "global_illumination_quality=2,reflection_quality=1,rt_directional_shadows=2,sharpen_intensity=0.5,water_reflection_res_x=1024,water_reflection_res_y=512",
+            "unexpected merged HAYT_TITLE_SET: \(gfx.environment["HAYT_TITLE_SET"] ?? "nil")"
+        )
+
         print("Launcher tests passed (ARM64-only + RunConfig JSON)")
     }
 }

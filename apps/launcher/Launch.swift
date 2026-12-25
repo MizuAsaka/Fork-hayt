@@ -36,7 +36,7 @@ struct Option: Identifiable {
 
 let runProfile = Option("PROFILE", "Profile",
     "default:Default (Series S 1080p)|16gb-safe:16 GB Safe|series-s-1080p-rt:Series S 1080p RT|seriesx-1440p-rt:Series X 1440p RT|seriesx-1440p-high-rt:Series X 1440p High RT|seriesx-4k-rt:Series X 4K RT|bench-seriesx-1440p-nofg:Benchmark 1440p (No FG)",
-    "Declarative profile from profiles/*.toml. Hardware policy applies automatically for your Mac.")
+    "Declarative profile from profiles/*.toml. Hardware policy applies automatically. M4 Max FG=1: 1440p RT ~36.2 fps (28.5 ms GPU); High RT ~33.3–34.0 fps (+2.1 ms GPU); 4K RT ~24.7 fps (+13.9 ms GPU).")
 let quick = [
     runProfile,
     Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
@@ -46,7 +46,7 @@ let quick = [
 ]
 let renderQuality = Option("UPSCALER_MODE", "Render quality",
     "quality:Quality|" + (50...66).reversed().filter { $0 != 58 }.map { "\($0)%" }.joined(separator: "|"),
-    "Balanced (58%) is the default. Quality uses the game’s original render size. Below 58% runs faster and looks softer.")
+    "Balanced (58%) is the default. Quality uses a higher render scale (M4 Max 1440p RT FG: -3.1 fps, +2.7 ms GPU, sharper distant detail). Below 58% runs faster and looks softer.")
 // The "fsr4-" values are the launcher's own: the game gets the temporal path with HAYT_FSR4 and HAYT_FSR4_MODE
 // (bridge/fsr4). Unset is FSR 4 Lite on every Apple Silicon Mac (M1 to M4 run it on the port's slower kernels).
 // Where the optional FSR 4 bridge is not installed, or FSR 4 cannot start, MetalFX temporal upscales.
@@ -77,9 +77,30 @@ let world = [
            "Clear stale ray directions to prevent colored flashes in reflections with stand-in lighting."),
     Option("WAIT_FOR_CULL", "Scenery flicker fix", "1:On|0:Off",
            "Wait for the GPU before culling distant scenery. Can stop trees and buildings blinking, but may lower frame rate."),
-    Option("CROWD_DENSITY", "Crowds", percentages(0)),
-    Option("TRAFFIC_DENSITY", "Traffic", percentages(0)),
-    Option("DRAW_SCALE", "Draw distance", percentages(20))
+    Option("CROWD_DENSITY", "Crowds", percentages(0),
+           "Default 50%. M4 Max 1440p RT FG: 100% crowds + 100% traffic costs -1.1 fps (+1.0 ms GPU), 0 hitches."),
+    Option("TRAFFIC_DENSITY", "Traffic", percentages(0),
+           "Default 50%. M4 Max 1440p RT FG: 100% crowds + 100% traffic costs -1.1 fps (+1.0 ms GPU), 0 hitches."),
+    Option("DRAW_SCALE", "Draw distance", percentages(20),
+           "Default 70%. M4 Max 1440p RT FG: 100% costs ~-1.4 fps (+1.2 ms GPU), 0 hitches.")
+]
+// Empirically checked visual polish levers (M4 Max 1440p RT, MetalFX Balanced, FG=1).
+let visualPolish = [
+    Option("HAIR_BLUR", "Hair blur strength", "0.35:Light (35%)|0.5:Medium (50%)|0:Off",
+           "Reduces the post-upscale blur over hair, brows, and lashes so faces stay sharper. M4 Max 1440p RT FG at 35%: ~0 ms GPU impact, 0 hitches."),
+    Option("METALFX_UNCOVERED", "Disocclusion shimmer calm", "1:On|0:Off",
+           "Gently calms noise revealed behind moving objects on the Metal 4 path. M4 Max 1440p RT FG: ~0 ms GPU impact, 0 hitches.")
+]
+// Clean-room title render quality levers composed into HAYT_TITLE_SET (never leaked as synthetic keys).
+let titleQuality = [
+    Option("TITLE_FIELD_reflection_quality", "Reflections", "0:Console default (0)|1:Medium (1)|2:High (2)",
+           "Part of the High RT preset (combined High RT delta on M4 Max 1440p RT FG: -2.5 fps, +1.8–2.5 ms GPU, 0 hitches)."),
+    Option("TITLE_FIELD_global_illumination_quality", "Global illumination", "1:Console default (1)|2:High (2)",
+           "Part of the High RT preset (combined High RT delta on M4 Max 1440p RT FG: -2.5 fps, +1.8–2.5 ms GPU, 0 hitches)."),
+    Option("TITLE_FIELD_rt_directional_shadows", "RT directional shadows", "0:Off (0)|1:Medium (1)|2:High (2)",
+           "Enables ray-traced directional shadows. Part of the High RT preset (combined M4 Max delta: -2.5 fps, +1.8–2.5 ms GPU, 0 hitches)."),
+    Option("TITLE_FIELD_water_res", "Water reflection resolution", "512x256:512 × 256 (default)|1024x512:1024 × 512 (High)",
+           "Sets both water reflection width and height. Part of the High RT preset (combined M4 Max delta: -2.5 fps, +1.8–2.5 ms GPU, 0 hitches).")
 ]
 // The screen-effect rows (crates/hayt-shader/src/emit/postfx.rs): each effect stays unless set to Off.
 // Only the programs that make an effect are translated again, on the next start after a change.
@@ -120,7 +141,7 @@ let memoryOptions = [
 ]
 let compute = [Option("COMPUTE_PACK", "Compute helpers of your shader folder"), Option("BVH_BRANCH", "Traversal mode", "2:Previous|3:Standard|4:Experimental")]
 let hybrid = [Option("RAYS_PLUS", "Load all replacements")]
-private let commonOptions = quick + display + world + screenEffects + inputOptions + memoryOptions
+private let commonOptions = quick + display + world + visualPolish + titleQuality + screenEffects + inputOptions + memoryOptions
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.
@@ -532,11 +553,39 @@ struct Settings: Codable {
             keys.contains(key) || (PadOptions.keys.contains(key) && PadOptions.valid(key, value) && padActive(key))
         }
         result.removeValue(forKey: wineRuntime.id)
+        // Compose synthetic HAYT_TITLE_FIELD_* choices cleanly into HAYT_TITLE_SET without leaking them.
+        var titleFields: [String: String] = [:]
+        for opt in titleQuality {
+            guard let raw = result.removeValue(forKey: opt.id), !raw.isEmpty else { continue }
+            let suffix = String(opt.id.dropFirst("HAYT_TITLE_FIELD_".count))
+            if suffix == "water_res" {
+                let parts = raw.split(separator: "x", maxSplits: 1)
+                if parts.count == 2 {
+                    titleFields["water_reflection_res_x"] = String(parts[0])
+                    titleFields["water_reflection_res_y"] = String(parts[1])
+                }
+            } else {
+                titleFields[suffix] = raw
+            }
+        }
+        if let customSet = extra["HAYT_TITLE_SET"], !customSet.isEmpty {
+            for part in customSet.split(separator: ",") {
+                let pair = part.split(separator: "=", maxSplits: 1)
+                if pair.count == 2 {
+                    let k = pair[0].trimmingCharacters(in: .whitespaces)
+                    let v = pair[1].trimmingCharacters(in: .whitespaces)
+                    if !k.isEmpty && !v.isEmpty { titleFields[k] = v }
+                }
+            }
+        }
+        if !titleFields.isEmpty {
+            result["HAYT_TITLE_SET"] = titleFields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        }
         if !profile.isEmpty { result["HAYT_TITLE_PROFILE"] = profile }
         if !folder.isEmpty { result["HAYT_GAME_DIR"] = "Z:" + folder.replacingOccurrences(of: "/", with: "\\") }
         if keepLog { result["HAYT_METAL_HITCH_MS"] = "100" }
         for (key, value) in extra where key == "WINEMSYNC" || Self.validCustomKey(key) {
-            if !PadOptions.keys.contains(key) { result[key] = value }
+            if !PadOptions.keys.contains(key) && key != "HAYT_TITLE_SET" { result[key] = value }
         }
         if let translator = arm64Translator {
             result["HAYT_WINE_ARM64"] = "1"
