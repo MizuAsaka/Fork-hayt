@@ -14,10 +14,10 @@ use crate::structure::Map;
 pub(crate) mod opt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct Ty(u32);
+pub(crate) struct Ty(pub(super) u32);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum TypeDef {
+pub(super) enum TypeDef {
     Void,
     Int(u32),
     Half,
@@ -57,18 +57,19 @@ pub(crate) enum V {
 }
 
 /// A global variable declaration (thread-group shared memory).
-struct Global {
-    name: String,
-    ty: Ty,
+pub(super) struct Global {
+    pub(super) name: String,
+    pub(super) ty: Ty,
     /// Its pointer type.
-    ptr: Ty,
-    space: u32,
+    #[allow(dead_code)]
+    pub(super) ptr: Ty,
+    pub(super) space: u32,
     /// An internal constant with this initialiser (a constant table).
-    init: Option<u32>,
+    pub(super) init: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Const {
+pub(super) enum Const {
     Int(i64),
     Float(u32),
     Undef,
@@ -153,7 +154,7 @@ pub(crate) mod pred {
 }
 
 #[derive(Debug, Clone)]
-enum Op {
+pub(super) enum Op {
     Bin(Bin, V, V),
     Cast(Cast, V),
     Cmp(u8, V, V),
@@ -173,9 +174,9 @@ enum Op {
 }
 
 #[derive(Debug, Clone)]
-struct Inst {
-    ty: Ty,
-    op: Op,
+pub(super) struct Inst {
+    pub(super) ty: Ty,
+    pub(super) op: Op,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,10 +187,10 @@ pub(crate) enum Term {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Block {
-    phis: Vec<u32>,
-    body: Vec<u32>,
-    term: Option<Term>,
+pub(super) struct Block {
+    pub(super) phis: Vec<u32>,
+    pub(super) body: Vec<u32>,
+    pub(super) term: Option<Term>,
 }
 
 /// Function attributes of a `dx.op` declaration.
@@ -202,11 +203,12 @@ pub(crate) enum Attr {
     NoDuplicate = 4,
 }
 
-struct Func {
-    name: String,
-    ty: Ty,
-    attr: Option<Attr>,
-    body: bool,
+pub(super) struct Func {
+    pub(super) name: String,
+    pub(super) ty: Ty,
+    #[allow(dead_code)]
+    pub(super) attr: Option<Attr>,
+    pub(super) body: bool,
 }
 
 /// A metadata node operand.
@@ -315,6 +317,15 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    pub(super) fn air_types(&self) -> &[TypeDef] { &self.types }
+    pub(super) fn air_consts(&self) -> &[(Ty, Const)] { &self.consts }
+    pub(super) fn air_globals(&self) -> &[Global] { &self.globals }
+    pub(super) fn air_funcs(&self) -> &[Func] { &self.funcs }
+    pub(super) fn air_insts(&self) -> &[Inst] { &self.insts }
+    pub(super) fn air_blocks(&self) -> &[Block] { &self.blocks }
+    pub(super) fn air_fast_math(&self) -> u64 { self.fast_math_flags }
+    pub(super) fn air_plan(&self) -> Plan { self.plan() }
+
     /// How many instructions there are: where the next one made will be, for [`Module::met`].
     pub fn made(&self) -> u32 {
         self.insts.len() as u32
@@ -2095,23 +2106,23 @@ struct KeptIds {
 }
 
 /// What [`Module::write`] writes ([`Module::plan`]).
-struct Plan {
+pub(super) struct Plan {
     /// Per instruction: written.
-    live: Vec<bool>,
+    pub(super) live: Vec<bool>,
     /// Per block: reached from the entry.
     seen: Vec<bool>,
     /// The blocks written, in order.
-    layout: Vec<usize>,
+    pub(super) layout: Vec<usize>,
     /// Per block: its place in `layout` (`u64::MAX` if not written).
     pos: Vec<u64>,
     /// Per folded block: its one predecessor and its target.
     fold: Vec<Option<(usize, usize)>>,
     /// Per block: resolved terminator (constant branches folded).
-    terms: Vec<Option<Term>>,
+    pub(super) terms: Vec<Option<Term>>,
     /// Per block: layout position of `to(b)`.
-    target_pos: Vec<u64>,
+    pub(super) target_pos: Vec<u64>,
     /// Per block: layout position of `src(b)`.
-    src_pos: Vec<u64>,
+    pub(super) src_pos: Vec<u64>,
     /// Per block: resolved target block indices of up to 2 successors (`u32::MAX` if absent/unseen).
     succ_to: Vec<[u32; 2]>,
 }
@@ -2135,7 +2146,7 @@ impl Plan {
 
     /// Whether a phi of block `x` keeps its entry from block `b` (O(1) lookup).
     #[inline(always)]
-    fn edge_fast(&self, b: usize, x: usize) -> bool {
+    pub(super) fn edge_fast(&self, b: usize, x: usize) -> bool {
         let [s0, s1] = self.succ_to[b];
         let x = x as u32;
         s0 == x || s1 == x

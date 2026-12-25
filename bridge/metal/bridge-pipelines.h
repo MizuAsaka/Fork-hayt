@@ -348,10 +348,67 @@ static id<MTLLibrary> ir_load_file(NSString *path, uint32_t magic, NSString **ou
 // target's second source. Uses an in-memory and on-disk IR cache with
 // single-flight deduplication; only cache misses invoke `libmetalirconverter`
 // (via multi-process pool in prebuild mode, or in-process on a reusable 16 MiB stack).
+static _Atomic u64 direct_air_ok, direct_air_fail, direct_air_us;
+static _Atomic u64 msc_convert_ok, msc_convert_us;
+
 static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_output, int dual,
                                      char *err, size_t errlen, NSString **json, struct converted_fn *out_fn)
 {
     static const uint32_t IR_MAGIC = 0x564D4952u; // "VMIR"
+    static const uint32_t HAIR_MAGIC = 0x52494148u; // "HAIR"
+    // Zero-ABI direct SSA -> AIR 2.7 bypass: loads pre-built MTLB v2.8 directly via
+    // [device newLibraryWithData:] in parallel, bypassing libmetalirconverter and convert_lock.
+    if (len >= 16 && (mode == PLAIN || mode == COMPUTE_PLAIN)) {
+        const uint8_t *raw = (const uint8_t *)(uintptr_t)dxil;
+        uint32_t h[4];
+        memcpy(h, raw, 16);
+        if (h[0] == HAIR_MAGIC && (u64)16 + h[1] + h[2] + h[3] == len && h[1] > 0 && h[3] > 0) {
+            u64 t0 = now_ns();
+            NSString *key = ir_cache_key(dxil, len, mode, dual);
+            id<MTLLibrary> library = nil;
+            NSString *entry = nil, *reflected = nil;
+            os_unfair_lock_lock(&ir_cache_lock);
+            NSArray *cached = ir_cache[key];
+            os_unfair_lock_unlock(&ir_cache_lock);
+            if (cached) {
+                library = cached[0];
+                entry = cached[1];
+                NSString *r = cached[2];
+                reflected = r.length ? r : nil;
+            } else {
+                entry = [[NSString alloc] initWithBytes:raw + 16 length:h[1] encoding:NSUTF8StringEncoding];
+                reflected = h[2] ? [[NSString alloc] initWithBytes:raw + 16 + h[1] length:h[2] encoding:NSUTF8StringEncoding] : nil;
+                dispatch_data_t data = dispatch_data_create(raw + 16 + h[1] + h[2], h[3], NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+                NSError *lib_err = nil;
+                library = [device newLibraryWithData:data error:&lib_err];
+                if (!library || !entry) {
+                    atomic_fetch_add(&direct_air_fail, 1);
+                    snprintf(err, errlen, "direct AIR newLibraryWithData: %s",
+                             lib_err.localizedDescription.UTF8String ?: "?");
+                    return nil;
+                }
+                os_unfair_lock_lock(&ir_cache_lock);
+                ir_cache[key] = @[library, entry, reflected ?: @""];
+                os_unfair_lock_unlock(&ir_cache_lock);
+                atomic_fetch_add(&direct_air_ok, 1);
+                atomic_fetch_add(&direct_air_us, (now_ns() - t0) / 1000);
+            }
+            if (json) *json = reflected;
+            id<MTLFunction> function = [library newFunctionWithName:entry];
+            if (!function) {
+                atomic_fetch_add(&direct_air_fail, 1);
+                snprintf(err, errlen, "direct AIR missing function %s", entry.UTF8String ?: "?");
+                return nil;
+            }
+            if (out_fn) {
+                out_fn->fn = function;
+                out_fn->lib = library;
+                out_fn->entry = entry;
+                out_fn->constants = nil;
+            }
+            return function;
+        }
+    }
     NSString *key = ir_cache_key(dxil, len, mode, dual);
     id<MTLLibrary> library = nil;
     NSString *entry = nil, *reflected = nil;
@@ -427,6 +484,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
         return nil;
     }
     if (!library) {
+        u64 msc_t0 = now_ns();
         NSMutableData *bytes = nil;
         int yield_on = ir_yield_enabled();
         int conv_mode = (mode == COMPUTE_PLAIN) ? PLAIN : mode;
@@ -522,6 +580,8 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
             ir_inflight_release(key, owns_inflight);
             return nil;
         }
+        atomic_fetch_add(&msc_convert_ok, 1);
+        atomic_fetch_add(&msc_convert_us, (now_ns() - msc_t0) / 1000);
         os_unfair_lock_lock(&ir_cache_lock);
         ir_cache[key] = @[library, entry, reflected ?: @""];
         os_unfair_lock_unlock(&ir_cache_lock);

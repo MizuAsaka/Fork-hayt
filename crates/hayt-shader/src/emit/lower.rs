@@ -1575,7 +1575,7 @@ impl<'a> Lower<'a> {
         }
         self.fill_phis()?;
         self.early_depth_flag();
-        let user_data = self.user_reads.values().copied().collect();
+        let user_data: Vec<_> = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         // With the host structures a query traces (`lower::bvh`), root SRVs to the host.
@@ -1735,7 +1735,8 @@ impl<'a> Lower<'a> {
                     mesh::renumber_rows(&mut self.s.inputs, keep);
                     mesh::renumber_rows(&mut self.s.outputs, keep);
                 }
-                self.s.finish()
+                let ud_dwords = user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
+                self.s.finish_with_air(ud_dwords, self.x.mac.air_direct)
             },
             user_data,
             samplers: self.samplers,

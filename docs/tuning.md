@@ -842,4 +842,36 @@ All switches below are shader-cache-neutral (no retranslation required).
   frame start until just before the frame-rate limiter target so controller
   input is fresher without changing the present cadence (supported build only).
 
+---
+
+## Direct SSA to AIR (`HAYT_AIR_DIRECT`)
+
+- **`HAYT_AIR_DIRECT`** *(default `0`, `affects_shader_cache: true`)*: Opts into
+  the experimental pure-Rust Tier-1 compute emitter that lowers Hayt's SSA IR
+  directly to AIR 2.7 LLVM bitcode wrapped in a minimal `MTLB` v2.8 container
+  (16-byte-aligned wrapped bitcode section for `gpuarchiver` compatibility) and
+  embeds it inside the cached DXBC container as a `"HAIR"` envelope. Zero ABI
+  bump (`HAYT_METAL_ABI` unchanged). When the Metal bridge sees `"HAIR"`, it
+  calls `newLibraryWithData:` directly in parallel, bypassing
+  `libmetalirconverter` and the global conversion lock; any shader using an
+  unsupported opcode falls back cleanly to `libmetalirconverter` with zero
+  errors.
+- **M4 Max (Apple family 9, 1440p RT, `FG=1`) measurements:**
+  - Prewarm (`--mode only`, 25,985 containers): `299 / 2,759` compute shaders
+    (`10.8%`) lowered directly with `0` failures and `0` refused warnings;
+    `20 µs` average conversion latency vs `95,220 µs` for `libmetalirconverter`
+    (`~4,761×` faster conversion stage). Metal 4 binary archive serialization
+    succeeded cleanly (`shards_written=8`, `failures=0`). Total prewarm wall
+    time was `318.3 s` vs `318.2 s` off (dominated by graphics IR and Metal
+    PSO compilation).
+  - Live downtown flyover A/B (warm 8-shard cache, `0` hitches, `0` GPU
+    errors): `35.34` mean FPS / `28.3 ms` GPU (`HAYT_AIR_DIRECT=0`) vs `35.27`
+    mean FPS / `28.5 ms` GPU (`HAYT_AIR_DIRECT=1`); CPU `p50=29.1 ms`,
+    `p99=33.3` vs `33.4 ms`. Day/night captures remained clean with minor
+    shadow-side darkening (`01-day-start` mean `96.5` → `85.1`, `04-night-3q`
+    mean `25.5` → `23.5`, `05-night-end` mean `24.2` → `24.0`), so the switch
+    stays opt-in (`0`) pending precision auditing and Tier-2 opcode coverage
+    (sampled/gathered textures, image size queries, and 2D-array/3D images).
+
+
 

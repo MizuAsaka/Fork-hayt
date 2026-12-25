@@ -262,6 +262,7 @@
 //!   the console's, without `SV_PrimitiveID` and `SV_CullPrimitive` (the
 //!   console never exports them).
 
+pub mod air;
 mod bitcode;
 #[cfg(test)]
 mod census_tests;
@@ -1100,6 +1101,10 @@ pub struct Options {
     /// exponent-interval tracking, and `f32` guarded writes
     /// (`HAYT_AGX_FAST_VALU=1`). Off by default; the shader cache keys on it.
     pub agx_fast_valu: bool,
+    /// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 emission for eligible
+    /// Tier-1 compute shaders (`HAYT_AIR_DIRECT=1`). Off by default; embeds an
+    /// optional `HAIR` FourCC part in the DXBC container and keys the shader cache.
+    pub air_direct: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1840,6 +1845,7 @@ fn emit_form_with(
             fast_legacy_mul: options.fast_legacy_mul,
             dxil_fast_math: options.dxil_fast_math,
             agx_fast_valu: options.agx_fast_valu,
+            air_direct: options.air_direct,
             reflection_limit: options.reflection_limit,
             no_read_marks: options.no_read_marks,
             no_write_marks: options.no_write_marks,

@@ -802,6 +802,14 @@ impl MetalPipeline {
         let l = layout(&[(&translated.host, vis)], vis == Visibility::All, true);
         let container = with_root_signature(&translated.host.dxil, &l.root.for_stage(vis).serialize())
             .map_err(|e| format!("root signature: {e}"))?;
+        if vis == Visibility::All
+            && crate::mac_switches::air_direct()
+            && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&container)
+        {
+            if m.warm_shader_ir(hair, true).is_ok() {
+                return Ok(());
+            }
+        }
         m.warm_shader_ir(&container, vis == Visibility::All)
     }
 
@@ -884,7 +892,20 @@ impl MetalPipeline {
             };
             let compute_samplers = vec![stage_samplers(Visibility::All)];
             dump_compute(&shaders[0].hash, &c, host[0].0);
-            return match m.compute_pipeline(&c) {
+            let direct_res = if crate::mac_switches::air_direct()
+                && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&c)
+            {
+                match m.compute_pipeline(hair) {
+                    Ok(p) => Some(Ok(p)),
+                    Err(e) => {
+                        tracing::warn!(error = %e, ?shaders, "metal: direct AIR refused; falling back to DXIL/MSC");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            return match direct_res.unwrap_or_else(|| m.compute_pipeline(&c)) {
                 Ok(p) => {
                     // Compute fault notes also name handles, even without GPU timing.
                     if names_handles() || encoder_handles() {

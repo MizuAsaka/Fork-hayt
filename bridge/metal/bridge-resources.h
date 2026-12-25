@@ -575,6 +575,15 @@ static NTSTATUS flush_archive(void *p)
     @autoreleasepool {
         u64 *out = p;
         flush_all_archives();
+        u64 air_ok = atomic_load(&direct_air_ok);
+        u64 air_fail = atomic_load(&direct_air_fail);
+        u64 air_us = atomic_load(&direct_air_us);
+        u64 msc_ok = atomic_load(&msc_convert_ok);
+        u64 msc_us = atomic_load(&msc_convert_us);
+        if (air_ok || air_fail || msc_ok) {
+            fprintf(stderr, "hayt_metal: direct AIR: ok=%llu fail=%llu avg=%llu us | MSC: ok=%llu avg=%llu us\n",
+                    air_ok, air_fail, air_ok ? air_us / air_ok : 0, msc_ok, msc_ok ? msc_us / msc_ok : 0);
+        }
         u64 hits = atomic_load(&archive_hits);
         u64 added = atomic_load(&archive_added);
         u64 failed = atomic_load(&archive_add_failures) + atomic_load(&archive_save_failures) + atomic_load(&archive_rename_failures);

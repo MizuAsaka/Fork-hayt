@@ -367,6 +367,19 @@ pub(crate) fn agx_fast_valu() -> bool {
     })
 }
 
+/// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 backend for eligible
+/// Tier-1 compute shaders (`HAYT_AIR_DIRECT=1`). Default off (`false`).
+pub(crate) fn air_direct() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("HAYT_AIR_DIRECT").ok().as_deref(), false);
+        if on {
+            tracing::info!("HAYT_AIR_DIRECT=1: direct SSA -> AIR 2.7 compute backend enabled");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`hayt_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `HAYT_F16_LEAN=1`. Produces the same bits as the default exact forms.

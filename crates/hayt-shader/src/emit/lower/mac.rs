@@ -296,6 +296,9 @@ pub(crate) struct Mac {
     /// exponent-interval tracking, and `f32` guarded writes
     /// (`emit::Options::agx_fast_valu`, `HAYT_AGX_FAST_VALU=1`).
     pub agx_fast_valu: bool,
+    /// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 emission for eligible
+    /// Tier-1 compute shaders (`emit::Options::air_direct`, `HAYT_AIR_DIRECT=1`).
+    pub air_direct: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Parts::view_marks`](super::Parts): image reads of texture
     /// views taken from the heap set no read marks

@@ -767,7 +767,11 @@ impl Shader {
     }
 
     /// The finished container.
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
+        self.finish_with_air(0, false)
+    }
+
+    pub fn finish_with_air(mut self, user_data_dwords: u32, air_direct: bool) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // Mac: the clean-up passes, before anything is declared about the
@@ -1139,6 +1143,28 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible Tier-1 compute shaders.
+        let hair = if air_direct
+            && let Some(threads) = self.threads
+            && self.mesh.is_none()
+            && self.gs.is_none()
+            && self.samplers == 0
+            && self.memory.is_none()
+            && self.memory_dirty.is_none()
+            && self.view_addresses.is_none()
+            && self.view_marks.is_none()
+            && self.view_writes.is_none()
+            && self.structures.is_empty()
+        {
+            let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
+            let s: Vec<u8> = self.root_srvs.iter().map(|&(s, _)| s).collect();
+            let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
+            let slots = super::air::canonical_compute_top_ab(user_data_dwords.next_multiple_of(4), &c, &s, &u);
+            super::air::emit_compute_hair(&self.m, threads, &slots)
+        } else {
+            None
+        };
+
         let bitcode = self.m.write_with_uses(uses);
         #[cfg(test)]
         if let Some(before) = check {
@@ -1221,6 +1247,9 @@ impl Shader {
             parts.push((b"PSG1", &psg1));
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
+        if let Some(ref hair_bytes) = hair {
+            parts.push((b"HAIR", hair_bytes.as_slice()));
+        }
         container::build(&parts)
     }
 
