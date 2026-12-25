@@ -50,7 +50,7 @@ static NTSTATUS init(void *p)
                 const char *opt = getenv("HAYT_METALFX_FG_PROJECT");
                 const char *budget = getenv("HAYT_FRAME_BUDGET");
                 fg_project_adaptive = budget && !strcmp(budget, "adaptive");
-                fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family == 1010;
+                fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family >= 1009;
                 const char *ui_split_raw = getenv("HAYT_METALFX_FG_UI_SPLIT");
 #ifdef HAYT_BRIDGE_CONFIG_VERSION
                 if (g_bridge_cfg_set) ui_split_raw = g_bridge_cfg.fg_ui_split ? "1" : "0";

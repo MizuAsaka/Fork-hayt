@@ -13,6 +13,8 @@
 
 #if HAYT_HAVE_MTL4FX
 
+#include "fg-on-step-show.h"
+
 #ifndef GT_MFX_TEMPORAL
 #define GT_MFX_TEMPORAL 0x4F7000ull
 #define GT_MFX_SPATIAL  0x4F7100ull
@@ -855,6 +857,8 @@ static BOOL fg_project_encode_mtl4(
         [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
     };
     if (settle) {
+        float to[2] = { sx, sy };
+        u64 to_addr = mtl4_pres_push(ubuf, uused, to, sizeof(to), fg_retain, NULL);
         void (^around)(void) = ^{
             [ce setComputePipelineState:fg_around_pso];
             bind();
@@ -862,7 +866,7 @@ static BOOL fg_project_encode_mtl4(
             [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:shape];
         };
         void (^const beside[FG_BESIDE])(void) = { camera, land, around };
-        fg_flow_encode(ce, at_c, current, previous, beside);
+        fg_flow_encode(ce, at_c, current, previous, mv, to_addr, beside);
         bind();
         [at_c setAddress:fg_flow_around.gpuAddress atIndex:0];
     } else {
@@ -895,8 +899,8 @@ static BOOL fg_project_encode_mtl4(
     [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:shape];
     [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit
                 visibilityOptions:MTL4VisibilityOptionDevice];
-    fg_project_no_depth = settle && fg_settle_mode() == 1;
-    if (!fg_project_no_depth) [ce copyFromTexture:depth toTexture:fg_project_depth];
+    fg_project_no_depth = NO;
+    [ce copyFromTexture:depth toTexture:fg_project_depth];
     [ce copyFromTexture:mv toTexture:fg_project_motion];
     if (!fg_async) {
         [ce updateFence:mtl4_fence afterEncoderStages:(MTLStageBlit | MTLStageDispatch)];
@@ -1556,6 +1560,8 @@ static BOOL present_mtl4_body_impl(
     }
 
     // Stage 3a: interpolated frame drawable blit on dedicated display queue dq4.
+    NSString *paired_shot_path = (visual_shot_fg_enabled() && fg_disp_ready && drawable_interp && pipeline)
+        ? visual_shot_next_path() : nil;
     if (fg_disp_ready && drawable_interp) {
         id<MTL4CommandAllocator> ialloc = (id<MTL4CommandAllocator>)mtl4_pres_alloc[disp_ip_slot];
         id<MTL4CommandBuffer> cb_i4 = (id<MTL4CommandBuffer>)mtl4_pres_cb[disp_ip_slot];
@@ -1662,6 +1668,42 @@ static BOOL present_mtl4_body_impl(
             mtl4_disp_fence_armed = 1;
         }
         [ienc endEncoding];
+        id<MTLTexture> vshot_i_tex = nil;
+        NSString *vshot_i_path = paired_shot_path ? visual_shot_fg_path_for(paired_shot_path) : nil;
+        if (vshot_i_path && (iscaled || disp_out_c)) {
+            id<MTLTexture> isrc = iscaled ?: disp_out_c;
+            vshot_i_tex = visual_shot_make_tex(device, isrc.width, isrc.height);
+            if (vshot_i_tex) {
+                make_resident(vshot_i_tex);
+                [disp_i_retain addObject:vshot_i_tex];
+                if (!disp_i_unres) disp_i_unres = [NSMutableArray new];
+                [disp_i_unres addObject:vshot_i_tex];
+                MTL4RenderPassDescriptor *ispass = [MTL4RenderPassDescriptor new];
+                ispass.colorAttachments[0].texture = vshot_i_tex;
+                ispass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                ispass.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> isenc = [cb_i4 renderCommandEncoderWithDescriptor:ispass];
+                if (isenc) {
+                    [isenc setArgumentTable:at_v atStages:MTLRenderStageVertex];
+                    [isenc setArgumentTable:at_f atStages:MTLRenderStageFragment];
+                    if (guard_pso && disp_prev_c && !disp_reset_fg && !disp_settled && (!split || src)) {
+                        BOOL edge = edge_pso && disp_risky && !disp_projected && disp_depth_tex && disp_motion_tex;
+                        [isenc setRenderPipelineState:edge ? edge_pso : guard_pso];
+                    } else {
+                        [isenc setRenderPipelineState:(filter == 1 && present_linear_pipeline) ? present_linear_pipeline : pipeline];
+                    }
+                    [isenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    if (a->overlay && overlay_pipeline) {
+                        id<MTLTexture> ov = OBJ(a->overlay);
+                        [isenc setRenderPipelineState:overlay_pipeline];
+                        [at_f setTexture:ov.gpuResourceID atIndex:0];
+                        [isenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    }
+                    [isenc endEncoding];
+                }
+                residency_commit_dirty(NULL);
+            }
+        }
         [cb_i4 endCommandBuffer];
 
         dispatch_semaphore_t isem = mtl4_pres_sem[disp_ip_slot];
@@ -1670,6 +1712,7 @@ static BOOL present_mtl4_body_impl(
         __block u64 interp_commit_ns = now_ns();
         [iopts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             (void)disp_i_retain;
+            visual_shot_finish(vshot_i_tex, vshot_i_path, frame_id, fb.error == nil);
             mtl4_slow_note("present of a made frame", interp_commit_ns, 0, 0, fb.GPUStartTime, fb.GPUEndTime);
             if (disp_i_unres) { for (id<MTLAllocation> al in disp_i_unres) unresident(al); }
             if (fb.error) {
@@ -1694,7 +1737,9 @@ static BOOL present_mtl4_body_impl(
             [to waitForDrawable:made];
             [to commit:&cb_i4 count:1 options:iopts];
             [to signalDrawable:made];
-            [made present];
+            const double when = in_turn ? on_step_show(made, frame_id) : 0;
+            if (when > 0) [made presentAtTime:when];
+            else [made present];
         };
         if (in_turn) show_made = show_it;
         else show_it(dq4);
@@ -1818,9 +1863,15 @@ static BOOL present_mtl4_body_impl(
     id<MTLTexture> vshot_tex = nil;
     NSString *vshot_path = nil;
     if (pipeline && (scaled || plane)) {
-        visual_shot_encode_mtl4(cb_r4, at_v, at_f, scaled ?: plane,
-            (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
-            frame_id, real_retain, &real_unres, &vshot_tex, &vshot_path);
+        if (paired_shot_path) {
+            visual_shot_encode_mtl4_path(cb_r4, at_v, at_f, scaled ?: plane,
+                (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
+                frame_id, paired_shot_path, real_retain, &real_unres, &vshot_tex, &vshot_path);
+        } else if (!visual_shot_fg_enabled()) {
+            visual_shot_encode_mtl4(cb_r4, at_v, at_f, scaled ?: plane,
+                (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
+                frame_id, real_retain, &real_unres, &vshot_tex, &vshot_path);
+        }
     }
 
     residency_commit_dirty(NULL);

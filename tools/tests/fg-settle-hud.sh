@@ -1,7 +1,7 @@
 #!/bin/sh
 # HAYT_METALFX_FG_SETTLE_UNSPLIT: made frames when the HUD is already in the one HDR10 picture presented. A drawn background
 # slides behind drawn text; the whole Metal 4 presenter runs on it, and its made frame is compared with the right one.
-# Apple family 10 and macOS 26 or newer; elsewhere only the build is checked. No Wine, no title files, no window.
+# Apple families 9 and 10 and macOS 26 or newer; elsewhere only the build is checked. No Wine, no title files, no window.
 # Then the same with the passes the title makes it from (fg-scene.h): the scene in nits, its HUD in a layer, the sum as PQ.
 #   fg-settle-hud.sh          the checks
 #   fg-settle-hud.sh --table  also the errors, with the switch off and on
@@ -240,8 +240,8 @@ int main(int argc, char **argv)
     (void)argv;
     const BOOL passes = getenv("HAYT_TEST_PASSES") != NULL;
     if (@available(macOS 26.0, *)) @autoreleasepool {
-        if (hayt_family(MTLCreateSystemDefaultDevice()) != 1010) {
-            puts("not Apple family 10: only built");
+        if (hayt_family(MTLCreateSystemDefaultDevice()) < 1009) {
+            puts("not Apple family 9 or 10: only built");
             return 0;
         }
         BOOL on = strcmp(getenv("HAYT_METALFX_FG_SETTLE_UNSPLIT") ?: "0", "0") != 0;

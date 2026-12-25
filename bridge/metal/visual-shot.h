@@ -149,23 +149,38 @@ static id<MTLTexture> visual_shot_make_tex(id<MTLDevice> dev, NSUInteger w, NSUI
     return [dev newTextureWithDescriptor:desc];
 }
 
+static int visual_shot_fg_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HAYT_VISUAL_SHOT_FG");
+        on = (e && !strcmp(e, "1")) ? 1 : 0;
+    }
+    return on;
+}
+
+static NSString *visual_shot_fg_path_for(NSString *real_path)
+{
+    if (!real_path || ![real_path hasSuffix:@".png"]) return nil;
+    return [[real_path substringToIndex:real_path.length - 4] stringByAppendingString:@"-fg.png"];
+}
+
 #if HAYT_HAVE_MTL4
-static void visual_shot_encode_mtl4(
+static void visual_shot_encode_mtl4_path(
     id<MTL4CommandBuffer> cb,
     id<MTL4ArgumentTable> at_v,
     id<MTL4ArgumentTable> at_f,
     id<MTLTexture> src,
     id<MTLRenderPipelineState> pipe,
     u64 frame_id,
+    NSString *path,
     NSMutableArray *retain_arr,
     NSMutableArray *__strong *unres_arr,
     id<MTLTexture> __strong *out_tex,
     NSString *__strong *out_path) API_AVAILABLE(macos(26.0))
 {
     (void)frame_id;
-    if (!visual_shot_enabled() || !cb || !src || !pipe || !out_tex || !out_path) return;
-    NSString *path = visual_shot_next_path();
-    if (!path) return;
+    if (!visual_shot_enabled() || !cb || !src || !pipe || !path || !out_tex || !out_path) return;
     id<MTLTexture> shot_tex = visual_shot_make_tex(device, src.width, src.height);
     if (!shot_tex) {
         fprintf(stderr, "hayt_metal: visual shot alloc failed for %s\n", path.UTF8String);
@@ -191,6 +206,24 @@ static void visual_shot_encode_mtl4(
     [senc endEncoding];
     *out_tex = shot_tex;
     *out_path = path;
+}
+
+static void visual_shot_encode_mtl4(
+    id<MTL4CommandBuffer> cb,
+    id<MTL4ArgumentTable> at_v,
+    id<MTL4ArgumentTable> at_f,
+    id<MTLTexture> src,
+    id<MTLRenderPipelineState> pipe,
+    u64 frame_id,
+    NSMutableArray *retain_arr,
+    NSMutableArray *__strong *unres_arr,
+    id<MTLTexture> __strong *out_tex,
+    NSString *__strong *out_path) API_AVAILABLE(macos(26.0))
+{
+    if (!visual_shot_enabled() || !cb || !src || !pipe || !out_tex || !out_path) return;
+    NSString *path = visual_shot_next_path();
+    if (!path) return;
+    visual_shot_encode_mtl4_path(cb, at_v, at_f, src, pipe, frame_id, path, retain_arr, unres_arr, out_tex, out_path);
 }
 #endif
 

@@ -19,10 +19,194 @@ for want in 1 0 swap; do
     [ "$got" = "$want" ] || { echo "HAYT_METALFX_FG_SETTLE is $got, not $want" >&2; exit 1; }
 done
 {
-    printf '#import <Foundation/Foundation.h>\n#import <Metal/Metal.h>\n#include "%s"\nstatic NSString *projection(void)\n{\n' "$PWD/bridge/metal/fg-settle-source.h"
+    printf '#import <Foundation/Foundation.h>\n#import <Metal/Metal.h>\n#include <math.h>\n#include "%s"\nstatic NSString *projection(void)\n{\n' "$PWD/bridge/metal/fg-settle-source.h"
     awk '/NSString \*code =/{on=1} on{print} on && /@"}\\n";$/{exit}' tools/metal/fg-projection/projected.h
     cat <<'TEST'
     return [code stringByAppendingString:FG_SETTLE_SOURCE];
+}
+// A car that stays still in both pictures above a fast road, and the road's motion landing on its lower part, as that of
+// something that passes close by the camera does: the car must still be there between them.
+static int still_car(id<MTLDevice> d, id<MTLLibrary> lib)
+{
+    enum { W = 512, H = 320, EDGE = 256, FAST = 80, N = W * H };
+    static uint8_t pic[N * 4], back[N * 4]; static float z[N], mv[N * 2];
+    struct { uint32_t w, h, ow, oh; float sx, sy; uint32_t reverse, flags; float f, invF, aspect, pad; } a = { W, H, W, H, 1, 1, 1, 1, 500, 1 / 500.f, 1, 0 };
+    id<MTLBuffer> mid = [d newBufferWithLength:N * 4 options:0], camera = [d newBufferWithLength:16 options:0], field = [d newBufferWithLength:N * 8 options:0];
+    id<MTLBuffer> scene = [d newBufferWithLength:256 + (W / 8) * (H / 8) * 16 options:0];
+    float *light = (float *)scene.contents + 64; // behind the scene check
+    for (int i = 0; i < (W / 8) * (H / 8) * 4; i++) light[i] = i % 4 == 3 ? 1.0f : 0.3f;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        int i = y * W + x, car = y < EDGE, from = y + FAST / 2;
+        pic[i * 4] = car ? 200 : 70; pic[i * 4 + 1] = car ? 40 : 70; pic[i * 4 + 2] = car ? 30 : 70; pic[i * 4 + 3] = 255;
+        z[i] = 0.5f; mv[i * 2 + 1] = car ? 0 : -FAST;
+        ((uint32_t *)mid.contents)[i] = from >= EDGE && from < H ? 1000u << 22 | (uint32_t)(from * W + x) : 900u << 22 | (uint32_t)i;
+    }
+    id<MTLTexture> t[8];
+    for (int i = 0; i < 8; i++) {
+        BOOL depth = i == 0 || i == 6, motion = i == 1 || i == 7;
+        MTLTextureDescriptor *q = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depth ? MTLPixelFormatR32Float : motion ? MTLPixelFormatRG32Float : MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO];
+        q.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        t[i] = [d newTextureWithDescriptor:q];
+        [t[i] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:depth ? (void *)z : motion ? (void *)mv : (void *)pic bytesPerRow:W * (motion ? 8 : 4)];
+    }
+    NSError *e = nil;
+    id<MTLComputePipelineState> run = [d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"wmSettle"] error:&e];
+    if (!run) { fprintf(stderr, "wmSettle: %s\n", e.localizedDescription.UTF8String); return 1; }
+    id<MTLBuffer> around = [d newBufferWithLength:N * 8 options:0];
+    for (int i = 0; i < N; i++) { ((uint32_t *)around.contents)[i * 2] = ((uint32_t *)mid.contents)[i]; ((uint32_t *)around.contents)[i * 2 + 1] = ((uint32_t *)mid.contents)[i]; }
+    id<MTLCommandBuffer> cb = [[d newCommandQueue] commandBuffer];
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    int32_t fl[4] = { W / 16, H / 16, 2, 0 };
+    [ce setComputePipelineState:run];
+    [ce setTextures:t withRange:NSMakeRange(0, 8)];
+    [ce setTexture:t[4] atIndex:8];
+    [ce setBuffer:around offset:0 atIndex:0]; [ce setBytes:&a length:sizeof a atIndex:1]; [ce setBuffer:camera offset:0 atIndex:2];
+    [ce setBuffer:field offset:0 atIndex:3]; [ce setBuffer:scene offset:0 atIndex:4]; [ce setBytes:fl length:sizeof fl atIndex:5];
+    [ce setBuffer:scene offset:0 atIndex:6];
+    [ce dispatchThreads:MTLSizeMake(W, H, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    if (cb.error) { fprintf(stderr, "wmSettle: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
+    [t[5] getBytes:back bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    int gone = 0;
+    for (int y = 100; y < EDGE - 4; y++) for (int x = 40; x < W - 40; x++) gone += abs(back[(y * W + x) * 4] - 200) > 12;
+    if (gone) fprintf(stderr, "the road shows through a car that stays still: %d pixels\n", gone);
+    return gone != 0;
+}
+// One road in two pictures that darken towards their edges by a known amount: kernel dim must find out how much.
+static int edges_dark(id<MTLDevice> d)
+{
+    enum { W = 1024, H = 640 };
+    static uint8_t pic[2][W * H * 4]; static float mv[W * H * 2];
+    const float A = -0.5f, B = -0.3f;
+    for (int k = 0; k < 2; k++) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float u = 2.0f * (x + 0.5f) / W - 1, w = 2.0f * (y + 0.5f) / H - 1, r = 0.5f * (u * u + w * w);
+        int road = y + (k ? 90 : 0);
+        float l = (150 + 25 * sinf(x * 0.05f) * cosf(road * 0.04f)) * expf(A * r + B * r * r);
+        for (int c = 0; c < 4; c++) pic[k][(y * W + x) * 4 + c] = c == 3 ? 255 : (uint8_t)(l + 0.5f);
+        mv[(y * W + x) * 2 + 1] = -90;
+    }
+    id<MTLTexture> t[3];
+    for (int i = 0; i < 3; i++) {
+        MTLTextureDescriptor *q = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:i == 2 ? MTLPixelFormatRG32Float : MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO];
+        t[i] = [d newTextureWithDescriptor:q];
+        [t[i] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:i == 2 ? (void *)mv : (void *)pic[i] bytesPerRow:W * (i == 2 ? 8 : 4)];
+    }
+    NSError *e = nil;
+    id<MTLComputePipelineState> run = [d newComputePipelineStateWithFunction:[[d newLibraryWithSource:FG_FLOW_SOURCE options:nil error:nil] newFunctionWithName:@"dim"] error:&e];
+    if (!run) { fprintf(stderr, "dim: %s\n", e.localizedDescription.UTF8String); return 1; }
+    id<MTLBuffer> scene = [d newBufferWithLength:256 options:0];
+    float one[2] = { 1, 1 };
+    id<MTLCommandBuffer> cb = [[d newCommandQueue] commandBuffer];
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce setComputePipelineState:run]; [ce setTextures:t withRange:NSMakeRange(0, 3)]; [ce setBuffer:scene offset:0 atIndex:0]; [ce setBytes:one length:8 atIndex:1];
+    [ce dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [ce endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    if (cb.error) { fprintf(stderr, "dim: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
+    const float *f = (const float *)scene.contents + 48;
+    for (float r = 0; r <= 0.8f; r += 0.2f) {
+        float off = f[0] * r + f[1] * r * r - (A * r + B * r * r);
+        if (!(fabsf(off) < 0.03f)) { fprintf(stderr, "dim: %.3f %.3f, not %.3f %.3f\n", f[0], f[1], A, B); return 1; }
+    }
+    return 0;
+}
+// A dark vertical trunk (z=0.50, moving -18 px/frame) crossing a bright wall (z=0.02, moving -10 px/frame):
+// pixels 2-6 px outside both left and right edges of the half-time trunk must stay bright wall (no dark silhouette fringe).
+static int silhouette_halo(id<MTLDevice> d, id<MTLLibrary> lib, int sudden_start)
+{
+    enum { W = 640, H = 360, TRUNK_W = 24, OLD_X = 320, SHIFT = -18, WALL = -10, N = W * H };
+    static uint8_t cur[N * 4], old[N * 4], out[N * 4];
+    static float zCur[N], zOld[N], mvCur[N * 2], mvOld[N * 2];
+    struct { uint32_t w, h, ow, oh; float sx, sy; uint32_t reverse, flags; float f, invF, aspect, pad; } a = { W, H, W, H, 1, 1, 1, 1, 500, 1 / 500.f, 1, 0 };
+    id<MTLBuffer> mid = [d newBufferWithLength:N * 4 options:0], camera = [d newBufferWithLength:16 options:0], field = [d newBufferWithLength:N * 8 options:0];
+    id<MTLBuffer> scene = [d newBufferWithLength:256 + (W / 8) * (H / 8) * 16 options:0];
+    float *light = (float *)scene.contents + 64;
+    for (int i = 0; i < (W / 8) * (H / 8) * 4; i++) light[i] = i % 4 == 3 ? 1.0f : 0.5f;
+    const int curX = OLD_X + SHIFT, midX = OLD_X + SHIFT / 2;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        int i = y * W + x;
+        int inCur = x >= curX && x < curX + TRUNK_W && y >= 40 && y < H - 40;
+        int inOld = x >= OLD_X && x < OLD_X + TRUNK_W && y >= 40 && y < H - 40;
+        uint8_t cC = inCur ? 51 : 230, cO = inOld ? 51 : 230;
+        cur[i * 4] = cur[i * 4 + 1] = cur[i * 4 + 2] = cC; cur[i * 4 + 3] = 255;
+        old[i * 4] = old[i * 4 + 1] = old[i * 4 + 2] = cO; old[i * 4 + 3] = 255;
+        zCur[i] = inCur ? 0.50f : 0.02f;
+        zOld[i] = inOld ? 0.50f : 0.02f;
+        mvCur[i * 2] = inCur ? -(float)SHIFT : -(float)WALL;
+        mvOld[i * 2] = sudden_start ? 0.0f : (inOld ? -(float)SHIFT : -(float)WALL);
+        mvCur[i * 2 + 1] = mvOld[i * 2 + 1] = 0.0f;
+    }
+    // Forward-splat mid at half-time (matching wmProject).
+    uint32_t *m = (uint32_t *)mid.contents;
+    memset(m, 0, N * 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        int i = y * W + x;
+        int tx = x + (int)lroundf(0.5f * mvCur[i * 2]);
+        if (tx >= 0 && tx < W) {
+            uint32_t rank = zCur[i] > 0.1f ? 900u : 100u;
+            uint32_t key = (rank << 22) | (uint32_t)i;
+            if (key > m[y * W + tx]) m[y * W + tx] = key;
+        }
+    }
+    id<MTLBuffer> around = [d newBufferWithLength:N * 8 options:0];
+    uint32_t *ar = (uint32_t *)around.contents;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        uint32_t key = m[y * W + x], thin = key;
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            int qx = x + dx, qy = y + dy;
+            if (qx < 0) qx = 0; if (qx >= W) qx = W - 1;
+            if (qy < 0) qy = 0; if (qy >= H) qy = H - 1;
+            if (m[qy * W + qx] > thin) thin = m[qy * W + qx];
+        }
+        ar[(y * W + x) * 2] = key;
+        ar[(y * W + x) * 2 + 1] = thin;
+    }
+    id<MTLTexture> t[8];
+    const void *src[8] = { zCur, mvCur, cur, old, cur, NULL, zOld, mvOld };
+    for (int i = 0; i < 8; i++) {
+        BOOL depth = i == 0 || i == 6, motion = i == 1 || i == 7;
+        MTLTextureDescriptor *q = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depth ? MTLPixelFormatR32Float : motion ? MTLPixelFormatRG32Float : MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO];
+        q.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        t[i] = [d newTextureWithDescriptor:q];
+        if (src[i]) [t[i] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:src[i] bytesPerRow:W * (motion ? 8 : 4)];
+    }
+    NSError *e = nil;
+    id<MTLComputePipelineState> run = [d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"wmSettle"] error:&e];
+    if (!run) { fprintf(stderr, "wmSettle: %s\n", e.localizedDescription.UTF8String); return 1; }
+    id<MTLCommandBuffer> cb = [[d newCommandQueue] commandBuffer];
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    int32_t fl[4] = { W / 16, H / 16, 2, 0 };
+    [ce setComputePipelineState:run];
+    [ce setTextures:t withRange:NSMakeRange(0, 8)];
+    [ce setTexture:t[4] atIndex:8];
+    [ce setBuffer:around offset:0 atIndex:0]; [ce setBytes:&a length:sizeof a atIndex:1]; [ce setBuffer:camera offset:0 atIndex:2];
+    [ce setBuffer:field offset:0 atIndex:3]; [ce setBuffer:scene offset:0 atIndex:4]; [ce setBytes:fl length:sizeof fl atIndex:5];
+    [ce setBuffer:scene offset:0 atIndex:6];
+    [ce dispatchThreads:MTLSizeMake(W, H, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    if (cb.error) { fprintf(stderr, "wmSettle: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
+    [t[5] getBytes:out bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    double sum = 0; int cnt = 0, maxDip = 0;
+    for (int y = 80; y < H - 80; y++) {
+        for (int dx = 2; dx <= 6; dx++) {
+            int xs[2] = { midX - dx, midX + TRUNK_W - 1 + dx };
+            for (int k = 0; k < 2; k++) {
+                int v = out[(y * W + xs[k]) * 4];
+                int dip = 230 - v;
+                if (dip > maxDip) maxDip = dip;
+                sum += fabs((double)dip) / 255.0;
+                cnt++;
+            }
+        }
+    }
+    double meanErr = sum / cnt;
+    printf("fg-settle: silhouette fringe check (%s): mean err %.4f, max dip %d/255\n",
+           sudden_start ? "oldM=0" : "steady", meanErr, maxDip);
+    if (meanErr >= 0.015 || maxDip >= 13) {
+        fprintf(stderr, "dark silhouette fringe outside moving trunk (%s: mean %.4f, maxDip %d/255)\n",
+                sudden_start ? "oldM=0" : "steady", meanErr, maxDip);
+        return 1;
+    }
+    return 0;
 }
 int main(void)
 {
@@ -39,6 +223,11 @@ int main(void)
                 return 1;
             }
         }
+        if (edges_dark(d)) return 1;
+        id<MTLLibrary> lib = [d newLibraryWithSource:projection() options:nil error:nil];
+        if (still_car(d, lib)) return 1;
+        if (silhouette_halo(d, lib, 0)) return 1;
+        if (silhouette_halo(d, lib, 1)) return 1;
     }
     return 0;
 }
@@ -87,15 +276,28 @@ static void mtl4_fg_project_sync_residency(void)
 
 enum { W = 640, H = 360, OW = 1280, OH = 720, BOX_W = 260, BOX_H = 200, BOX_Y = 240, STEP = 48 };
 static float grain(int x, int y) { return 0.2f + 0.3f * (float)(((unsigned)(x >> 2) * 7349u ^ (unsigned)(y >> 2) * 9151u) % 97u) / 96.0f; }
-// The colour at (x, y) with the box's left edge at `box`; the box carries a pattern of its own along.
-static float colour(int x, int y, int box)
+// What is behind the box: how far it moves in a frame (the camera turns), and how strong its pattern is.
+static const struct { int pan; float rough; } SCENES[] = { { 0, 1.0f }, { 0, 0.15f }, { 16, 1.0f } };
+// 3: a car that keeps its place in the picture while the road runs out from under it (FALL pixels a frame), and its shadow
+// on the road, which stays with it though the road's pixels carry the road's motion.
+enum { CAR = 3, FALL = 70, SHADOW = 60, SOFT = 24 };
+static int scene;
+static float shade(int x, int y, int box)
+{
+    if (x < box || x >= box + BOX_W || y < BOX_Y + BOX_H) return 1.0f;
+    return 0.25f + 0.75f * fminf(fmaxf((float)(y - BOX_Y - BOX_H - SHADOW) / SOFT, 0.0f), 1.0f);
+}
+// The colour at (x, y) with the box's left edge at `box`, what is behind it moved on by `back`; the box carries a pattern of its
+// own along.
+static float colour(int x, int y, int box, int back)
 {
     if (x >= box && x < box + BOX_W && y >= BOX_Y && y < BOX_Y + BOX_H) return 0.45f + grain(x - box, y - BOX_Y);
-    return grain(x + 512, y);
+    if (scene == CAR) return (0.5f + 0.1f * (grain(x, y + 512 - back) - 0.35f)) * shade(x, y, box);
+    return 0.35f + SCENES[scene].rough * (grain(x + 512 - back, y) - 0.35f);
 }
 static uint32_t pixel(float c)
 {
-    uint32_t v = (uint32_t)(c * 255.0f);
+    uint32_t v = (uint32_t)(fminf(c, 1.0f) * 255.0f);
     return v | v << 8 | v << 16 | 255u << 24;
 }
 static float value(uint32_t p) { return (float)(p & 255u) / 255.0f; }
@@ -109,11 +311,11 @@ static id<MTLTexture> picture(MTLPixelFormat f, NSUInteger w, NSUInteger h)
     make_resident(t);
     return t;
 }
-static double off(const uint32_t *made, int x0, int x1, int box)
+static double off(const uint32_t *made, int x0, int x1, int box, int back)
 {
     double sum = 0;
     int n = 0;
-    for (int y = BOX_Y + 20; y < BOX_Y + BOX_H - 20; y++) for (int x = x0; x < x1; x++, n++) sum += fabs(value(made[y * OW + x]) - colour(x, y, box));
+    for (int y = BOX_Y + 20; y < BOX_Y + BOX_H - 20; y++) for (int x = x0; x < x1; x++, n++) sum += fabs(value(made[y * OW + x]) - colour(x, y, box, back));
     return sum / n;
 }
 static void go(id<MTL4CommandQueue> q, id<MTL4CommandBuffer> cb, dispatch_semaphore_t done)
@@ -157,21 +359,24 @@ int main(void)
         make_resident(numbers);
         assert(fg_project_compile(device));
         assert(fg_settle_pso);
+        const char *which = getenv("SCENE");
+        scene = which ? atoi(which) : 0;
         MTLPixelFormat f = MTLPixelFormatRGBA8Unorm;
         id<MTLTexture> pic[3] = { picture(f, OW, OH), picture(f, OW, OH), picture(f, OW, OH) }, ui = picture(f, OW, OH), made = picture(f, OW, OH);
         id<MTLTexture> depth[3], motion[3];
         for (int n = 0; n < 3; n++) { depth[n] = picture(MTLPixelFormatR32Float, W, H); motion[n] = picture(MTLPixelFormatRG32Float, W, H); }
         uint32_t *px = malloc(OW * OH * 4);
         float *z = malloc(W * H * 4), *m = calloc(W * H, 8);
-        const int was = 400, is = was + STEP; // in the last two pictures of three: the step looks at the motion before as well
+        const int step = scene == CAR ? 0 : STEP, was = 400, is = was + step, pan = scene == CAR ? FALL : SCENES[scene].pan; // in the last two pictures of three: the step looks at the motion before as well
         for (int n = 0; n < 3; n++) {
-            int here = was + (n - 1) * STEP;
-            for (int y = 0; y < OH; y++) for (int x = 0; x < OW; x++) px[y * OW + x] = pixel(colour(x, y, here));
+            int here = was + (n - 1) * step;
+            for (int y = 0; y < OH; y++) for (int x = 0; x < OW; x++) px[y * OW + x] = pixel(colour(x, y, here, n * pan));
             [pic[n] replaceRegion:MTLRegionMake2D(0, 0, OW, OH) mipmapLevel:0 withBytes:px bytesPerRow:OW * 4];
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
                 int in = 2 * x >= here && 2 * x < here + BOX_W && 2 * y >= BOX_Y && 2 * y < BOX_Y + BOX_H;
                 z[y * W + x] = in ? 0.5f : 0.01f;
-                m[2 * (y * W + x)] = in ? -STEP / 2.0f : 0.0f; // in drawn pixels, to where it was
+                m[2 * (y * W + x)] = scene == CAR ? 0.0f : (in ? -STEP : -pan) / 2.0f; // in drawn pixels, to where it was
+                m[2 * (y * W + x) + 1] = scene == CAR && !in ? -FALL / 2.0f : 0.0f;
             }
             [depth[n] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:z bytesPerRow:W * 4];
             [motion[n] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:m bytesPerRow:W * 8];
@@ -199,13 +404,26 @@ int main(void)
             go(q, cb, done);
         }
         [made getBytes:px bytesPerRow:OW * 4 fromRegion:MTLRegionMake2D(0, 0, OW, OH) mipmapLevel:0];
-        const int mid = was + STEP / 2;
-        double box = off(px, mid + 12, mid + BOX_W - 12, mid), behind = off(px, was, mid - 6, mid), ahead = off(px, mid + BOX_W + 6, is + BOX_W, mid);
+        const int mid = was + step / 2;
+        const int half = pan + pan / 2;
+        if (scene == CAR) {
+            // Right under the car, where the road came out half a frame ago, and below, to the end of the shadow.
+            double under = 0, below = 0;
+            for (int y = 4; y < FALL + SHADOW; y++) for (int x = was + 20; x < was + BOX_W - 20; x++) {
+                double e = fabs(value(px[(BOX_Y + BOX_H + y) * OW + x]) - colour(x, BOX_Y + BOX_H + y, was, half)) / (BOX_W - 40);
+                if (y < FALL / 2) under += e / (FALL / 2 - 4); else below += e / (FALL / 2 + SHADOW);
+            }
+            printf("fg-settle: a car's shadow, flow 1/%lu: off by %.4f where the road comes out, %.4f below\n", (unsigned long)fg_flow_div(), under, below);
+            assert(under < 0.02 && below < 0.02);
+            return 0;
+        }
+        double box = off(px, mid + 12, mid + BOX_W - 12, mid, half), behind = off(px, was, mid - 6, mid, half), ahead = off(px, mid + BOX_W + 6, is + BOX_W, mid, half);
         // What the same places would be off by in a picture that only repeats the one before or the one after.
-        double stale = off(px, mid + 12, mid + BOX_W - 12, was), moved = off(px, mid + 12, mid + BOX_W - 12, is);
-        printf("fg-settle: flow 1/%lu: off by %.4f in the box halfway, %.4f where it left, %.4f where it comes (the box elsewhere: %.3f, %.3f)\n",
-               (unsigned long)fg_flow_div(), box, behind, ahead, stale, moved);
-        assert(box < 0.01 && stale > 0.05 && moved > 0.05 && behind < stale && ahead < stale);
+        double stale = off(px, mid + 12, mid + BOX_W - 12, was, half), moved = off(px, mid + 12, mid + BOX_W - 12, is, half);
+        printf("fg-settle: scene %d, flow 1/%lu: off by %.4f in the box halfway, %.4f where it left, %.4f where it comes (the box elsewhere: %.3f, %.3f)\n",
+               scene, (unsigned long)fg_flow_div(), box, behind, ahead, stale, moved);
+        // The strip it leaves is whole in the second picture, the one it comes to in the first.
+        assert(box < 0.01 && stale > 0.05 && moved > 0.05 && behind < 0.01 && ahead < 0.01);
         for (int y = 0; y < OH; y++) for (int x = 0; x < OW; x++) if (hud(x, y)) assert(px[y * OW + x] == pixel(0.9f));
         // What stands around each drawn pixel is what looking there one by one finds.
         const uint32_t *k = map.contents, (*got)[2] = near.contents;
@@ -241,7 +459,7 @@ int main(void)
 }
 STEP
 clang -Wall -Wno-unused-function -Wno-unused-variable -fobjc-arc -mmacosx-version-min=26.0 -I. -I"$root/x" -framework Foundation -framework Metal "$root/step.m" -o "$root/step"
-for div in 2 4; do
-    HAYT_METALFX_FG_SETTLE=1 HAYT_METALFX_FG_FLOW_DIV=$div "$root/step"
-done
+for div in 2 4; do for scene in 0 1 2 3; do
+    SCENE=$scene HAYT_METALFX_FG_SETTLE=1 HAYT_METALFX_FG_FLOW_DIV=$div "$root/step"
+done; done
 echo 'FG settle checks passed'

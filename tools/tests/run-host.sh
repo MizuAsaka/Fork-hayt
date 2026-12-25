@@ -78,6 +78,7 @@ for test_script in \
     tools/tests/mtl4-cmd.sh \
     tools/tests/fg-settle.sh \
     tools/tests/fg-settle-hud.sh \
+    tools/tests/fg-on-step.sh \
     tools/tests/residency-partition.sh \
     tools/tests/fg-spacing.sh \
     tools/tests/archive-batch.sh \

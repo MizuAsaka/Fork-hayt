@@ -2,12 +2,12 @@
 // pictures, encoded before the projection it helps. Included by mtl4-fx.h; its caller holds submit_lock.
 enum { FG_FLOW_LEVELS = 6, FG_FLOW_WIDE = 8, FG_FLOW_FINE = 4 };
 enum { FG_BESIDE = 3 }; // steps of the projection that run beside the flow's
-static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict;
+static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict, fg_flow_light, fg_flow_dim;
 static id<MTLTexture> fg_flow_pic[2], fg_flow_level[2][FG_FLOW_LEVELS], fg_flow_vec[2][FG_FLOW_LEVELS];
 static id<MTLBuffer> fg_flow_field, fg_flow_scene, fg_flow_bins, fg_flow_around;
 static id<MTLBuffer> fg_hud_tiles; // wmHudSeen's memory, for this output size
 static BOOL fg_hud_fresh;
-static NSUInteger fg_flow_w, fg_flow_h, fg_flow_cells;
+static NSUInteger fg_flow_w, fg_flow_h, fg_flow_ow, fg_flow_oh, fg_flow_cells;
 static BOOL fg_flow_failed;
 
 // `HAYT_METALFX_FG_FLOW_DIV=4` (2 unless set): the flow is looked for in pictures a quarter of the output's width in place
@@ -51,7 +51,7 @@ static void fg_flow_release(void)
     if (fg_hud_tiles) defer_unresident(fg_hud_tiles);
     if (fg_flow_around) defer_unresident(fg_flow_around);
     fg_flow_field = fg_flow_scene = fg_flow_bins = fg_hud_tiles = fg_flow_around = nil;
-    fg_flow_w = fg_flow_h = fg_flow_cells = 0;
+    fg_flow_w = fg_flow_h = fg_flow_ow = fg_flow_oh = fg_flow_cells = 0;
 }
 
 static id<MTLComputePipelineState> fg_flow_kernel(id<MTLLibrary> lib, NSString *name, int radius, bool top, bool finest)
@@ -91,11 +91,13 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
         fg_flow_histo = fg_flow_kernel(lib, @"histo", 8, false, false);
         fg_flow_differ = fg_flow_kernel(lib, @"differ", 8, false, false);
         fg_flow_verdict = fg_flow_kernel(lib, @"verdict", 8, false, false);
+        fg_flow_light = fg_flow_kernel(lib, @"light", 8, false, false);
+        fg_flow_dim = fg_flow_kernel(lib, @"dim", 8, false, false);
         fg_flow_luma = fg_flow_kernel(lib, @"luma", 8, false, false);
         if (fg_flow_failed) return NO;
     }
     NSUInteger w = outW / fg_flow_div(), h = outH / fg_flow_div();
-    if (fg_flow_w == w && fg_flow_h == h && fg_flow_cells == cells) return YES;
+    if (fg_flow_w == w && fg_flow_h == h && fg_flow_ow == outW && fg_flow_oh == outH && fg_flow_cells == cells) return YES;
     fg_flow_release();
     BOOL ok = YES;
     for (int i = 0; i < 2; i++) {
@@ -121,7 +123,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
     if (ok) {
         NSUInteger blocks = fg_flow_vec[0][0].width * fg_flow_vec[0][0].height;
         fg_flow_field = [device newBufferWithLength:blocks * 8 options:MTLResourceStorageModePrivate];
-        fg_flow_scene = [device newBufferWithLength:256 options:MTLResourceStorageModePrivate];
+        fg_flow_scene = [device newBufferWithLength:256 + ((outW + 7) / 8) * ((outH + 7) / 8) * 16 options:MTLResourceStorageModePrivate];
         fg_flow_bins = [device newBufferWithLength:18 * 256 * 4 options:MTLResourceStorageModePrivate];
         fg_hud_tiles = [device newBufferWithLength:((outW + 7) / 8) * ((outH + 7) / 8) * 12 options:MTLResourceStorageModePrivate];
         fg_hud_fresh = YES;
@@ -139,6 +141,8 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
         fprintf(stderr, "hayt_metal: FG settle: no memory for the flow, going without it\n");
         return NO;
     }
+    fg_flow_ow = outW;
+    fg_flow_oh = outH;
     fg_flow_w = w;
     fg_flow_h = h;
     fg_flow_cells = cells;
@@ -149,6 +153,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
 // the flow, so each runs in one of the flow's steps instead of after them: the same work with five waits fewer. A step sets
 // all it needs and may leave the argument table as it likes.
 static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous,
+                           id<MTLTexture> motion, u64 scale,
                            void (^const beside[FG_BESIDE])(void)) API_AVAILABLE(macos(26.0))
 {
 #define FLOW_SIZE(t) MTLSizeMake((t).width, (t).height, 1)
@@ -220,6 +225,15 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
     [at setTexture:fg_flow_pic[1].gpuResourceID atIndex:2];
     [at setAddress:fg_flow_field.gpuAddress atIndex:0];
     [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][0]) threadsPerThreadgroup:eight];
+    [ce setComputePipelineState:fg_flow_light]; // behind the scene check's place in its buffer
+    [at setTexture:current.gpuResourceID atIndex:0];
+    [at setTexture:previous.gpuResourceID atIndex:1];
+    [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
+    [ce dispatchThreads:MTLSizeMake((current.width + 7) / 8, (current.height + 7) / 8, 1) threadsPerThreadgroup:eight];
+    [ce setComputePipelineState:fg_flow_dim]; // radial edge-dimming fit from the same road in both pictures
+    [at setTexture:motion.gpuResourceID atIndex:2];
+    [at setAddress:scale atIndex:1];
+    [ce dispatchThreadgroups:one threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
 #undef FLOW_SIZE
 #undef FLOW_THEN
@@ -258,7 +272,7 @@ static void fg_settle_unsplit_missed(BOOL format, BOOL size, BOOL match)
     static unsigned missed;
     if (!fg_settle_unsplit_on() || fg_settle_mode() == 2 || missed >= 300 || ++missed < 300) return;
     fprintf(stderr, "hayt_metal: HAYT_METALFX_FG_SETTLE_UNSPLIT=1 is not in use, the HUD may flicker: %s\n",
-            !fg_project_enabled ? "projection is off (HAYT_METALFX_FG_PROJECT=1 needs Apple family 10)"
+            !fg_project_enabled ? "projection is off (HAYT_METALFX_FG_PROJECT=1 needs Apple family 9 or 10)"
             : fg_project_failed ? "projection failed"
             : !fg_settle_mode() ? "HAYT_METALFX_FG_SETTLE is off"
             : fg_flow_failed ? "the motion search failed"
