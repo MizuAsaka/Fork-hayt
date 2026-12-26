@@ -414,7 +414,7 @@ fn ensure_x86_64_runtime(repo_root: &Path, rt_exe: &Path) -> Result<()> {
 
 fn mast_guest_env(
     resolved: &ResolvedConfig,
-    extra_env: impl Fn(&str) -> Option<String>,
+    extra_vars: impl IntoIterator<Item = (String, String)>,
 ) -> BTreeMap<String, String> {
     let mut env = resolved.env_map();
     env.remove("HAYT_MAST_DIR");
@@ -440,11 +440,15 @@ fn mast_guest_env(
         );
     }
 
-    for key in ["RUST_LOG", "HAYT_REVISION"] {
-        if let Some(val) = extra_env(key)
-            && !val.is_empty()
+    for (key, val) in extra_vars {
+        if val.is_empty() {
+            continue;
+        }
+        if matches!(key.as_str(), "RUST_LOG" | "HAYT_REVISION")
+            || key.starts_with("BENCHMARK_")
+            || key.starts_with("VIRAGE_")
         {
-            env.insert(key.to_owned(), val);
+            env.insert(key, val);
         }
     }
     env
@@ -1058,9 +1062,7 @@ fn main() -> Result<ExitCode> {
                     let c = resolved.get("HAYT_CACHE_DIR");
                     c.starts_with('/').then(|| c.to_owned())
                 };
-                let guest_env = mast_guest_env(&resolved, |k| {
-                    std::env::var(k).ok().filter(|v| !v.is_empty())
-                });
+                let guest_env = mast_guest_env(&resolved, std::env::vars());
                 if dry_run {
                     println!(
                         "mast:       {}",
@@ -1600,11 +1602,17 @@ mod tests {
         )
         .unwrap();
 
-        let guest_env = mast_guest_env(&resolved, |k| match k {
-            "RUST_LOG" => Some("info".to_owned()),
-            _ => None,
-        });
+        let guest_env = mast_guest_env(
+            &resolved,
+            [
+                ("RUST_LOG".to_owned(), "info".to_owned()),
+                ("VIRAGE_FLIGHT".to_owned(), "1".to_owned()),
+                ("BENCHMARK_RUN_DIR".to_owned(), r"C:\hayt-bench\run1".to_owned()),
+                ("UNRELATED_HOST_VAR".to_owned(), "ignore-me".to_owned()),
+            ],
+        );
         assert!(!guest_env.contains_key("HAYT_MAST_DIR"));
+        assert!(!guest_env.contains_key("UNRELATED_HOST_VAR"));
         assert_eq!(guest_env["HAYT_MAST"], "1");
         assert_eq!(guest_env["HAYT_GPU"], "metal");
         assert_eq!(guest_env["HAYT_METAL_DLL"], "hayt_metal_mast.dll");
@@ -1613,6 +1621,8 @@ mod tests {
         assert_eq!(guest_env["HAYT_CONTROLS_FILE"], r"C:\hayt\saves\controls.ini");
         assert_eq!(guest_env["HAYT_HOST_CAPS"], resolved.host.to_spec());
         assert_eq!(guest_env["RUST_LOG"], "info");
+        assert_eq!(guest_env["VIRAGE_FLIGHT"], "1");
+        assert_eq!(guest_env["BENCHMARK_RUN_DIR"], r"C:\hayt-bench\run1");
 
         let game_dir = Path::new("/tmp/game");
         let rt_exe = Path::new("/tmp/rt/hayt-rt.exe");
@@ -1641,6 +1651,8 @@ mod tests {
             r"HAYT_CACHE_DIR=C:\hayt\cache",
             r"HAYT_DATA_DIR=C:\hayt\saves",
             r"HAYT_CONTROLS_FILE=C:\hayt\saves\controls.ini",
+            "VIRAGE_FLIGHT=1",
+            r"BENCHMARK_RUN_DIR=C:\hayt-bench\run1",
         ] {
             assert!(
                 before_rt.windows(2).any(|w| w[0] == "--env" && w[1] == expected),

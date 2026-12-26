@@ -354,6 +354,45 @@ log_lines = [
             self.assertEqual(payload["env_overrides"].get("HAYT_VISUAL_SHOT_FG"), "1")
             self.assertIn("HAYT_VISUAL_SHOT_DIR", payload["env_overrides"])
 
+    def test_run_bench_dry_run_mast_uses_c_and_e_drives(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-rb-mast-") as td:
+            tmp = Path(td)
+            (tmp / "virage.dll").write_bytes(b"MZ")
+            tracks = tmp / "tracks" / "zones"
+            tracks.mkdir(parents=True)
+            (tracks / "demo.toml").write_text(
+                '[route]\nmotion = "actor"\nstart = [0, 0, 0]\nend = [10, 0, 0]\n\n[[passes]]\nname = "p1"\nseconds = 20\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "run_bench.py",
+                    "--repo", str(tmp),
+                    "--game", str(tmp / "game.exe"),
+                    "--mods-dir", str(tmp),
+                    "--tracks-dir", str(tmp / "tracks"),
+                    "--track", "demo",
+                    "--runtime", "arm64-mast",
+                    "--dry-run",
+                ]
+                with redirect_stdout(buf):
+                    rc = run_bench.main()
+            finally:
+                sys.argv = old_argv
+            self.assertEqual(rc, 0)
+            text = buf.getvalue()
+            payload = json.loads(text.split("\n\nCommand:", 1)[0])
+            env = payload["env_overrides"]
+            self.assertEqual(env["BENCHMARK_GAME_EXE"], r"E:\game.exe")
+            self.assertTrue(env["HAYT_MODS_DIR"].startswith("C:\\hayt-bench\\"))
+            self.assertTrue(env["BENCHMARK_RUN_DIR"].startswith("C:\\hayt-bench\\"))
+            for key in ("HAYT_MODS_DIR", "BENCHMARK_RUN_DIR", "BENCHMARK_METRICS_DIR", "BENCHMARK_FRAME_FILE", "BENCHMARK_GAME_EXE"):
+                self.assertFalse(env[key].startswith("Z:"), f"{key} must not use Z: under Mast: {env[key]}")
+            self.assertNotIn("HAYT_WINE_ARM64", env)
+            self.assertIn("--runtime arm64-mast", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -274,6 +274,73 @@ def format_path_csv(samples: list[list[float]]) -> bytes:
     return ("\n".join(rows) + "\n").encode("utf-8")
 
 
+def resolve_mast_bin() -> str | None:
+    for cand in (shutil.which("mast"), "/opt/homebrew/bin/mast", "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast"):
+        if cand and Path(cand).is_file():
+            return str(cand)
+    return None
+
+
+def resolve_mast_drive_c(repo: Path) -> Path:
+    mast_bin = resolve_mast_bin()
+    if not mast_bin:
+        raise FileNotFoundError("Could not locate `mast` CLI binary (install with `brew install --cask metalsharp/tap/mast`).")
+    rt_exe = repo / "target/x86_64-pc-windows-gnullvm/release/hayt-rt.exe"
+    if not rt_exe.is_file():
+        raise FileNotFoundError(f"x86_64 runtime not built yet at {rt_exe}")
+
+    def inspect_container() -> str | None:
+        out = subprocess.check_output([mast_bin, "inspect", str(rt_exe)], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            if line.strip().startswith("container"):
+                parts = line.split(None, 1)
+                if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{16,64}", parts[1].strip()):
+                    return parts[1].strip()
+        return None
+
+    cid = inspect_container()
+    if not cid:
+        subprocess.run([mast_bin, "run", str(rt_exe), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        cid = inspect_container()
+    if not cid:
+        raise RuntimeError(f"Could not resolve Mast container id for {rt_exe}")
+    cpath_out = subprocess.check_output([mast_bin, "containers", "path", cid], text=True).strip()
+    cpath = Path(cpath_out)
+    if not cpath.is_dir():
+        raise RuntimeError(f"Mast container path does not exist: {cpath}")
+    return cpath
+
+
+def clone_dir_cow(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(["cp", "-cR", str(src), str(dst)], check=False)
+    if res.returncode != 0:
+        shutil.copytree(src, dst)
+
+
+def sync_mast_cache_in(cache_dir: Path, drive_c: Path) -> None:
+    guest_root = drive_c / "hayt" / "cache"
+    guest_root.mkdir(parents=True, exist_ok=True)
+    for sub in ("shaders", "pipelines"):
+        src = cache_dir / sub
+        if src.is_dir() and any(src.iterdir()):
+            clone_dir_cow(src, guest_root / sub)
+
+
+def sync_mast_cache_out(drive_c: Path, cache_dir: Path) -> None:
+    guest_root = drive_c / "hayt" / "cache"
+    if not guest_root.is_dir():
+        return
+    for sub in ("shaders", "pipelines"):
+        src = guest_root / sub
+        if src.is_dir() and any(src.iterdir()):
+            dst = cache_dir / sub
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+
+
 def build_benchmark_env(
     passes: list[PassSpec],
     game: Path,
@@ -281,19 +348,28 @@ def build_benchmark_env(
     run_dir: Path,
     startup_timeout: int,
     write_paths: bool,
+    *,
+    guest_run_dir: str | None = None,
+    guest_mods_dir: str | None = None,
+    guest_game_exe: str | None = None,
+    path_output_dir: Path | None = None,
 ) -> dict[str, str]:
     env: dict[str, str] = {}
-    env["HAYT_MODS_DIR"] = mac_to_wine_z(mods_dir)
+    win_run_dir = guest_run_dir if guest_run_dir is not None else mac_to_wine_z(run_dir)
+    win_mods_dir = guest_mods_dir if guest_mods_dir is not None else mac_to_wine_z(mods_dir)
+    win_game_exe = guest_game_exe if guest_game_exe is not None else mac_to_wine_z(game)
+    path_dir = path_output_dir if path_output_dir is not None else run_dir
+    env["HAYT_MODS_DIR"] = win_mods_dir
     env["HAYT_KEYS"] = ""
     env["VIRAGE_FLIGHT"] = "1"
     env["BENCHMARK_BOOT_FALLBACK"] = "1"
     env["BENCHMARK_CAMERA_ONLY"] = "1"
     env["BENCHMARK_PASS_COUNT"] = str(len(passes))
     env["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"] = str(startup_timeout)
-    env["BENCHMARK_RUN_DIR"] = mac_to_wine_z(run_dir)
-    env["BENCHMARK_METRICS_DIR"] = mac_to_wine_z(run_dir / "metrics")
-    env["BENCHMARK_GAME_EXE"] = mac_to_wine_z(game)
-    env["BENCHMARK_FRAME_FILE"] = mac_to_wine_z(run_dir / "presents.csv")
+    env["BENCHMARK_RUN_DIR"] = win_run_dir
+    env["BENCHMARK_METRICS_DIR"] = f"{win_run_dir}\\metrics"
+    env["BENCHMARK_GAME_EXE"] = win_game_exe
+    env["BENCHMARK_FRAME_FILE"] = f"{win_run_dir}\\presents.csv"
 
     for idx, ps in enumerate(passes, start=1):
         p = f"BENCHMARK_P{idx}_"
@@ -322,10 +398,11 @@ def build_benchmark_env(
                 " ".join(map(str, wp)) for wp in ps.waypoints
             )
         if ps.path_samples is not None:
-            path_file = run_dir / f"p{idx}-path.csv"
+            path_file = path_dir / f"p{idx}-path.csv"
             if write_paths:
+                path_dir.mkdir(parents=True, exist_ok=True)
                 path_file.write_bytes(format_path_csv(ps.path_samples))
-            env[p + "FLIGHT_PATH"] = mac_to_wine_z(path_file)
+            env[p + "FLIGHT_PATH"] = f"{win_run_dir}\\p{idx}-path.csv"
         if ps.pedestrian_density is not None:
             env[p + "FLIGHT_PEDESTRIAN_DENSITY"] = str(round(ps.pedestrian_density * 1000))
         if ps.vehicle_density is not None:
@@ -651,22 +728,28 @@ def stop_process_group(proc: subprocess.Popen[Any], grace_s: float = 5.0) -> Non
         pass
 
 
-def cleanup_wine_prefix(proc_env: dict[str, str], pass_label: str, game_name: str) -> None:
-    wine_bin = proc_env.get("WINE")
-    if wine_bin:
-        wineserver = Path(wine_bin).parent / "wineserver"
-        if wineserver.is_file():
-            try:
-                subprocess.run(
-                    [str(wineserver), "-k"],
-                    env=proc_env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10.0,
-                    check=False,
-                )
-            except (subprocess.TimeoutExpired, OSError):
-                pass
+def cleanup_wine_prefix(
+    proc_env: dict[str, str],
+    pass_label: str,
+    game_name: str,
+    runtime: str = "arm64-crossarch",
+) -> None:
+    if runtime != "arm64-mast":
+        wine_bin = proc_env.get("WINE")
+        if wine_bin:
+            wineserver = Path(wine_bin).parent / "wineserver"
+            if wineserver.is_file():
+                try:
+                    subprocess.run(
+                        [str(wineserver), "-k"],
+                        env=proc_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10.0,
+                        check=False,
+                    )
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
     time.sleep(1.0)
     game_needle = game_name.lower()
     if not game_needle:
@@ -693,7 +776,9 @@ def cleanup_wine_prefix(proc_env: dict[str, str], pass_label: str, game_name: st
             if any(x in comm for x in ("ssh", "bash", "zsh", "python", "sh")):
                 continue
             cmdline_l = cmdline.lower()
-            if game_needle in cmdline_l and "hayt" in cmdline_l:
+            is_wine_survivor = game_needle in cmdline_l and "hayt" in cmdline_l
+            is_mast_survivor = runtime == "arm64-mast" and "mast-host" in cmdline_l and ("hayt-rt.exe" in cmdline_l or game_needle in cmdline_l)
+            if is_wine_survivor or is_mast_survivor:
                 survivors.append(pid)
         for pid in survivors:
             print(
@@ -716,7 +801,7 @@ def find_game_window_id() -> str | None:
         "var bestId: Int = -1; var bestArea: Double = 0\n"
         "for w in list {\n"
         "  let owner = (w[kCGWindowOwnerName as String] as? String ?? \"\").lowercased()\n"
-        "  if owner.contains(\"wine\") || owner.contains(\"hayt\") || owner.contains(\"game\") {\n"
+        "  if owner.contains(\"wine\") || owner.contains(\"hayt\") || owner.contains(\"game\") || owner.contains(\"mast\") {\n"
         "    if let b = w[kCGWindowBounds as String] as? [String: Any],\n"
         "       let ww = b[\"Width\"] as? Double, let hh = b[\"Height\"] as? Double,\n"
         "       let wid = w[kCGWindowNumber as String] as? Int, ww >= 320, hh >= 200 {\n"
@@ -766,6 +851,7 @@ def execute_single_pass(
     repo: Path,
     game: Path,
     profile: str,
+    runtime: str,
     mods_dir: Path,
     passes: list[PassSpec],
     pass_dir: Path,
@@ -783,17 +869,46 @@ def execute_single_pass(
     visual_burst_stride: int = 4,
     visual_interval: float = 0.0,
     visual_fg: bool = False,
+    cache_dir: Path | None = None,
 ) -> tuple[bool, bool]:
     pass_dir.mkdir(parents=True, exist_ok=True)
     (pass_dir / "metrics").mkdir(exist_ok=True)
-    bench_env = build_benchmark_env(
-        passes=passes,
-        game=game,
-        mods_dir=mods_dir,
-        run_dir=pass_dir,
-        startup_timeout=startup_timeout,
-        write_paths=True,
-    )
+    mast_drive_c: Path | None = None
+    mast_pass_dir: Path | None = None
+    if runtime == "arm64-mast":
+        mast_drive_c = resolve_mast_drive_c(repo)
+        safe_pass_id = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{pass_dir.name}-{pass_label}").strip("-")
+        mast_pass_dir = mast_drive_c / "hayt-bench" / safe_pass_id
+        if mast_pass_dir.exists():
+            shutil.rmtree(mast_pass_dir)
+        mast_mods = mast_pass_dir / "mods"
+        mast_mods.mkdir(parents=True, exist_ok=True)
+        (mast_pass_dir / "metrics").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(mods_dir / "virage.dll", mast_mods / "virage.dll")
+        if cache_dir is not None:
+            sync_mast_cache_in(cache_dir, mast_drive_c)
+        guest_run_dir = f"C:\\hayt-bench\\{safe_pass_id}"
+        bench_env = build_benchmark_env(
+            passes=passes,
+            game=game,
+            mods_dir=mast_mods,
+            run_dir=pass_dir,
+            startup_timeout=startup_timeout,
+            write_paths=True,
+            guest_run_dir=guest_run_dir,
+            guest_mods_dir=f"{guest_run_dir}\\mods",
+            guest_game_exe=f"E:\\{game.name}",
+            path_output_dir=mast_pass_dir,
+        )
+    else:
+        bench_env = build_benchmark_env(
+            passes=passes,
+            game=game,
+            mods_dir=mods_dir,
+            run_dir=pass_dir,
+            startup_timeout=startup_timeout,
+            write_paths=True,
+        )
     combined_overrides = dict(bench_env)
     combined_overrides.update(extra_env)
 
@@ -824,7 +939,7 @@ def execute_single_pass(
     proc_env = os.environ.copy()
     proc_env.update(combined_overrides)
     log_path = pass_dir / "hayt.log"
-    scen_path = pass_dir / "scenario.jsonl"
+    scen_path = (mast_pass_dir / "scenario.jsonl") if mast_pass_dir is not None else (pass_dir / "scenario.jsonl")
     markers_path = pass_dir / "phase-markers.json"
 
     total_measured_s = sum(p.seconds for p in passes)
@@ -994,7 +1109,7 @@ def execute_single_pass(
 
     with log_path.open("w", encoding="utf-8") as log_f:
         proc = subprocess.Popen(
-            [*hayt_cmd, "run", "--profile", profile, str(game)],
+            [*hayt_cmd, "run", "--runtime", runtime, "--profile", profile, str(game)],
             cwd=str(repo),
             env=proc_env,
             stdout=log_f,
@@ -1167,7 +1282,19 @@ def execute_single_pass(
             if visual_shots:
                 poll_pending_metal(force_fallback=True)
             stop_process_group(proc)
-            cleanup_wine_prefix(proc_env, pass_label, game.name)
+            cleanup_wine_prefix(proc_env, pass_label, game.name, runtime=runtime)
+            if mast_pass_dir is not None and mast_pass_dir.is_dir():
+                for fname in ("scenario.jsonl", "presents.csv"):
+                    src_f = mast_pass_dir / fname
+                    if src_f.is_file():
+                        shutil.copy2(src_f, pass_dir / fname)
+                for pcsv in mast_pass_dir.glob("p*-path.csv"):
+                    shutil.copy2(pcsv, pass_dir / pcsv.name)
+                src_metrics = mast_pass_dir / "metrics"
+                if src_metrics.is_dir():
+                    shutil.copytree(src_metrics, pass_dir / "metrics", dirs_exist_ok=True)
+            if mast_drive_c is not None and cache_dir is not None:
+                sync_mast_cache_out(mast_drive_c, cache_dir)
             if visual_shots and shots_dir is not None:
                 manifest = {
                     "track": meta_template.get("track"),
@@ -1254,9 +1381,9 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, help="Explicit output directory for logs and markers")
     ap.add_argument(
         "--runtime",
-        choices=("arm64-crossarch", "arm64-fex"),
+        choices=("arm64-crossarch", "arm64-fex", "arm64-mast"),
         default="arm64-crossarch",
-        help="Native ARM64 Wine translator selection (default: arm64-crossarch)",
+        help="Runtime selection (default: arm64-crossarch)",
     )
     ap.add_argument(
         "--profile",
@@ -1409,8 +1536,9 @@ def main() -> int:
         extra_env["HAYT_CACHE_DIR"] = str(args.cache_dir.resolve())
     if args.fps_cap is not None:
         extra_env["HAYT_FRAME_RATE"] = str(args.fps_cap)
-    extra_env["HAYT_WINE_ARM64"] = "1"
-    extra_env["HAYT_ARM64_TRANSLATOR"] = "fex" if args.runtime == "arm64-fex" else "crossarch"
+    if args.runtime != "arm64-mast":
+        extra_env["HAYT_WINE_ARM64"] = "1"
+        extra_env["HAYT_ARM64_TRANSLATOR"] = "fex" if args.runtime == "arm64-fex" else "crossarch"
 
     for item in args.env:
         if "=" not in item:
@@ -1422,14 +1550,29 @@ def main() -> int:
     cache_dir: Path | None = Path(resolved_cache_raw).resolve() if resolved_cache_raw else None
     seed_pipelines: Path | None = args.seed_pipelines.resolve() if args.seed_pipelines else None
 
-    bench_env = build_benchmark_env(
-        passes=passes,
-        game=game,
-        mods_dir=mods_dir,
-        run_dir=run_dir,
-        startup_timeout=args.startup_timeout,
-        write_paths=False,
-    )
+    if args.runtime == "arm64-mast":
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{run_dir.name}-measured").strip("-")
+        guest_run_preview = f"C:\\hayt-bench\\{safe_id}"
+        bench_env = build_benchmark_env(
+            passes=passes,
+            game=game,
+            mods_dir=mods_dir,
+            run_dir=run_dir,
+            startup_timeout=args.startup_timeout,
+            write_paths=False,
+            guest_run_dir=guest_run_preview,
+            guest_mods_dir=f"{guest_run_preview}\\mods",
+            guest_game_exe=f"E:\\{game.name}",
+        )
+    else:
+        bench_env = build_benchmark_env(
+            passes=passes,
+            game=game,
+            mods_dir=mods_dir,
+            run_dir=run_dir,
+            startup_timeout=args.startup_timeout,
+            write_paths=False,
+        )
     # Explicit user --env / CLI flags win over defaults, except core VIRAGE/BENCHMARK wiring.
     combined_overrides = dict(bench_env)
     combined_overrides.update(extra_env)
@@ -1520,7 +1663,7 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps(meta_template, indent=2))
         print("\nCommand:")
-        print(f"  {' '.join(hayt_cmd)} run --profile {args.profile} {game}")
+        print(f"  {' '.join(hayt_cmd)} run --runtime {args.runtime} --profile {args.profile} {game}")
         return 0
 
     if not repo.is_dir():
@@ -1628,6 +1771,7 @@ def main() -> int:
             repo=repo,
             game=game,
             profile=args.profile,
+            runtime=args.runtime,
             mods_dir=mods_dir,
             passes=passes,
             pass_dir=warm_dir,
@@ -1639,6 +1783,7 @@ def main() -> int:
             abort_on_gpu_error=abort_on_gpu_error,
             stall_timeout=args.stall_timeout,
             max_live_gpu_bytes=max_live_gpu_bytes,
+            cache_dir=cache_dir,
         )
         if w_err:
             print(
@@ -1667,6 +1812,7 @@ def main() -> int:
             repo=repo,
             game=game,
             profile=args.profile,
+            runtime=args.runtime,
             mods_dir=mods_dir,
             passes=passes,
             pass_dir=run_dir,
@@ -1684,6 +1830,7 @@ def main() -> int:
             visual_burst_stride=max(1, min(60, args.visual_burst_stride)),
             visual_interval=max(0.0, float(args.visual_interval)),
             visual_fg=args.visual_fg,
+            cache_dir=cache_dir,
         )
         scored = run_scorer_json(run_dir)
         cache_info = (scored or {}).get("cache") or {}
