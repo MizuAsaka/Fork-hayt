@@ -588,14 +588,22 @@ pub fn text(bytes: &[u8]) -> String {
 #[cfg(windows)]
 type UnixCall = unsafe extern "system" fn(u64, u32, *mut c_void) -> i32;
 #[cfg(windows)]
+type MastCall = unsafe extern "system" fn(u32, *mut c_void) -> i32;
+#[cfg(windows)]
 type QueryMemory = unsafe extern "system" fn(*mut c_void, *const c_void, i32, *mut c_void, usize, *mut usize) -> i32;
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum BridgeDispatch {
+    Wine { handle: u64, unix_call: UnixCall },
+    Mast { call: MastCall },
+}
 
 /// The loaded library.
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 pub struct Bridge {
-    handle: u64,
-    unix_call: UnixCall,
+    dispatch: BridgeDispatch,
 }
 
 #[cfg(target_os = "macos")]
@@ -659,12 +667,49 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 impl Bridge {
-    /// Loads the stub and finds its unix library.
+    /// Loads the stub and finds its unix library (Wine) or MBI export (Mast).
     pub fn load() -> Result<Bridge, String> {
-        let path = std::env::var("HAYT_METAL_DLL").unwrap_or_else(|_| "hayt_metal.dll".into());
+        let path = std::env::var("HAYT_METAL_DLL").unwrap_or_else(|_| {
+            if hayt_core::under_mast() {
+                "hayt_metal_mast.dll".into()
+            } else {
+                "hayt_metal.dll".into()
+            }
+        });
+        let try_mast = hayt_core::under_mast()
+            || path
+                .to_ascii_lowercase()
+                .ends_with("hayt_metal_mast.dll");
         // SAFETY: plain loader calls with NUL-ended names; the function
-        // pointers have the types of Wine's exports.
+        // pointers have the types of Wine's / Mast's exports.
         unsafe {
+            if try_mast {
+                let mast_name = if path
+                    .to_ascii_lowercase()
+                    .ends_with("hayt_metal_mast.dll")
+                {
+                    path.as_str()
+                } else {
+                    "hayt_metal_mast.dll"
+                };
+                let module = LoadLibraryW(wide(mast_name).as_ptr());
+                if !module.is_null()
+                    && let Some(sym) =
+                        GetProcAddress(module, c"hayt_metal_call".as_ptr().cast())
+                {
+                    let call: MastCall = std::mem::transmute(sym);
+                    let bridge = Bridge {
+                        dispatch: BridgeDispatch::Mast { call },
+                    };
+                    let _ = SHARED.set(bridge);
+                    return Ok(bridge);
+                }
+                if hayt_core::under_mast() {
+                    return Err(format!(
+                        "{mast_name} did not load with hayt_metal_call (is Mast running with MAST_BRIDGE_FOLDER containing hayt-metal?)"
+                    ));
+                }
+            }
             let module = LoadLibraryW(wide(&path).as_ptr());
             if module.is_null() {
                 return Err(format!(
@@ -711,7 +756,9 @@ impl Bridge {
                      hayt_metal.so in x86_64-unix or aarch64-unix beside its folder on WINEDLLPATH?"
                 ));
             }
-            let bridge = Bridge { handle, unix_call };
+            let bridge = Bridge {
+                dispatch: BridgeDispatch::Wine { handle, unix_call },
+            };
             let _ = SHARED.set(bridge);
             Ok(bridge)
         }
@@ -725,13 +772,27 @@ impl Bridge {
     /// in it is valid for what the entry does with it.
     pub unsafe fn call<T>(&self, call: Call, args: &mut T) -> i32 {
         // SAFETY: the caller passes the entry's struct.
-        unsafe { (self.unix_call)(self.handle, call as u32, (args as *mut T).cast()) }
+        match self.dispatch {
+            BridgeDispatch::Wine { handle, unix_call } => {
+                unsafe { unix_call(handle, call as u32, (args as *mut T).cast()) }
+            }
+            BridgeDispatch::Mast { call: mast_call } => {
+                unsafe { mast_call(call as u32, (args as *mut T).cast()) }
+            }
+        }
     }
 
     /// Runs [`Call::Nop`]: the cost of a call.
     pub fn nop(&self) {
         // SAFETY: the entry reads nothing.
-        unsafe { (self.unix_call)(self.handle, Call::Nop as u32, std::ptr::null_mut()) };
+        match self.dispatch {
+            BridgeDispatch::Wine { handle, unix_call } => {
+                unsafe { unix_call(handle, Call::Nop as u32, std::ptr::null_mut()) };
+            }
+            BridgeDispatch::Mast { call: mast_call } => {
+                unsafe { mast_call(Call::Nop as u32, std::ptr::null_mut()) };
+            }
+        }
     }
 }
 

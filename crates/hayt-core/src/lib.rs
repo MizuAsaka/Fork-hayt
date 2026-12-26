@@ -26,7 +26,7 @@ pub mod title_defaults;
 
 pub use config::{Config, normalize_host_path};
 #[cfg(windows)]
-pub use platform::{crossarch, native_arm64_wine, rosetta, under_wine, wine_darwin};
+pub use platform::{crossarch, native_arm64_wine, rosetta, under_mast, under_wine, wine_darwin};
 pub use platform::{read_file, window_title};
 pub use policy::{PolicyError, ensure_outside_repo};
 

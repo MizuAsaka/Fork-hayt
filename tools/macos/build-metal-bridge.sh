@@ -72,13 +72,23 @@ PROBE
 /usr/bin/clang -include "$bridge/hayt-family.h" -arch arm64 "$@" -O2 -g -fobjc-arc -fvisibility=hidden \
     -iquote "$root/tools/metal/frame-replay" \
     -iquote "$bridge" \
-    -Wall -Wno-unused-function -dynamiclib -install_name @rpath/hayt_metal.so -o "$so_tmp" \
+    -Wall -Wno-unused-function -dynamiclib -Wl,-no_deduplicate -install_name @rpath/hayt_metal.so -o "$so_tmp" \
     -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
     -I"$root" -x objective-c "$bridge/bridge.m" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit
 codesign -s "${WINE_SIGNING_IDENTITY:--}" -f "$so_tmp" 2>/dev/null || codesign -s - -f "$so_tmp" 2>/dev/null
 nm -gU "$so_tmp" | grep -q ___wine_unix_call_funcs || { echo "$so: no __wine_unix_call_funcs" >&2; exit 1; }
+nm -gU "$so_tmp" | grep -q _mbi_bridge_entry || { echo "$so: no mbi_bridge_entry" >&2; exit 1; }
 mv -f "$so_tmp" "$so"
 cp -f "$so" "$dylib"
+
+mast_plug="$out/mast-bridges/hayt-metal"
+mkdir -p "$mast_plug"
+cp -f "$so" "$mast_plug/libhayt_metal_mast.dylib"
+cat > "$mast_plug/bridge.conf" <<'EOF'
+library libhayt_metal_mast.dylib
+dll hayt_metal_mast.dll
+order 10
+EOF
 
 [ "$cc" = none ] && exit 0
 

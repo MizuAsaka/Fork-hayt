@@ -19,12 +19,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// Native ARM64 Wine translator runtime on macOS (Rosetta is retired in Hayt).
+/// Native ARM64 runtime / translator on macOS (Rosetta is retired in Hayt).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WineRuntime {
     #[default]
     Arm64CrossArch,
     Arm64Fex,
+    Arm64Mast,
 }
 
 impl WineRuntime {
@@ -32,6 +33,7 @@ impl WineRuntime {
         match self {
             Self::Arm64CrossArch => "arm64-crossarch",
             Self::Arm64Fex => "arm64-fex",
+            Self::Arm64Mast => "arm64-mast",
         }
     }
 
@@ -39,7 +41,8 @@ impl WineRuntime {
         match s.trim().to_ascii_lowercase().as_str() {
             "crossarch" | "arm64-crossarch" | "arm64" => Ok(Self::Arm64CrossArch),
             "fex" | "arm64-fex" => Ok(Self::Arm64Fex),
-            other => bail!("unsupported runtime '{other}' (expected crossarch or fex)"),
+            "mast" | "arm64-mast" => Ok(Self::Arm64Mast),
+            other => bail!("unsupported runtime '{other}' (expected crossarch, fex, or mast)"),
         }
     }
 }
@@ -158,6 +161,7 @@ impl HostCaps {
         let macos_major = detect_macos_major().unwrap_or(26);
         let runtime = match std::env::var("HAYT_ARM64_TRANSLATOR").as_deref() {
             Ok("fex" | "arm64-fex") => WineRuntime::Arm64Fex,
+            Ok("mast" | "arm64-mast") => WineRuntime::Arm64Mast,
             _ => WineRuntime::Arm64CrossArch,
         };
         let fsr4_installed = detect_fsr4_installed();
@@ -656,6 +660,8 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_TITLE_PROFILE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_DLL", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_WINE_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MAST_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MAST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_ARM64EC_SDK", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_CPU_PROFILE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_CPU_PROFILE_MS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
@@ -1099,6 +1105,7 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         match h.runtime {
             WineRuntime::Arm64CrossArch => "crossarch",
             WineRuntime::Arm64Fex => "fex",
+            WineRuntime::Arm64Mast => "mast",
         },
         ValueSource::HardwarePolicy("arm64-runtime"),
     );
@@ -1590,7 +1597,11 @@ mod tests {
         for gpu_family in [7u32, 8, 9, 10] {
             for ram_gb in [16u32, 24, 36, 64] {
                 for macos_major in [15u32, 26, 27] {
-                    for runtime in [WineRuntime::Arm64CrossArch, WineRuntime::Arm64Fex] {
+                    for runtime in [
+                        WineRuntime::Arm64CrossArch,
+                        WineRuntime::Arm64Fex,
+                        WineRuntime::Arm64Mast,
+                    ] {
                         let resolved = resolve(&ResolveInput {
                             host: HostCaps {
                                 gpu_family,
@@ -1703,6 +1714,21 @@ mod tests {
         });
         assert_eq!(resolved.get("HAYT_METAL_RESIDENCY_KEEP"), "250");
         assert!(resolved.fallback_count() >= 1);
+    }
+
+    #[test]
+    fn mast_runtime_parsing_and_manifest() {
+        assert_eq!(WineRuntime::parse("mast").unwrap(), WineRuntime::Arm64Mast);
+        assert_eq!(WineRuntime::parse("arm64-mast").unwrap(), WineRuntime::Arm64Mast);
+        let host = HostCaps::parse_override("gpu=apple9,ram=64,macos=27,runtime=mast", &HostCaps::default()).unwrap();
+        assert_eq!(host.runtime, WineRuntime::Arm64Mast);
+        assert_eq!(host.summary(), "apple9/64g/macos27/arm64-mast");
+        let resolved = resolve(&ResolveInput {
+            host,
+            ..Default::default()
+        });
+        assert_eq!(resolved.get("HAYT_ARM64_TRANSLATOR"), "mast");
+        assert!(resolved.manifest_line().contains("arm64-mast"));
     }
 
     #[test]

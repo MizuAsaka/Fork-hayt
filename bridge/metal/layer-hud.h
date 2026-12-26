@@ -15,6 +15,41 @@ static NTSTATUS make_layer(void *p)
             SAY(a->err, "no device yet");
             return 0;
         }
+        if (g_mast_host) {
+            if (!layer) {
+                if (!g_mast_host->window_layer) {
+                    SAY(a->err, "Mast host has no window_layer");
+                    return 0;
+                }
+                void *raw = g_mast_host->window_layer(a->hwnd);
+                if (!raw) {
+                    SAY(a->err, "Mast window_layer returned NULL");
+                    return 0;
+                }
+                layer = (__bridge_transfer CAMetalLayer *)raw;
+                g_mast_hwnd = a->hwnd;
+                int hdr = hdr_on();
+                hayt_on_main_thread(^{
+                    layer.device = device;
+                    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+                    const char *cs = getenv("HAYT_METAL_COLORSPACE");
+                    if (!(cs && strcmp(cs, "0") == 0)) {
+                        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                        layer.colorspace = srgb;
+                        CGColorSpaceRelease(srgb);
+                    }
+                    if (hdr) hdr_tag_layer(layer);
+                    const char *ds = getenv("HAYT_METAL_DISPLAY_SYNC");
+                    if (ds && strcmp(ds, "0") == 0) layer.displaySyncEnabled = NO;
+                    install_mouse_monitor_main();
+                });
+            }
+            CGSize size = fit_layer();
+            a->width = size.width;
+            a->height = size.height;
+            a->ok = 1;
+            return 0;
+        }
         if (!macdrv) macdrv = dlsym(RTLD_DEFAULT, "macdrv_functions");
         if (!macdrv) {
             SAY(a->err, "winemac's macdrv_functions not found");

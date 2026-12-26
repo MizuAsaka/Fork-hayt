@@ -78,6 +78,11 @@ struct LauncherTests {
         precondition(settings.arguments == ["hayt", "run", "--profile", "seriesx-1440p-rt", exe.path])
         precondition(settings.environment["HAYT_ARM64_TRANSLATOR"] == "fex")
 
+        settings.values[wineRuntime.id] = "arm64-mast"
+        precondition(settings.arm64Translator == "mast")
+        precondition(settings.environment["HAYT_ARM64_TRANSLATOR"] == "mast")
+        settings.values[wineRuntime.id] = "arm64-fex"
+
         // 4. Process invocation targets native `hayt` CLI binary
         let proc = settings.process(root: repo)
         precondition(proc.executableURL?.path == stubCli.path)

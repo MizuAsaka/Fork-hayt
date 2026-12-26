@@ -153,7 +153,9 @@ pub fn run(
     if execute {
         check_startup_archive(&title_dir.join(hayt_game::tables::startup_archive(None).0))?;
     }
-    if hayt_core::native_arm64_wine() {
+    if hayt_core::under_mast() {
+        println!("mast host      native arm64 (Mast)");
+    } else if hayt_core::native_arm64_wine() {
         println!(
             "wine host      native arm64 ({})",
             if hayt_core::crossarch() { "CrossArch" } else { "FEX" }
@@ -212,7 +214,7 @@ pub fn run(
     if match std::env::var("HAYT_NOP_CLWB").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
-        _ => hayt_core::crossarch(),
+        _ => hayt_core::crossarch() || hayt_core::under_mast(),
     } {
         println!(
             "clwb loops     {} made NOPs",

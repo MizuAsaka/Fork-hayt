@@ -178,25 +178,41 @@ pub fn use_cache(dir: std::path::PathBuf) {
 /// binary archive file (`pipelines-*` or `*.bin`) under a `metal-cache-*`
 /// subdirectory. Used to avoid skipping rebuilds if the user wiped `<cache>/metal`.
 pub(crate) fn has_archive_files() -> bool {
-    let normalize_env = |v: &str| {
+    let normalize_env = |v: &str| -> Option<std::path::PathBuf> {
         #[cfg(windows)]
         {
             if v.starts_with('/') {
-                std::path::PathBuf::from(format!("Z:{}", v.replace('/', "\\")))
+                if hayt_core::under_mast() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(format!("Z:{}", v.replace('/', "\\"))))
+                }
             } else {
-                std::path::PathBuf::from(v)
+                Some(std::path::PathBuf::from(v))
             }
         }
         #[cfg(target_os = "macos")]
         {
-            hayt_core::normalize_host_path(std::path::PathBuf::from(v))
+            Some(hayt_core::normalize_host_path(std::path::PathBuf::from(v)))
         }
     };
     let root = match std::env::var("HAYT_METAL_CACHE") {
         Ok(v) if v.trim() == "0" => return false,
-        Ok(v) if !v.trim().is_empty() => normalize_env(v.trim()),
+        Ok(v) if !v.trim().is_empty() => match normalize_env(v.trim()) {
+            Some(p) => p,
+            None => match CACHE_DIR.get() {
+                Some(dir) => dir.clone(),
+                None => return false,
+            },
+        },
         _ => match std::env::var("HAYT_CACHE_DIR") {
-            Ok(v) if !v.trim().is_empty() => normalize_env(v.trim()),
+            Ok(v) if !v.trim().is_empty() => match normalize_env(v.trim()) {
+                Some(p) => p,
+                None => match CACHE_DIR.get() {
+                    Some(dir) => dir.clone(),
+                    None => return false,
+                },
+            },
             _ => match CACHE_DIR.get() {
                 Some(dir) => dir.clone(),
                 None => return false,
@@ -226,7 +242,8 @@ pub(crate) fn has_archive_files() -> bool {
 }
 
 /// `path` as the host sees it, through Wine's `wine_get_unix_file_name`;
-/// `None` outside Wine or for a path with no host file.
+/// under Mast returns the guest path directly so the bridge resolves it via
+/// `g_mast_host->mac_path()`. `None` outside Wine/Mast or with no host file.
 #[cfg(windows)]
 fn unix_path(path: &std::path::Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -240,11 +257,21 @@ fn unix_path(path: &std::path::Path) -> Option<String> {
     // heap (null on failure), which is freed here.
     unsafe {
         let module = GetModuleHandleW(kernel32.as_ptr());
-        let f = GetProcAddress(module, c"wine_get_unix_file_name".as_ptr().cast())?;
+        let Some(f) = GetProcAddress(module, c"wine_get_unix_file_name".as_ptr().cast()) else {
+            return if hayt_core::under_mast() {
+                path.to_str().map(str::to_owned)
+            } else {
+                None
+            };
+        };
         let f: UnixName = std::mem::transmute(f);
         let name = f(wide.as_ptr());
         if name.is_null() {
-            return None;
+            return if hayt_core::under_mast() {
+                path.to_str().map(str::to_owned)
+            } else {
+                None
+            };
         }
         let text = std::ffi::CStr::from_ptr(name.cast()).to_str().ok().map(str::to_owned);
         HeapFree(GetProcessHeap(), 0, name.cast());

@@ -127,9 +127,9 @@ let inputOptions = [
     Option("STICK_DEADZONE", "Stick dead zone", "0|0.05|0.1|0.15|0.2|0.25|0.3"),
     Option("PAD_RUMBLE", "Wine controller vibration", "1:On|0:Off", "Xbox and other Wine controllers. For native feedback, choose Configure next to DualSense.")
 ]
-let wineRuntime = Option("WINE_RUNTIME", "ARM64 Wine translator",
-    "arm64-crossarch:Apple CrossArch (default)|arm64-fex:FEX-darwin",
-    "Hayt runs strictly on Native ARM64 Wine 12 + ARM64EC. CrossArch is the default; FEX is an optional fallback.")
+let wineRuntime = Option("WINE_RUNTIME", "Runtime / translator",
+    "arm64-crossarch:Apple CrossArch (default)|arm64-fex:FEX-darwin|arm64-mast:Mast Framework (experimental)",
+    "Hayt runs on Native ARM64 Wine 12 + ARM64EC (CrossArch default, FEX optional) or experimental Mast Framework.")
 let memoryOptions = [
     wineRuntime,
     Option("METAL_TEX_MIP_DROP", "Texture levels to skip", "0|1|2|3", "Higher values save memory and soften textures."),
@@ -460,6 +460,7 @@ struct Settings: Codable {
     var arm64Translator: String? {
         switch values[wineRuntime.id] {
         case "arm64-fex": return "fex"
+        case "arm64-mast": return "mast"
         default: return "crossarch"
         }
     }
@@ -469,22 +470,24 @@ struct Settings: Codable {
         return raw.isEmpty ? "default" : raw
     }
 
-    func runtimeLabel(_ value: String, _ label: String, arm64Installed: Bool, crossArch: Bool) -> String {
+    func runtimeLabel(_ value: String, _ label: String, arm64Installed: Bool, crossArch: Bool, mastInstalled: Bool = false) -> String {
         switch value {
         case "arm64-crossarch": return (arm64Installed && crossArch) ? label : label + " (not installed)"
         case "arm64-fex": return arm64Installed ? label : label + " (not installed)"
+        case "arm64-mast": return mastInstalled ? label : label + " (not installed)"
         default: return label
         }
     }
 
-    func runtimeHint(arm64Installed: Bool, crossArch: Bool) -> String {
+    func runtimeHint(arm64Installed: Bool, crossArch: Bool, mastInstalled: Bool = false) -> String {
+        let mastNote = mastInstalled ? " Mast Framework is detected." : ""
         if arm64Installed && crossArch {
-            return "Native ARM64 Wine 12 is installed with Apple CrossArchitecture.framework and FEX-darwin."
+            return "Native ARM64 Wine 12 is installed with Apple CrossArchitecture.framework and FEX-darwin." + mastNote
         }
         if arm64Installed {
-            return "Native ARM64 Wine 12 is installed with FEX-darwin. Add CrossArchitecture.framework via System → Setup to use CrossArch."
+            return "Native ARM64 Wine 12 is installed with FEX-darwin. Add CrossArchitecture.framework via System → Setup to use CrossArch." + mastNote
         }
-        return "Run ./setup.sh (or System → Setup) to install Native ARM64 Wine 12 + ARM64EC."
+        return "Run ./setup.sh (or System → Setup) to install Native ARM64 Wine 12 + ARM64EC." + mastNote
     }
 
     /// Whether the GPU runs FSR 4 on the port's tensor kernels (Apple GPU family 10, M5). M1 to M4 run its slower
@@ -851,6 +854,19 @@ struct Settings: Codable {
             if let changed = modified(bridgeDir.appendingPathComponent(file)), changed > built { return false }
         }
         return true
+    }
+
+    /// Whether Mast Framework (`mast.framework`) is installed on this Mac or under `target/mast`.
+    static func mastInstalled(root: URL) -> Bool {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast",
+            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast",
+            "/Library/Frameworks/mast.framework/Versions/Current/Helpers/mast",
+            root.appendingPathComponent("target/mast/mast.framework/Versions/Current/Helpers/mast").path,
+        ]
+        return candidates.contains { fm.isExecutableFile(atPath: $0) }
     }
 
     /// Whether Apple CrossArchitecture.framework is staged into the installed Native ARM64 Wine prefix.

@@ -43,12 +43,32 @@ pub fn read_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
-/// Whether this process is running under Wine (`ntdll.dll` exports `wine_get_version`).
+/// Whether this process is running under Mast Framework (`hayt_metal_mast.dll`
+/// bridge or `HAYT_MAST=1`).
+#[cfg(windows)]
+pub fn under_mast() -> bool {
+    static MAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MAST.get_or_init(|| {
+        if std::env::var("HAYT_MAST").as_deref() == Ok("1") {
+            return true;
+        }
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+        // SAFETY: `GetModuleHandleA` with a static NUL-terminated name only
+        // inspects the loaded module list.
+        unsafe { !GetModuleHandleA(c"hayt_metal_mast.dll".as_ptr().cast()).is_null() }
+    })
+}
+
+/// Whether this process is running under Wine (`ntdll.dll` exports `wine_get_version`)
+/// or Mast Framework (so macOS Metal-layer code paths stay active).
 /// Cached once so hot paths do not contend on Wine's loader lock.
 #[cfg(windows)]
 pub fn under_wine() -> bool {
     static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *WINE.get_or_init(|| {
+        if under_mast() {
+            return true;
+        }
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
         // SAFETY: ntdll is always loaded and both names end with a NUL.
         unsafe {
@@ -61,12 +81,15 @@ pub fn under_wine() -> bool {
     })
 }
 
-/// Whether this process is running under Wine on macOS (either native ARM64 Wine
-/// + CrossArch/FEX or legacy x86-64 Wine under Rosetta 2).
+/// Whether this process is running under Wine or Mast Framework on macOS
+/// (native ARM64 Wine + CrossArch/FEX, Mast Framework, or legacy x86-64 Wine).
 #[cfg(windows)]
 pub fn wine_darwin() -> bool {
     static DARWIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DARWIN.get_or_init(|| {
+        if under_mast() {
+            return true;
+        }
         use std::ffi::{CStr, c_char};
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
         type HostVersion = unsafe extern "C" fn(*mut *const c_char, *mut *const c_char);

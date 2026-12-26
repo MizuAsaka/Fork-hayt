@@ -1,5 +1,6 @@
 // Part of Hayt's ARM64 Metal bridge (bridge-init.h); included in order by bridge.m.
 #pragma once
+#include "mast-bridge.h"
 static NTSTATUS init(void *p)
 {
     struct init_args *a = p;
@@ -43,6 +44,15 @@ static NTSTATUS init(void *p)
                 if (keep_ms() > 1) { pthread_t th; if (!pthread_create(&th, NULL, keep_worker, NULL)) pthread_detach(th); }
             }
             a->cache[sizeof a->cache - 1] = 0;
+            if (g_mast_host) {
+                const char *mc = getenv("HAYT_METAL_CACHE");
+                if (mc && mc[0] == '/') {
+                    strncpy(a->cache, mc, sizeof(a->cache) - 1);
+                    a->cache[sizeof(a->cache) - 1] = 0;
+                } else {
+                    mast_resolve_cache_path(a->cache, a->cache, sizeof(a->cache));
+                }
+            }
             prebuild_init_flag = (a->flags & 2) != 0;
             init_cache(a->cache, !(a->flags & 1));
             mtl4_cmd_init();
@@ -113,6 +123,18 @@ static struct macdrv_functions *macdrv;
 static CAMetalLayer *layer;
 static void *metal_view;
 
+static void hayt_on_main_thread(dispatch_block_t block)
+{
+    if ([NSThread isMainThread]) {
+        block();
+    } else if (macdrv && macdrv->on_main_thread) {
+        macdrv->on_main_thread(block);
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+#define HAYT_HAVE_ON_MAIN_THREAD 1
+
 // HAYT_METAL_RETINA=1 (off unless set). The backing scale of the screen the layer's window
 // is on (2 on Retina displays). winemac leaves the Metal layer at its default scale of 1, so on a 2x display the drawable
 // had half the window's pixels in each direction and the system scaled the presented picture up a second time, which
@@ -125,6 +147,13 @@ static CGFloat window_scale(void)
         retina = v && *v && strcmp(v, "0");
     }
     if (!retina) return layer.contentsScale;
+    if (g_mast_host && g_mast_hwnd && !metal_view && g_mast_host->window_info) {
+        hayt_mbi_window w;
+        memset(&w, 0, sizeof(w));
+        w.size = (uint32_t)sizeof(w);
+        if (g_mast_host->window_info(g_mast_hwnd, &w) == HAYT_MBI_OK && w.backing_scale >= 1.0)
+            return (CGFloat)w.backing_scale;
+    }
     NSView *view = (__bridge NSView *)metal_view;
     NSWindow *window = [view isKindOfClass:[NSView class]] ? view.window : nil;
     CGFloat scale = window ? window.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor;
@@ -164,7 +193,7 @@ static CGSize fit_layer_main(void)
 static CGSize fit_layer(void)
 {
     __block CGSize size;
-    macdrv->on_main_thread(^{
+    hayt_on_main_thread(^{
         size = fit_layer_main();
     });
     return size;

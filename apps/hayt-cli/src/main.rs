@@ -52,7 +52,7 @@ enum TopCommand {
         /// HDR10 toggle: on or off.
         #[arg(long)]
         hdr: Option<String>,
-        /// ARM64 Wine translator runtime: crossarch or fex.
+        /// Runtime / translator: crossarch, fex, or mast.
         #[arg(long)]
         runtime: Option<String>,
         /// Launch through a macOS app bundle to trigger macOS Game Mode (HAYT_APP=1).
@@ -310,6 +310,179 @@ fn find_arm64ec_sdk(repo_root: &Path) -> Option<PathBuf> {
         .find(|p| p.join("crt/lib/arm64ec/msvcrt.lib").is_file())
 }
 
+fn find_mast_framework(repo_root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HAYT_MAST_DIR")
+        && !explicit.trim().is_empty()
+    {
+        let p = PathBuf::from(explicit.trim());
+        if mast_cli_bin(&p).is_file() {
+            return Some(p);
+        }
+        let nested = p.join("Contents/Frameworks/mast.framework");
+        if mast_cli_bin(&nested).is_file() {
+            return Some(nested);
+        }
+        let nested_fw = p.join("mast.framework");
+        if mast_cli_bin(&nested_fw).is_file() {
+            return Some(nested_fw);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        PathBuf::from("/Applications/Mast.app/Contents/Frameworks/mast.framework"),
+        PathBuf::from(&home).join("Applications/Mast.app/Contents/Frameworks/mast.framework"),
+        PathBuf::from("/Library/Frameworks/mast.framework"),
+        repo_root.join("target/mast/mast.framework"),
+    ];
+    candidates.into_iter().find(|p| mast_cli_bin(p).is_file())
+}
+
+fn mast_cli_bin(fw: &Path) -> PathBuf {
+    let current = fw.join("Versions/Current/Helpers/mast");
+    if current.is_file() {
+        return current;
+    }
+    fw.join("Helpers/mast")
+}
+
+fn stage_mast_bridge_folder(bridge_dir: &Path, mast_fw: &Path) -> Result<PathBuf> {
+    let merged = bridge_dir.join("mast-bridges-merged");
+    let _ = std::fs::remove_dir_all(&merged);
+    std::fs::create_dir_all(&merged)?;
+
+    let builtin_bridges = {
+        let cur = mast_fw.join("Versions/Current/Bridges");
+        if cur.is_dir() {
+            cur
+        } else {
+            mast_fw.join("Bridges")
+        }
+    };
+    if builtin_bridges.is_dir() {
+        for entry in std::fs::read_dir(&builtin_bridges)?.flatten() {
+            let name = entry.file_name();
+            if name == "hayt-metal" {
+                continue;
+            }
+            let dst = merged.join(&name);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(entry.path(), &dst).with_context(|| {
+                format!("linking Mast built-in bridge {} -> {}", entry.path().display(), dst.display())
+            })?;
+        }
+    }
+
+    let hayt_plug = bridge_dir.join("mast-bridges/hayt-metal");
+    if !hayt_plug.join("bridge.conf").is_file() {
+        bail!(
+            "Mast bridge plugin missing at {} (rebuild Metal bridge)",
+            hayt_plug.display()
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&hayt_plug, merged.join("hayt-metal")).with_context(|| {
+        format!("linking Hayt Mast bridge plugin {}", hayt_plug.display())
+    })?;
+    Ok(merged)
+}
+
+fn ensure_x86_64_runtime(repo_root: &Path, rt_exe: &Path) -> Result<()> {
+    if rt_exe.is_file() {
+        return Ok(());
+    }
+    eprintln!("hayt: building x86_64 runtime for Mast -> {}", rt_exe.display());
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "x86_64-pc-windows-gnullvm",
+            "-p",
+            "hayt-runtime",
+        ])
+        .current_dir(repo_root)
+        .status()
+        .context("building x86_64-pc-windows-gnullvm hayt-rt.exe (run `rustup target add x86_64-pc-windows-gnullvm` if missing)")?;
+    if !status.success() || !rt_exe.is_file() {
+        bail!(
+            "failed to build x86_64 runtime at {} (ensure `rustup target add x86_64-pc-windows-gnullvm` is installed)",
+            rt_exe.display()
+        );
+    }
+    Ok(())
+}
+
+fn mast_guest_env(
+    resolved: &ResolvedConfig,
+    extra_env: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    let mut env = resolved.env_map();
+    env.remove("HAYT_MAST_DIR");
+    env.insert("HAYT_MAST".to_owned(), "1".to_owned());
+    env.insert("HAYT_METAL_DLL".to_owned(), "hayt_metal_mast.dll".to_owned());
+    env.insert("HAYT_HOST_CAPS".to_owned(), resolved.host.to_spec());
+
+    let needs_win_path = |key: &str, m: &BTreeMap<String, String>| {
+        m.get(key)
+            .map(|v| v.trim().is_empty() || v.trim().starts_with('/'))
+            .unwrap_or(true)
+    };
+    if needs_win_path("HAYT_CACHE_DIR", &env) {
+        env.insert("HAYT_CACHE_DIR".to_owned(), r"C:\hayt\cache".to_owned());
+    }
+    if needs_win_path("HAYT_DATA_DIR", &env) {
+        env.insert("HAYT_DATA_DIR".to_owned(), r"C:\hayt\saves".to_owned());
+    }
+    if needs_win_path("HAYT_CONTROLS_FILE", &env) {
+        env.insert(
+            "HAYT_CONTROLS_FILE".to_owned(),
+            r"C:\hayt\saves\controls.ini".to_owned(),
+        );
+    }
+
+    for key in ["RUST_LOG", "HAYT_REVISION"] {
+        if let Some(val) = extra_env(key)
+            && !val.is_empty()
+        {
+            env.insert(key.to_owned(), val);
+        }
+    }
+    env
+}
+
+fn mast_run_args(
+    game_dir: &Path,
+    rt_exe: &Path,
+    console: &str,
+    guest_exe: &str,
+    title_args: &[String],
+    guest_env: &BTreeMap<String, String>,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let mut args = vec![
+        OsString::from("run"),
+        OsString::from("--in"),
+        game_dir.as_os_str().to_owned(),
+    ];
+    for (k, v) in guest_env {
+        args.push(OsString::from("--env"));
+        args.push(OsString::from(format!("{k}={v}")));
+    }
+    args.push(rt_exe.as_os_str().to_owned());
+    args.push(OsString::from("run"));
+    args.push(OsString::from("--execute"));
+    args.push(OsString::from("--console"));
+    args.push(OsString::from(console));
+    args.push(OsString::from(guest_exe));
+    if !title_args.is_empty() {
+        args.push(OsString::from("--"));
+        for a in title_args {
+            args.push(OsString::from(a));
+        }
+    }
+    args
+}
+
 fn find_wine_prefix(repo_root: &Path, runtime: WineRuntime) -> PathBuf {
     if let Ok(pfx) = std::env::var("WINEPREFIX")
         && !pfx.is_empty()
@@ -317,7 +490,7 @@ fn find_wine_prefix(repo_root: &Path, runtime: WineRuntime) -> PathBuf {
         return PathBuf::from(pfx);
     }
     let suffix = match runtime {
-        WineRuntime::Arm64CrossArch => "wineprefix-arm64-play-crossarch",
+        WineRuntime::Arm64CrossArch | WineRuntime::Arm64Mast => "wineprefix-arm64-play-crossarch",
         WineRuntime::Arm64Fex => "wineprefix-arm64-play",
     };
     let home = std::env::var("HOME").unwrap_or_default();
@@ -421,7 +594,13 @@ fn bridge_needs_rebuild(repo_root: &Path, bridge_dir: &Path) -> bool {
     let Some(dll_t) = mtime(&bridge_dir.join("aarch64-windows/hayt_metal.dll")) else {
         return true;
     };
-    let built = so_t.min(dll_t);
+    let Some(mast_dylib_t) = mtime(&bridge_dir.join("mast-bridges/hayt-metal/libhayt_metal_mast.dylib")) else {
+        return true;
+    };
+    let Some(mast_conf_t) = mtime(&bridge_dir.join("mast-bridges/hayt-metal/bridge.conf")) else {
+        return true;
+    };
+    let built = so_t.min(dll_t).min(mast_dylib_t).min(mast_conf_t);
     for rel in [
         "tools/macos/build-metal-bridge.sh",
         "tools/metal/fg-projection/projected.h",
@@ -581,28 +760,34 @@ fn prepare_saves_folder(repo_root: &Path, resolved: &ResolvedConfig) -> Option<P
 fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
     let host = HostCaps::detect(repo_root, None);
     let wine = find_arm64_wine(repo_root);
+    let mast = find_mast_framework(repo_root);
     let sdk = find_arm64ec_sdk(repo_root);
     let mingw = find_llvm_mingw(repo_root);
     let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
+    let x64_rt_exe = repo_root.join("target/x86_64-pc-windows-gnullvm/release/hayt-rt.exe");
     let bridge_so = repo_root.join("target/metal-arm64/aarch64-unix/hayt_metal.so");
     let bridge_dll = repo_root.join("target/metal-arm64/aarch64-windows/hayt_metal.dll");
+    let mast_plug = repo_root.join("target/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib");
     let low_power = low_power_mode_on();
     let chromium = detect_chromium_gpu_helpers();
 
     if as_json {
         println!(
-            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"arm64ec_sdk\": {},\n  \"arm64ec_runtime\": {},\n  \"llvm_mingw\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
+            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"mast_framework\": {},\n  \"arm64ec_sdk\": {},\n  \"arm64ec_runtime\": {},\n  \"x86_64_runtime\": {},\n  \"llvm_mingw\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"mast_bridge\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
             host.summary(),
             host.gpu_family,
             host.ram_gb,
             host.macos_major,
             host.runtime.as_str(),
             wine.is_some(),
+            mast.is_some(),
             sdk.is_some(),
             rt_exe.is_file(),
+            x64_rt_exe.is_file(),
             mingw.is_some(),
             bridge_so.is_file(),
             bridge_dll.is_file(),
+            mast_plug.is_file(),
             host.fsr4_installed,
             low_power.map(|b| b.to_string()).unwrap_or_else(|| "null".to_owned()),
             chromium.len(),
@@ -617,6 +802,12 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
         wine.as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "MISSING (run ./setup.sh)".to_owned())
+    );
+    println!(
+        "  mast framework:  {}",
+        mast.as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed (optional: brew install --cask metalsharp/tap/mast)".to_owned())
     );
     println!(
         "  arm64ec sdk:     {}",
@@ -639,9 +830,14 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
         if rt_exe.is_file() { "ok" } else { "not built (auto-built on `hayt run`)" }
     );
     println!(
-        "  metal bridge:    so={} dll={}",
+        "  x86_64 runtime:  {}",
+        if x64_rt_exe.is_file() { "ok" } else { "not built (auto-built on `hayt run --runtime mast`)" }
+    );
+    println!(
+        "  metal bridge:    so={} dll={} mast={}",
         if bridge_so.is_file() { "ok" } else { "missing" },
-        if bridge_dll.is_file() { "ok" } else { "missing" }
+        if bridge_dll.is_file() { "ok" } else { "missing" },
+        if mast_plug.is_file() { "ok" } else { "missing" }
     );
     println!(
         "  fsr4 runtime:    {}",
@@ -841,6 +1037,111 @@ fn main() -> Result<ExitCode> {
                     eprintln!("config {}: {}: {}", d.severity.as_str(), d.key, d.message);
                 }
                 return Ok(ExitCode::from(2));
+            }
+            if resolved.host.runtime == WineRuntime::Arm64Mast {
+                let mast_fw = find_mast_framework(&repo_root);
+                let rt_exe =
+                    repo_root.join("target/x86_64-pc-windows-gnullvm/release/hayt-rt.exe");
+                let bridge_override = std::env::var("BRIDGE_DIR").ok();
+                let (bridge_dir, is_fsr4) =
+                    select_bridge_dir(&repo_root, &resolved, bridge_override.as_deref());
+                let game_dir = exe
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let exe_name = exe
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "title.exe".to_owned());
+                let guest_exe = format!(r"E:\{exe_name}");
+                let explicit_cache = {
+                    let c = resolved.get("HAYT_CACHE_DIR");
+                    c.starts_with('/').then(|| c.to_owned())
+                };
+                let guest_env = mast_guest_env(&resolved, |k| {
+                    std::env::var(k).ok().filter(|v| !v.is_empty())
+                });
+                if dry_run {
+                    println!(
+                        "mast:       {}",
+                        mast_fw
+                            .as_ref()
+                            .map(|p| mast_cli_bin(p).display().to_string())
+                            .unwrap_or_else(|| "<auto>".to_owned())
+                    );
+                    println!(
+                        "runtime:    {} ({})",
+                        rt_exe.display(),
+                        if rt_exe.is_file() { "present" } else { "would build" }
+                    );
+                    println!(
+                        "bridge:     {} ({}{})",
+                        bridge_dir.display(),
+                        if bridge_needs_rebuild(&repo_root, &bridge_dir) { "would build" } else { "fresh" },
+                        if is_fsr4 { ", fsr4" } else { "" }
+                    );
+                    println!("game_dir:   {} (mapped to E:\\)", game_dir.display());
+                    println!("guest_exe:  {guest_exe}");
+                    println!("guest_data: C:\\hayt\\saves");
+                    println!("guest_cache:C:\\hayt\\cache");
+                    if let Some(c) = &explicit_cache {
+                        println!("metal_cache:{c}");
+                    }
+                    let env_preview = guest_env
+                        .keys()
+                        .map(|k| format!("{k}=..."))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!("guest_env:  {} vars (--env {env_preview})", guest_env.len());
+                    println!("flags:      run --execute --console {}", resolved.get("HAYT_CONSOLE"));
+                    if !title_args.is_empty() {
+                        println!("title_args: {}", title_args.join(" "));
+                    }
+                    if let Some(l) = &log {
+                        println!("log:        {}", l.display());
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let mast_fw = mast_fw.context(
+                    "Mast framework not found; install with `brew install --cask metalsharp/tap/mast` or set HAYT_MAST_DIR",
+                )?;
+                let mast_bin = mast_cli_bin(&mast_fw);
+                if !no_build {
+                    ensure_metal_bridge(&repo_root, &bridge_dir, is_fsr4)?;
+                    ensure_x86_64_runtime(&repo_root, &rt_exe)?;
+                } else if !rt_exe.is_file() {
+                    bail!(
+                        "x86_64 runtime missing at {} (omit --no-build or run `cargo build --release --target x86_64-pc-windows-gnullvm -p hayt-runtime`)",
+                        rt_exe.display()
+                    );
+                }
+                let merged_bridges = stage_mast_bridge_folder(&bridge_dir, &mast_fw)?;
+                let args = mast_run_args(
+                    game_dir,
+                    &rt_exe,
+                    resolved.get("HAYT_CONSOLE"),
+                    &guest_exe,
+                    &title_args,
+                    &guest_env,
+                );
+                let mut cmd = Command::new(&mast_bin);
+                cmd.args(&args)
+                    .envs(resolved.env_map())
+                    .env("HAYT_MAST", "1")
+                    .env("MAST_BRIDGE_FOLDER", &merged_bridges);
+                if let Some(c) = &explicit_cache {
+                    cmd.env("HAYT_METAL_CACHE", c);
+                }
+                if let Some(log_path) = log {
+                    if let Some(parent) = log_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let file = std::fs::File::create(&log_path)?;
+                    let err_file = file.try_clone()?;
+                    cmd.stdout(file).stderr(err_file);
+                }
+                let status = cmd.status().context("launching Mast")?;
+                return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
             }
             let prefix = find_wine_prefix(&repo_root, resolved.host.runtime);
             let wine = find_arm64_wine(&repo_root);
@@ -1237,5 +1538,126 @@ mod tests {
             overridden["WINEDLLOVERRIDES"],
             "mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b;foo=n"
         );
+    }
+
+    #[test]
+    fn mast_cli_dry_run_and_bridge_staging() {
+        let parsed = Cli::try_parse_from([
+            "hayt",
+            "run",
+            "--runtime",
+            "mast",
+            "--dry-run",
+            "--no-build",
+            "/tmp/game/title.exe",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            TopCommand::Run {
+                runtime: Some(ref rt),
+                dry_run: true,
+                no_build: true,
+                ..
+            } if rt == "mast"
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_fw = tmp.path().join("mast.framework");
+        let fake_helper = fake_fw.join("Versions/Current/Helpers/mast");
+        let fake_builtin = fake_fw.join("Versions/Current/Bridges/other");
+        std::fs::create_dir_all(fake_helper.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&fake_builtin).unwrap();
+        std::fs::write(&fake_helper, "#!/bin/sh\n").unwrap();
+        std::fs::write(fake_builtin.join("bridge.conf"), "library libother.dylib\n").unwrap();
+
+        let fake_bridge_dir = tmp.path().join("metal-arm64");
+        let hayt_plug = fake_bridge_dir.join("mast-bridges/hayt-metal");
+        std::fs::create_dir_all(&hayt_plug).unwrap();
+        std::fs::write(hayt_plug.join("bridge.conf"), "library libhayt_metal_mast.dylib\n").unwrap();
+
+        let merged = stage_mast_bridge_folder(&fake_bridge_dir, &fake_fw).unwrap();
+        assert!(merged.join("other/bridge.conf").is_file());
+        assert!(merged.join("hayt-metal/bridge.conf").is_file());
+        assert_eq!(mast_cli_bin(&fake_fw), fake_helper);
+    }
+
+    #[test]
+    fn mast_run_args_forwards_guest_env_before_program() {
+        let root = workspace_root();
+        let mut overrides = BTreeMap::new();
+        overrides.insert("HAYT_MAST_DIR".to_owned(), "/opt/Mast.app".to_owned());
+        overrides.insert("HAYT_GPU".to_owned(), "metal".to_owned());
+        overrides.insert("HAYT_CACHE_DIR".to_owned(), "/Users/tester/cache".to_owned());
+        let resolved = resolve_cli_config(
+            &root,
+            "",
+            Some("runtime=arm64-mast"),
+            None,
+            overrides,
+            &[],
+            false,
+        )
+        .unwrap();
+
+        let guest_env = mast_guest_env(&resolved, |k| match k {
+            "RUST_LOG" => Some("info".to_owned()),
+            _ => None,
+        });
+        assert!(!guest_env.contains_key("HAYT_MAST_DIR"));
+        assert_eq!(guest_env["HAYT_MAST"], "1");
+        assert_eq!(guest_env["HAYT_GPU"], "metal");
+        assert_eq!(guest_env["HAYT_METAL_DLL"], "hayt_metal_mast.dll");
+        assert_eq!(guest_env["HAYT_CACHE_DIR"], r"C:\hayt\cache");
+        assert_eq!(guest_env["HAYT_DATA_DIR"], r"C:\hayt\saves");
+        assert_eq!(guest_env["HAYT_CONTROLS_FILE"], r"C:\hayt\saves\controls.ini");
+        assert_eq!(guest_env["HAYT_HOST_CAPS"], resolved.host.to_spec());
+        assert_eq!(guest_env["RUST_LOG"], "info");
+
+        let game_dir = Path::new("/tmp/game");
+        let rt_exe = Path::new("/tmp/rt/hayt-rt.exe");
+        let title_args = vec!["-windowed".to_owned(), "-dx12".to_owned()];
+        let args: Vec<String> = mast_run_args(
+            game_dir,
+            rt_exe,
+            resolved.get("HAYT_CONSOLE"),
+            r"E:\title.exe",
+            &title_args,
+            &guest_env,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+
+        let rt_pos = args.iter().position(|a| a == "/tmp/rt/hayt-rt.exe").unwrap();
+        let before_rt = &args[..rt_pos];
+        let after_rt = &args[rt_pos..];
+
+        assert_eq!(&before_rt[..3], &["run", "--in", "/tmp/game"]);
+        for expected in [
+            "HAYT_MAST=1",
+            "HAYT_GPU=metal",
+            "HAYT_METAL_DLL=hayt_metal_mast.dll",
+            r"HAYT_CACHE_DIR=C:\hayt\cache",
+            r"HAYT_DATA_DIR=C:\hayt\saves",
+            r"HAYT_CONTROLS_FILE=C:\hayt\saves\controls.ini",
+        ] {
+            assert!(
+                before_rt.windows(2).any(|w| w[0] == "--env" && w[1] == expected),
+                "missing --env {expected} before rt_exe: {before_rt:?}"
+            );
+        }
+        assert!(
+            before_rt
+                .windows(2)
+                .any(|w| w[0] == "--env" && w[1] == format!("HAYT_HOST_CAPS={}", resolved.host.to_spec()))
+        );
+        assert!(
+            !before_rt.iter().any(|a| a.starts_with("HAYT_MAST_DIR=")),
+            "HAYT_MAST_DIR must not be forwarded to the guest"
+        );
+        let dashdash = after_rt.iter().position(|a| a == "--").unwrap();
+        assert_eq!(after_rt[dashdash - 1], r"E:\title.exe");
+        assert_eq!(&after_rt[dashdash + 1..], &["-windowed", "-dx12"]);
     }
 }

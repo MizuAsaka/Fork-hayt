@@ -67,9 +67,14 @@ static double hdr_headroom(void)
                     if (n > now) now = n;
                 }
             };
+#ifdef HAYT_HAVE_ON_MAIN_THREAD
+            if (!macdrv && !g_mast_host) macdrv = dlsym(RTLD_DEFAULT, "macdrv_functions");
+            hayt_on_main_thread(look);
+#else
             if (!macdrv) macdrv = dlsym(RTLD_DEFAULT, "macdrv_functions");
             if (macdrv) macdrv->on_main_thread(look);
             else look();
+#endif
             hdr_now = now;
             hdr_most = most;
             // The headroom now is 1.0 until an EDR layer is on screen, or a little more when macOS has just begun to

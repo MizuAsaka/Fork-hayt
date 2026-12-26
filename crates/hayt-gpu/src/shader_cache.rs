@@ -313,18 +313,10 @@ pub(crate) fn halves_local_here() -> bool {
     (halves_local() || halves_shared_lds()) && host_wave32()
 }
 
-/// Whether this runs under Wine (on a Mac: D3DMetal's D3D12).
+/// Whether this runs under Wine or Mast Framework (on a Mac: Metal layer).
 #[cfg(windows)]
 pub(crate) fn under_wine() -> bool {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    // SAFETY: ntdll is always loaded; both names end with a NUL.
-    unsafe {
-        GetProcAddress(
-            GetModuleHandleA(c"ntdll.dll".as_ptr().cast()),
-            c"wine_get_version".as_ptr().cast(),
-        )
-    }
-    .is_some()
+    hayt_core::under_wine()
 }
 
 #[cfg(target_os = "macos")]

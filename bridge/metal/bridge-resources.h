@@ -659,3 +659,54 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     hdr_display,
     configure_ct,
 };
+
+static int32_t hayt_mast_metal_call(uint32_t code, void *args)
+{
+    const uint32_t count = (uint32_t)(sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]));
+    if (code >= count) return HAYT_MBI_FAILED;
+    NTSTATUS (*fn)(void *) = (NTSTATUS (*)(void *))__wine_unix_call_funcs[code];
+    return fn ? (int32_t)fn(args) : HAYT_MBI_FAILED;
+}
+
+static hayt_mbi_status hayt_mast_process_attach(const hayt_mbi_host *host)
+{
+    if (!host || host->abi_version != HAYT_MBI_ABI_VERSION) return HAYT_MBI_FAILED;
+    if (host->size < offsetof(hayt_mbi_host, mac_path) + sizeof(host->mac_path)) return HAYT_MBI_FAILED;
+    g_mast_host = host;
+    return HAYT_MBI_OK;
+}
+
+static void hayt_mast_process_detach(void)
+{
+    g_mast_host = NULL;
+    g_mast_hwnd = 0;
+}
+
+static const hayt_mbi_export hayt_mast_exports[] = {
+    { "hayt_metal_call", (void *)hayt_mast_metal_call, "iIp", NULL, 0 },
+};
+
+static const hayt_mbi_module hayt_mast_modules[] = {
+    { "hayt_metal_mast.dll", hayt_mast_exports, sizeof(hayt_mast_exports) / sizeof(hayt_mast_exports[0]), "1.0.0.0" },
+};
+
+static const hayt_mbi_bridge hayt_mast_bridge_desc = {
+    HAYT_MBI_ABI_VERSION,
+    (uint32_t)sizeof(hayt_mbi_bridge),
+    "hayt-metal",
+    "1.0.0",
+    "GPL-3.0-or-later",
+    hayt_mast_modules,
+    sizeof(hayt_mast_modules) / sizeof(hayt_mast_modules[0]),
+    NULL,
+    0,
+    hayt_mast_process_attach,
+    hayt_mast_process_detach,
+    NULL,
+    0,
+};
+
+__attribute__((visibility("default"))) const hayt_mbi_bridge *mbi_bridge_entry(void)
+{
+    return &hayt_mast_bridge_desc;
+}

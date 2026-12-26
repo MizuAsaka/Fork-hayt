@@ -23,7 +23,9 @@ step "Build ARM64 Metal bridge"
 sh tools/macos/build-metal-bridge.sh "$TMP/metal-arm64" none
 test -f "$TMP/metal-arm64/aarch64-unix/hayt_metal.so"
 test -f "$TMP/metal-arm64/arm64-unix/hayt_metal.dylib"
+test -f "$TMP/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib"
 export BRIDGE_DYLIB="$TMP/metal-arm64/arm64-unix/hayt_metal.dylib"
+export BRIDGE_MAST_DYLIB="$TMP/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib"
 
 step "Rust <-> Obj-C BridgeConfig ABI 41 parity"
 sh tools/tests/bridge-abi-parity.sh
@@ -105,7 +107,8 @@ for test_script in \
     tools/tests/mfx-calm.sh \
     tools/tests/single-clamp.sh \
     tools/tests/air-direct.sh \
-    tools/tests/mtl4-tbdr-polish.sh
+    tools/tests/mtl4-tbdr-polish.sh \
+    tools/tests/mast-bridge-abi.sh
 do
     step "$test_script"
     sh "$test_script"
