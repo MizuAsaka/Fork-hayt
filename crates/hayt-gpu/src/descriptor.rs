@@ -333,11 +333,82 @@ fn unregister_heap(heaps: &mut Vec<Registration>, at: usize) {
 #[cfg(any(windows, test))]
 static AMBIGUOUS_RANGE: std::sync::Once = std::sync::Once::new();
 
+#[cfg(any(windows, test))]
+const SHADER_HEAP_FAST_CAP: usize = 8;
+
+#[cfg(any(windows, test))]
+static SHADER_HEAP_FAST_RANGES: [(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64); SHADER_HEAP_FAST_CAP] =
+    [const { (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)) }; SHADER_HEAP_FAST_CAP];
+
+#[cfg(any(windows, test))]
+static SHADER_HEAP_FAST_LO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+#[cfg(any(windows, test))]
+static SHADER_HEAP_FAST_HI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of valid entries in `SHADER_HEAP_FAST_RANGES`, or `usize::MAX` while
+/// updating or when more than `SHADER_HEAP_FAST_CAP` heaps are registered.
+#[cfg(any(windows, test))]
+static SHADER_HEAP_FAST_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Publishes the registered shader-visible heap ranges into the lock-free
+/// prefilter. Caller must hold `SHADER_HEAPS.write()`.
+#[cfg(any(windows, test))]
+fn sync_shader_heap_fast_ranges(heaps: &[Registration]) {
+    use std::sync::atomic::Ordering;
+    SHADER_HEAP_FAST_LEN.store(usize::MAX, Ordering::Release);
+    if heaps.len() > SHADER_HEAP_FAST_CAP {
+        return;
+    }
+    let mut lo = u64::MAX;
+    let mut hi = 0u64;
+    for (idx, &(start, end, _)) in heaps.iter().enumerate() {
+        SHADER_HEAP_FAST_RANGES[idx].0.store(start, Ordering::Relaxed);
+        SHADER_HEAP_FAST_RANGES[idx].1.store(end, Ordering::Relaxed);
+        lo = lo.min(start);
+        hi = hi.max(end);
+    }
+    SHADER_HEAP_FAST_LO.store(lo, Ordering::Relaxed);
+    SHADER_HEAP_FAST_HI.store(hi, Ordering::Relaxed);
+    SHADER_HEAP_FAST_LEN.store(heaps.len(), Ordering::Release);
+}
+
+/// Lock-free conservative check whether `handle` may lie inside a registered
+/// shader-visible heap (returns `true` during updates or above `SHADER_HEAP_FAST_CAP`).
+#[cfg(any(windows, test))]
+#[inline]
+fn maybe_in_shader_heap(handle: u64) -> bool {
+    use std::sync::atomic::Ordering;
+    let len = SHADER_HEAP_FAST_LEN.load(Ordering::Acquire);
+    if len == 0 {
+        return false;
+    }
+    if len > SHADER_HEAP_FAST_CAP {
+        return true;
+    }
+    if handle < SHADER_HEAP_FAST_LO.load(Ordering::Relaxed)
+        || handle >= SHADER_HEAP_FAST_HI.load(Ordering::Relaxed)
+    {
+        return false;
+    }
+    for i in 0..len {
+        let start = SHADER_HEAP_FAST_RANGES[i].0.load(Ordering::Relaxed);
+        let end = SHADER_HEAP_FAST_RANGES[i].1.load(Ordering::Relaxed);
+        if handle >= start && handle < end {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `handle` lies in a registered shader-visible heap, bound by the
 /// list or not: for the native texture check's counters
 /// (`crate::draw::native_slots`).
 #[cfg(windows)]
 pub(crate) fn in_shader_heap(handle: u64) -> bool {
+    if !maybe_in_shader_heap(handle) {
+        return false;
+    }
     let heaps = SHADER_HEAPS.read();
     heaps.iter().any(|&(start, end, _)| (start..end).contains(&handle))
 }
@@ -365,6 +436,9 @@ fn heap_at(heaps: &[Registration], handle: u64) -> Option<usize> {
 /// so `Heap::drop` cannot free the heap concurrently.
 #[cfg(windows)]
 fn mirror(handle: u64) {
+    if !maybe_in_shader_heap(handle) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     let waited = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::MirrorWaitUs);
     let heaps = SHADER_HEAPS.read();
@@ -1064,6 +1138,7 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         let mut heaps = SHADER_HEAPS.write();
         unregister_heap(&mut heaps, at);
+        sync_shader_heap_fast_ranges(&heaps);
         // mac: its slots are told no more (`HAYT_HEAP_REPORTS`).
         reports::let_go(self.start);
         // Nothing can find the heap by now. The table's lock is taken
@@ -2167,6 +2242,7 @@ pub(crate) extern "system" fn create_heap(
     if visible && result == crate::object::S_OK {
         let mut heaps = SHADER_HEAPS.write();
         register_heap(&mut heaps, (start, start + size), at);
+        sync_shader_heap_fast_ranges(&heaps);
     }
     result
 }
@@ -2734,6 +2810,46 @@ pub(crate) mod tests {
             let _ = r.join().unwrap();
         }
         assert_eq!(*lock.read(), vec![100u64; 4]);
+    }
+
+    #[test]
+    fn shader_heap_fast_ranges_prefilter_handles_gaps_and_overflow() {
+        // Save/restore global prefilter state cleanly at the end.
+        sync_shader_heap_fast_ranges(&[]);
+        assert!(!maybe_in_shader_heap(0x1000));
+
+        let single: Vec<Registration> = vec![(0x1000, 0x2000, 1)];
+        sync_shader_heap_fast_ranges(&single);
+        assert!(!maybe_in_shader_heap(0x0fff));
+        assert!(maybe_in_shader_heap(0x1000));
+        assert!(maybe_in_shader_heap(0x1fff));
+        assert!(!maybe_in_shader_heap(0x2000));
+
+        let multi: Vec<Registration> = vec![(0x1000, 0x2000, 1), (0x5000, 0x6000, 2)];
+        sync_shader_heap_fast_ranges(&multi);
+        assert!(maybe_in_shader_heap(0x1500));
+        assert!(!maybe_in_shader_heap(0x3000));
+        assert!(maybe_in_shader_heap(0x5500));
+        assert!(!maybe_in_shader_heap(0x6000));
+
+        let mut after_drop = multi.clone();
+        unregister_heap(&mut after_drop, 1);
+        sync_shader_heap_fast_ranges(&after_drop);
+        assert!(!maybe_in_shader_heap(0x1500));
+        assert!(maybe_in_shader_heap(0x5500));
+
+        let overflow: Vec<Registration> = (0..=SHADER_HEAP_FAST_CAP)
+            .map(|i| {
+                let base = (i as u64 + 1) * 0x10000;
+                (base, base + 0x1000, i + 1)
+            })
+            .collect();
+        sync_shader_heap_fast_ranges(&overflow);
+        // Above cap: conservatively returns true so callers fall back to SHADER_HEAPS.read().
+        assert!(maybe_in_shader_heap(0x1234));
+
+        sync_shader_heap_fast_ranges(&[]);
+        assert!(!maybe_in_shader_heap(0x5500));
     }
 
     /// The title places its shader-visible heap in its own memory

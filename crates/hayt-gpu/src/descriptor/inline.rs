@@ -20,10 +20,11 @@
 // The readers are Windows and test code (`super::view_at`, the heap sync).
 #![cfg_attr(not(any(windows, test)), allow(dead_code))]
 
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock, RwLock};
 
-use super::{FxBuildHasher, FxHashMap, View, fx_hash};
+use super::{FxBuildHasher, FxHashMap, View};
 
 /// Where the kind sits in a record's `generation` word.
 pub(super) const KIND_SHIFT: u32 = 30;
@@ -66,9 +67,81 @@ static SHAPE_SLABS: [OnceLock<Box<[OnceLock<Shape>]>>; SHAPE_SLAB_COUNT] =
 static SHAPE_NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
 const SHAPE_SHARD_COUNT: usize = 64;
+const SHAPE_TLS_CAP: usize = 256;
+const SHAPE_MIX_K: u64 = 0x517c_c1b7_2722_0a95;
 
-#[repr(align(64))]
-struct ShapeShard(RwLock<FxHashMap<Shape, u32>>);
+#[inline(always)]
+fn mix_u64(h: u64, w: u64) -> u64 {
+    (h.rotate_left(5) ^ w).wrapping_mul(SHAPE_MIX_K)
+}
+
+#[inline]
+fn hash_shape(s: &Shape) -> u64 {
+    let mut h = u64::from(s.0);
+    if s.1[0] == 1 && padding_cleared() {
+        h = mix_u64(h, u64::from(s.1[4]) | (u64::from(s.1[5]) << 32));
+        for i in 0..5 {
+            let lo = u64::from(s.2[i * 2]);
+            let hi = u64::from(s.2[i * 2 + 1]);
+            h = mix_u64(h, lo | (hi << 32));
+        }
+    } else {
+        for i in 0..7 {
+            let lo = u64::from(s.1[i * 2]);
+            let hi = u64::from(s.1[i * 2 + 1]);
+            h = mix_u64(h, lo | (hi << 32));
+        }
+        for i in 0..7 {
+            let lo = u64::from(s.2[i * 2]);
+            let hi = u64::from(s.2[i * 2 + 1]);
+            h = mix_u64(h, lo | (hi << 32));
+        }
+    }
+    h
+}
+
+/// Branchless word-by-word equality avoiding CRT `memcmp` on 116-byte `Shape` keys.
+#[inline(always)]
+fn shape_eq(a: &Shape, b: &Shape) -> bool {
+    if a.0 != b.0 {
+        return false;
+    }
+    if a.1[0] == 1 && b.1[0] == 1 && padding_cleared() {
+        let mut diff = (a.1[4] ^ b.1[4]) | (a.1[5] ^ b.1[5]);
+        for i in 0..10 {
+            diff |= a.2[i] ^ b.2[i];
+        }
+        return diff == 0;
+    }
+    let mut diff = 0u32;
+    for i in 0..14 {
+        diff |= a.1[i] ^ b.1[i];
+        diff |= a.2[i] ^ b.2[i];
+    }
+    diff == 0
+}
+
+#[derive(Clone, Copy)]
+struct ShapeKey(Shape);
+
+impl PartialEq for ShapeKey {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        shape_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ShapeKey {}
+
+impl Hash for ShapeKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(hash_shape(&self.0));
+    }
+}
+
+#[repr(align(128))]
+struct ShapeShard(RwLock<FxHashMap<ShapeKey, u32>>);
 
 static SHAPE_SHARDS: LazyLock<Box<[ShapeShard]>> = LazyLock::new(|| {
     (0..SHAPE_SHARD_COUNT)
@@ -77,10 +150,11 @@ static SHAPE_SHARDS: LazyLock<Box<[ShapeShard]>> = LazyLock::new(|| {
         .into_boxed_slice()
 });
 
-#[inline]
-fn shape_shard(shape: &Shape) -> &'static ShapeShard {
-    let h = fx_hash(shape);
-    &SHAPE_SHARDS[((h ^ (h >> 32)) as usize) & (SHAPE_SHARD_COUNT - 1)]
+type ShapeTlsTable = [Option<(u64, u32, Shape)>; SHAPE_TLS_CAP];
+
+thread_local! {
+    static SHAPE_TLS: std::cell::RefCell<Option<Box<ShapeTlsTable>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[inline]
@@ -226,28 +300,52 @@ fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, 
 /// The number of `shape`, a new one if it is not there yet; `None` when the
 /// shapes are full (the view is then a table entry).
 fn shape_number(shape: Shape) -> Option<u32> {
-    let shard = shape_shard(&shape);
-    if let Some(&at) = shard.0.read().unwrap_or_else(|e| e.into_inner()).get(&shape) {
-        return Some(at);
+    let h = hash_shape(&shape);
+    let slot = (h as usize) & (SHAPE_TLS_CAP - 1);
+    if let Some(id) = SHAPE_TLS.with(|cell| {
+        let tbl = cell.borrow();
+        let entry = tbl.as_deref()?[slot]?;
+        if entry.0 == h && shape_eq(&entry.2, &shape) {
+            Some(entry.1)
+        } else {
+            None
+        }
+    }) {
+        return Some(id);
     }
-    let mut map = shard.0.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(&at) = map.get(&shape) {
-        return Some(at);
-    }
-    let at = claim_shape_id()?;
-    // `HAYT_HEAP_PROFILE`: what a new shape is, at each doubling of their number.
-    if crate::heapprof::on() && at >= 1024 && at.is_power_of_two() {
-        tracing::info!("heap profile: placed shape {at}: unordered {}, resource {:x?}, view {:x?}", shape.0, shape.1, shape.2);
-    }
-    let id = at as usize;
-    let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get_or_init(|| {
-        (0..SHAPE_SLAB_SIZE)
-            .map(|_| OnceLock::new())
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
+    let key = ShapeKey(shape);
+    let shard = &SHAPE_SHARDS[((h ^ (h >> 32)) as usize) & (SHAPE_SHARD_COUNT - 1)];
+    let found = shard.0.read().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let at = match found {
+        Some(at) => at,
+        None => {
+            let mut map = shard.0.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(&at) = map.get(&key) {
+                at
+            } else {
+                let at = claim_shape_id()?;
+                // `HAYT_HEAP_PROFILE`: what a new shape is, at each doubling of their number.
+                if crate::heapprof::on() && at >= 1024 && at.is_power_of_two() {
+                    tracing::info!("heap profile: placed shape {at}: unordered {}, resource {:x?}, view {:x?}", shape.0, shape.1, shape.2);
+                }
+                let id = at as usize;
+                let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get_or_init(|| {
+                    (0..SHAPE_SLAB_SIZE)
+                        .map(|_| OnceLock::new())
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice()
+                });
+                let _ = slab[id & SHAPE_SLAB_MASK].set(shape);
+                map.insert(key, at);
+                at
+            }
+        }
+    };
+    SHAPE_TLS.with(|cell| {
+        let mut tbl = cell.borrow_mut();
+        let table = tbl.get_or_insert_with(|| Box::new([None; SHAPE_TLS_CAP]));
+        table[slot] = Some((h, at, shape));
     });
-    let _ = slab[id & SHAPE_SLAB_MASK].set(shape);
-    map.insert(shape, at);
     Some(at)
 }
 
@@ -550,5 +648,53 @@ mod tests {
         let mut uav_2d_other_plane = uav_2d;
         uav_2d_other_plane[3] = 0;
         assert_ne!(shape_of(true, &clean_buf_res, &uav_2d_other_plane).0, shape_of(true, &clean_buf_res, &uav_2d).0);
+    }
+
+    #[test]
+    fn shape_number_tls_cache_is_consistent_across_threads() {
+        let mut buf_res = [0u32; 14];
+        buf_res[0] = 1;
+        buf_res[4] = 0x10000;
+        let mut buf_desc = [0u32; 16];
+        buf_desc[0] = 28;
+        buf_desc[1] = 1;
+        buf_desc[4] = 128;
+        let (buf_shape, _) = shape_of(false, &buf_res, &buf_desc);
+
+        let mut buf_res2 = buf_res;
+        buf_res2[4] = 0x20000;
+        let (buf_shape2, _) = shape_of(false, &buf_res2, &buf_desc);
+
+        let mut tex_res = [0u32; 14];
+        tex_res[0] = 3; // Texture2D
+        tex_res[4] = 1024;
+        tex_res[6] = 1024;
+        let mut tex_desc = [0u32; 16];
+        tex_desc[0] = 28;
+        tex_desc[1] = 4;
+        let (tex_shape, _) = shape_of(false, &tex_res, &tex_desc);
+
+        let id_buf = shape_number(buf_shape).unwrap();
+        let id_buf_repeat = shape_number(buf_shape).unwrap();
+        let id_buf2 = shape_number(buf_shape2).unwrap();
+        let id_tex = shape_number(tex_shape).unwrap();
+        assert_eq!(id_buf, id_buf_repeat);
+        assert_ne!(id_buf, id_buf2);
+        assert_ne!(id_buf, id_tex);
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        assert_eq!(shape_number(buf_shape), Some(id_buf));
+                        assert_eq!(shape_number(buf_shape2), Some(id_buf2));
+                        assert_eq!(shape_number(tex_shape), Some(id_tex));
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }

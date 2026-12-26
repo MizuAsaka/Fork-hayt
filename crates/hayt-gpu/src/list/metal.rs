@@ -1707,38 +1707,46 @@ impl Recording {
     /// wrote since they were last brought up to date, for [`Recording::sync_changed_slots`], and notes the depth textures
     /// and texture copies the others show.
     fn collect_tables(&mut self, tables: &[(u8, u64)], roots_i: usize) {
-        let mut table: Option<(u8, Option<(u64, usize, (u64, u64, bool, &crate::descriptor::metal::MetalHeap))>)> = None;
+        let mut last_slot: u8 = u8::MAX;
+        let mut cached_handle: u64 = 0;
+        let mut cached_kind: usize = 0;
+        let mut cached_start: u64 = 0;
+        let mut cached_end: u64 = 0;
+        let mut cached_step: u64 = 32;
+        let mut cached_twin: Option<&crate::descriptor::metal::MetalHeap> = None;
         for &(slot, offset) in tables {
-            let span = match table {
-                Some((s, span)) if s == slot => span,
-                _ => {
-                    let span = self.roots[roots_i].get(usize::from(slot)).and_then(|r| {
-                        let Root::Table(handle) = *r else { return None };
-                        let holds = |s: &(u64, u64, u64, _)| handle >= s.0 && handle < s.1;
-                        (0..2).find_map(|kind| {
-                            self.heap_spans[kind]
-                                .filter(holds)
-                                .map(|(start, end, step, twin)| (handle, kind, (start, end, step == 32, twin)))
-                        })
-                    });
-                    table = Some((slot, span));
-                    span
+            if slot != last_slot {
+                last_slot = slot;
+                cached_twin = None;
+                if let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(slot)) {
+                    for kind in 0..2 {
+                        if let Some((start, end, step, twin)) = self.heap_spans[kind]
+                            && handle >= start
+                            && handle < end
+                        {
+                            cached_handle = handle;
+                            cached_kind = kind;
+                            cached_start = start;
+                            cached_end = end;
+                            cached_step = step;
+                            cached_twin = Some(twin);
+                            break;
+                        }
+                    }
                 }
-            };
-            let Some((handle, kind, (start, end, is_32, twin))) = span else { continue };
-            let at = handle + offset;
-            if at >= end {
+            }
+            let Some(twin) = cached_twin else { continue };
+            let at = cached_handle + offset;
+            if at >= cached_end {
                 continue;
             }
-            let index = if is_32 {
-                ((at - start) >> 5) as u32
+            let index = if cached_step == 32 {
+                ((at - cached_start) >> 5) as u32
             } else {
-                // Non-32-byte stride (rare fallback).
-                let step = self.heap_spans[kind].map_or(32, |s| s.2);
-                ((at - start) / step) as u32
+                ((at - cached_start) / cached_step) as u32
             };
             if twin.needs_mirror_in_bounds(index, at) {
-                self.changed_slots[kind].push((index, at));
+                self.changed_slots[cached_kind].push((index, at));
             } else {
                 self.note_attached(twin, index);
             }

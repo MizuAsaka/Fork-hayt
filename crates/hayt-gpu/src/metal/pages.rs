@@ -314,7 +314,7 @@ fn covered_bits() -> &'static [AtomicU64] {
 fn is_page_covered(address: u64) -> bool {
     let page = (address >> PAGE_SHIFT) as usize;
     let Some(bits) = COVERED.get() else { return false };
-    (bits[page >> 6].load(Ordering::Acquire) & (1u64 << (page & 63))) != 0
+    (bits[page >> 6].load(Ordering::Relaxed) & (1u64 << (page & 63))) != 0
 }
 
 static OWNERS: Mutex<Owners> = Mutex::new(Owners {
@@ -692,13 +692,17 @@ pub(crate) fn buffer_released(start: u64, len: u64) {
 /// Names the memory draws use at `address` (`len` bytes), as the D3D12 path
 /// copies it on first use: the title buffer holding it, else a window of
 /// [`WINDOW`] bytes around it, kept for the run.
+#[inline]
 pub(crate) fn name_holding(address: u64, len: u64) {
-    if address < 0x10000 || address >= TOP {
+    if address < 0x10000 || address >= TOP || is_page_covered(address) {
         return;
     }
-    if is_page_covered(address) {
-        return;
-    }
+    name_holding_slow(address, len);
+}
+
+#[cold]
+#[inline(never)]
+fn name_holding_slow(address: u64, len: u64) {
     if let Some((start, len)) = crate::shadow::buffer_holding(address, len) {
         name_buffer(start, len);
         return;
