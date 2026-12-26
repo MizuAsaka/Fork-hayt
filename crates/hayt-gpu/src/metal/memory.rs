@@ -358,6 +358,12 @@ pub(crate) fn resolve_root_view(va: u64) -> (super::Handle, u64, u64, u64, Optio
 /// aligned window, stopping at any unmapped gap) and ensures the span has a
 /// heap pair slot (`Place::id`).
 pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
+    translate_root_view_checked(va).map(|(p, _, _)| p)
+}
+
+/// Like [`translate_root_view`], also returning the valid cache range `[cache_lo, cache_hi)`
+/// over which the returned `Place`'s base wrap/span stays the canonical answer.
+pub(crate) fn translate_root_view_checked(va: u64) -> Option<(Place, u64, u64)> {
     const CHUNK: u64 = 16 << 20;
     const MAX_BUF: u64 = 32 << 20;
     let buf = crate::shadow::buffer_holding(va, 1);
@@ -412,6 +418,7 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
     // wrap follows it. Prefer a covering owned multi-wrap span if one exists so
     // root views share the same canonical GPU VA (avoiding Apple Silicon cache
     // incoherency across aliased `MTLBuffer`s over the same physical pages).
+    let mut range_safe = false;
     let found = if first_end >= hi_limit || !map.contains_key(&first_end) {
         let canon = match find_covering_owned_span_fast(va_u, first_end) {
             Some(p) if p.id.is_some() => Some(p),
@@ -443,13 +450,18 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
             }
             None => None,
         };
+        range_safe = true;
         canon.or_else(|| find(&map, va_u))
     } else {
         // Fast path for multi-wrap root views: if an existing span with a pair
         // id already covers `va` and reaches `hi_limit` (or ends at a gap),
         // use it directly without walking hundreds of 64 KiB wraps. Prefer the
         // largest covering owned span over any virtual span.
-        let fast_span = find_covering_owned_root_span_fast(&map, va_u, hi_limit).or_else(|| {
+        let fast_owned = find_covering_owned_root_span_fast(&map, va_u, hi_limit);
+        let fast_span = if fast_owned.is_some() {
+            range_safe = true;
+            fast_owned
+        } else {
             let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
             let max_len = SPAN_MAX.load(Ordering::Relaxed) as usize;
             let lowest = va_u.saturating_sub(max_len);
@@ -460,6 +472,7 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
                 .map(|(&(s, _), w)| {
                     w.used();
                     let offset = va_u - s;
+                    range_safe = s <= lo_limit && s + w.len >= hi_limit;
                     Place {
                         handle: w.handle,
                         offset: (w.base_offset + offset) as u64,
@@ -470,7 +483,7 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
                         wrap_id: w.wrap_id,
                     }
                 })
-        });
+        };
         if let Some(p) = fast_span {
             Some(p)
         } else {
@@ -482,13 +495,35 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
                 run_end += next.len;
             }
             let (sp, map) = span_for_root_view(map, va_u, first, run_end, lo_limit, hi_limit);
-            sp.or_else(|| find(&map, va_u))
+            if let Some(p) = sp {
+                let start = va.saturating_sub(p.wrap_offset);
+                let end = va.saturating_add(p.left as u64);
+                if start <= lo_limit as u64 && end >= hi_limit as u64 {
+                    range_safe = true;
+                }
+                Some(p)
+            } else {
+                find(&map, va_u)
+            }
         }
     };
-    if let Some(p) = found {
+    found.map(|p| {
         collect(p.handle);
-    }
-    found
+        let (cache_lo, cache_hi) = if range_safe
+            && p.wrap_offset <= va
+            && p.wrap_offset <= p.offset
+            && p.wrap_offset <= p.gpu
+        {
+            let start = va - p.wrap_offset;
+            let end = va.saturating_add(p.left as u64);
+            let lo = start.max(lo_limit as u64);
+            let hi = end.min(hi_limit as u64);
+            if va >= lo && va < hi { (lo, hi) } else { (va, va.saturating_add(1)) }
+        } else {
+            (va, va.saturating_add(1))
+        };
+        (p, cache_lo, cache_hi)
+    })
 }
 
 /// Finds or builds a span covering `[va, run_end)` with an allocated heap pair
@@ -2292,28 +2327,54 @@ static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
 /// and spans), each pinned once until dropped.
 #[derive(Default)]
 pub(crate) struct Pins {
-    handles: HandleSet,
-    /// 4-entry inline MRU skipping `HashSet::insert` on hot wraps.
-    recent: [super::Handle; 4],
-    recent_next: u8,
+    inline: [super::Handle; 8],
+    inline_len: u8,
+    overflow: HandleSet,
     /// True if any `translate` / `translate_root_view` missed or crossed a gap
     /// during this `collecting` scope.
     pub(crate) had_miss: bool,
 }
 
 impl Pins {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0 && self.overflow.is_empty()
+    }
+
+    #[inline]
+    fn insert_handle(&mut self, handle: super::Handle) -> bool {
+        let len = self.inline_len as usize;
+        for &h in &self.inline[..len] {
+            if h == handle {
+                return false;
+            }
+        }
+        if len < self.inline.len() {
+            self.inline[len] = handle;
+            self.inline_len = (len + 1) as u8;
+            return true;
+        }
+        self.overflow.insert(handle)
+    }
+
     /// Merges pins already acquired in `other` into `self`, releasing
     /// duplicate pin counts.
     pub(crate) fn extend_from(&mut self, mut other: Pins) {
         self.had_miss |= other.had_miss;
-        self.recent = [0; 4];
-        self.recent_next = 0;
-        if other.handles.is_empty() {
+        if other.is_empty() {
             return;
         }
         let mut duplicates = Vec::new();
-        for h in other.handles.drain() {
-            if !self.handles.insert(h) {
+        let other_len = other.inline_len as usize;
+        for i in 0..other_len {
+            let h = other.inline[i];
+            if !self.insert_handle(h) {
+                duplicates.push(h);
+            }
+        }
+        other.inline_len = 0;
+        for h in other.overflow.drain() {
+            if !self.insert_handle(h) {
                 duplicates.push(h);
             }
         }
@@ -2352,15 +2413,18 @@ fn unpin_handles(handles: impl IntoIterator<Item = super::Handle>) {
 
 impl Drop for Pins {
     fn drop(&mut self) {
-        if !self.handles.is_empty() {
-            unpin_handles(self.handles.drain());
+        if !self.is_empty() {
+            let len = self.inline_len as usize;
+            let inline = self.inline;
+            self.inline_len = 0;
+            unpin_handles(inline[..len].iter().copied().chain(self.overflow.drain()));
         }
     }
 }
 
 thread_local! {
-    /// Wraps `translate` pinned while a list records or resolves (`collecting`).
-    static SINK: std::cell::RefCell<Option<Pins>> = const { std::cell::RefCell::new(None) };
+    /// Active `Pins` target for `collect` / `note_miss` during `collecting_into`.
+    static SINK: std::cell::Cell<*mut Pins> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 /// Runs `f`, returning with its result the wraps and spans `translate`
@@ -2372,31 +2436,28 @@ pub(crate) fn collecting<R>(f: impl FnOnce() -> R) -> (R, Pins) {
 }
 
 /// Runs `f`, pinning wraps and spans `translate` finds directly into `pins`
-/// so handles already pinned by the current segment skip `PIN_STATE` entirely.
+/// in place so handles already pinned by the current segment skip `PIN_STATE`
+/// entirely without moving `Pins` or toggling a `RefCell` borrow flag.
 pub(crate) fn collecting_into<R>(pins: &mut Pins, f: impl FnOnce() -> R) -> R {
-    struct Guard<'a> {
-        dst: &'a mut Pins,
-        outer: Option<Pins>,
-    }
-    impl Drop for Guard<'_> {
+    struct Guard(*mut Pins);
+    impl Drop for Guard {
+        #[inline]
         fn drop(&mut self) {
-            if let Some(p) = SINK.with(|s| std::mem::replace(&mut *s.borrow_mut(), self.outer.take())) {
-                *self.dst = p;
-            }
+            SINK.with(|s| s.set(self.0));
         }
     }
-    let taken = std::mem::take(pins);
-    let outer = SINK.with(|s| s.borrow_mut().replace(taken));
-    let _guard = Guard { dst: pins, outer };
+    let prev = SINK.with(|s| s.replace(std::ptr::from_mut(pins)));
+    let _guard = Guard(prev);
     f()
 }
 
 fn note_miss() {
-    SINK.with(|s| {
-        if let Some(pins) = s.borrow_mut().as_mut() {
-            pins.had_miss = true;
-        }
-    });
+    let ptr = SINK.with(std::cell::Cell::get);
+    if !ptr.is_null() {
+        // SAFETY: `collecting_into` holds `&mut Pins` exclusively on this thread
+        // for the entire dynamic extent `SINK` points to it.
+        unsafe { (*ptr).had_miss = true };
+    }
 }
 
 /// mac: pins `handle` as [`translate`] does when it finds it (a slot written from a kept buffer entry, which skips
@@ -2406,26 +2467,18 @@ pub(crate) fn pin(handle: super::Handle) {
 }
 
 fn collect(handle: super::Handle) {
-    SINK.with(|s| {
-        if let Some(pins) = s.borrow_mut().as_mut() {
-            if handle != 0
-                && (pins.recent[0] == handle
-                    || pins.recent[1] == handle
-                    || pins.recent[2] == handle
-                    || pins.recent[3] == handle)
-            {
-                return;
-            }
-            let slot = (pins.recent_next & 3) as usize;
-            pins.recent[slot] = handle;
-            pins.recent_next = pins.recent_next.wrapping_add(1);
-            if pins.handles.insert(handle) {
-                let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                let state = state.get_or_insert_with(PinState::default);
-                *state.counts.entry(handle).or_default() += 1;
-            }
-        }
-    });
+    let ptr = SINK.with(std::cell::Cell::get);
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `collecting_into` holds `&mut Pins` exclusively on this thread
+    // for the entire dynamic extent `SINK` points to it.
+    let pins = unsafe { &mut *ptr };
+    if pins.insert_handle(handle) {
+        let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = state.get_or_insert_with(PinState::default);
+        *state.counts.entry(handle).or_default() += 1;
+    }
 }
 
 /// Each present's frame and the serial submitted by then, oldest first.
@@ -4458,7 +4511,7 @@ mod tests {
             pin(h2);
             pin(h1);
         });
-        assert_eq!(pins.handles.len(), 2);
+        assert_eq!(pins.inline_len as usize + pins.overflow.len(), 2);
         {
             let state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
             let st = state.as_ref().expect("pin state initialized");
@@ -4546,5 +4599,73 @@ mod tests {
         );
         assert!(find_covering_owned_span_key(&spans, owned_base + 0x1000, owned_base + 0x3800).is_none());
         sync_owned_index_from_spans(&BTreeMap::new());
+    }
+
+    #[test]
+    fn pins_inline_overflow_extend_and_unwind_safe() {
+        let base = 0xfeed_0000_0000_0000u64;
+        let count_of = |h: super::Handle| -> u32 {
+            let state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            state.as_ref().and_then(|s| s.counts.get(&h).copied()).unwrap_or(0)
+        };
+        let mut p1 = Pins::default();
+        collecting_into(&mut p1, || {
+            // 8 inline handles with duplicates: zero overflow allocation.
+            for k in 1..=8u64 {
+                pin(base + k);
+                pin(base + k);
+            }
+            assert_eq!(p1_placeholder(&[]), 0);
+        });
+        assert_eq!(p1.inline_len, 8);
+        assert!(p1.overflow.is_empty());
+        for k in 1..=8u64 {
+            assert_eq!(count_of(base + k), 1);
+        }
+        // Overflow handles 9..=12 + nested collecting_into + panic unwind.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collecting_into(&mut p1, || {
+                pin(base + 9);
+                pin(base + 10);
+                let mut inner = Pins::default();
+                collecting_into(&mut inner, || {
+                    pin(base + 8); // duplicate of outer
+                    pin(base + 11);
+                    note_miss();
+                    assert!(true);
+                });
+                assert!(inner.had_miss);
+                assert_eq!(count_of(base + 8), 2);
+                assert_eq!(count_of(base + 11), 1);
+                drop(inner);
+                assert_eq!(count_of(base + 8), 1);
+                assert_eq!(count_of(base + 11), 0);
+                panic!("unwind check");
+            });
+        }));
+        assert!(res.is_err());
+        assert!(SINK.with(std::cell::Cell::get).is_null(), "SINK must restore null after unwind");
+        assert!(!p1.overflow.is_empty());
+        assert_eq!(count_of(base + 9), 1);
+        assert_eq!(count_of(base + 10), 1);
+
+        let mut p2 = Pins::default();
+        collecting_into(&mut p2, || {
+            pin(base + 1); // dup
+            pin(base + 10); // dup in overflow
+            pin(base + 12); // unique
+        });
+        p1.extend_from(p2);
+        assert_eq!(count_of(base + 1), 1);
+        assert_eq!(count_of(base + 10), 1);
+        assert_eq!(count_of(base + 12), 1);
+        drop(p1);
+        for k in 1..=12u64 {
+            assert_eq!(count_of(base + k), 0, "handle {k} leaked");
+        }
+    }
+
+    fn p1_placeholder(s: &[u64]) -> usize {
+        s.len()
     }
 }

@@ -147,12 +147,24 @@ pub struct Marks {
 pub const MARKS_LEN: usize = 32;
 const _: () = assert!(size_of::<Marks>() == MARKS_LEN);
 
+/// Fixed byte distance between `chunks` (immediately before) and `slots` when
+/// allocated contiguously for the 2-page RIP-relative `descriptor_sites` stub.
+pub const CHUNKS_PRE_BYTES: usize = 0x10000;
+
 static MARKS: Marks = Marks {
     start: AtomicU64::new(0),
     len: AtomicU64::new(0),
     slots: AtomicPtr::new(std::ptr::null_mut()),
     chunks: AtomicPtr::new(std::ptr::null_mut()),
 };
+
+/// Optional writable mirror page (Page 1 of `descriptor_sites::apply_rip_relative`).
+static MARKS_MIRROR: AtomicUsize = AtomicUsize::new(0);
+
+/// Registers the writable mirror `Marks` address returned by `apply_rip_relative`.
+pub fn set_marks_mirror(addr: usize) {
+    MARKS_MIRROR.store(addr, Release);
+}
 
 /// Slots a byte of the map of chunks stands for (4 KiB of records).
 const CHUNK: usize = 128;
@@ -244,10 +256,20 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
             Some(at) => spare.swap_remove(at),
             None => {
                 // Every byte written here: the memory is there before a
-                // store of the title's marks in it.
-                let bytes = |n: usize| -> &'static [AtomicU8] { Box::leak((0..n).map(|_| AtomicU8::new(0)).collect()) };
+                // store of the title's marks in it. Allocate `[chunks | slots]`
+                // contiguously at `CHUNKS_PRE_BYTES` so the RIP-relative stub
+                // writes both from the single `slots` pointer.
+                let chunk_count = count.div_ceil(CHUNK);
+                let (slots, chunks) = if chunk_count <= CHUNKS_PRE_BYTES {
+                    let total = CHUNKS_PRE_BYTES + count;
+                    let buf: &'static [AtomicU8] = Box::leak((0..total).map(|_| AtomicU8::new(0)).collect());
+                    (&buf[CHUNKS_PRE_BYTES..total], &buf[..chunk_count])
+                } else {
+                    let bytes = |n: usize| -> &'static [AtomicU8] { Box::leak((0..n).map(|_| AtomicU8::new(0)).collect()) };
+                    (bytes(count), bytes(chunk_count))
+                };
                 let blocks = (count * 32).div_ceil(1 << 16);
-                (bytes(count), bytes(count.div_ceil(CHUNK)), &*Box::leak((0..blocks).map(|_| AtomicUsize::new(0)).collect()))
+                (slots, chunks, &*Box::leak((0..blocks).map(|_| AtomicUsize::new(0)).collect()))
             }
         }
     };
@@ -267,6 +289,16 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
     MARKS.start.store(start, Release);
     // Last: a store that sees a length sees the rest.
     MARKS.len.store(count as u64 * 32, Release);
+    let m = MARKS_MIRROR.load(Acquire);
+    if m != 0 && (slots.as_ptr() as usize).wrapping_sub(chunks.as_ptr() as usize) == CHUNKS_PRE_BYTES {
+        // SAFETY: `m` is the writable Page 1 mirror returned by `apply_rip_relative`,
+        // mapped for the lifetime of the image.
+        let mirror = unsafe { &*(m as *const Marks) };
+        mirror.slots.store(slots.as_ptr().cast_mut(), Release);
+        mirror.chunks.store(chunks.as_ptr().cast_mut(), Release);
+        mirror.start.store(start, Release);
+        mirror.len.store(count as u64 * 32, Release);
+    }
     *adopted = Some(Adopted { start, count, slots, chunks, writers, told });
     let [patched, sites] = [2, 3].map(|i| IMAGE[i].load(Relaxed));
     match (mode, told) {
@@ -304,6 +336,11 @@ pub(crate) fn let_go(start: u64) {
     let mut adopted = ADOPTED.write().unwrap_or_else(|e| e.into_inner());
     if adopted.as_ref().is_some_and(|a| a.start == start) {
         MARKS.len.store(0, Release);
+        let m = MARKS_MIRROR.load(Acquire);
+        if m != 0 {
+            // SAFETY: `m` is the writable Page 1 mirror returned by `apply_rip_relative`.
+            unsafe { (*(m as *const Marks)).len.store(0, Release) };
+        }
         if let Some(a) = adopted.take() {
             SPARE.lock().unwrap_or_else(|e| e.into_inner()).push((a.slots, a.chunks, a.writers));
         }

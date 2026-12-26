@@ -49,6 +49,12 @@ pub const SWITCH: &str = "HAYT_HEAP_REPORTS";
 /// map of chunks (a byte for 128 slots).
 pub const MARKS_LEN: usize = 32;
 
+/// Fixed byte offset separating `chunks` immediately before `slots` in the
+/// contiguous allocation used by [`apply_rip_relative`], allowing the chunk
+/// mark write to address `[rcx + rax - CHUNKS_PRE_BYTES]` without loading
+/// a second pointer. Covers up to `65536 * 128 = 8,388,608` slots (256 MiB heap).
+pub const CHUNKS_PRE_BYTES: usize = 0x10000;
+
 /// A store of the title's to hook: the window's offset in the image, the
 /// store's offset in the window and its length, and the window's bytes
 /// (from the `and` to the `cmp`).
@@ -197,6 +203,53 @@ fn stub(store: &[u8], at: u64, to: u64, marks: u64, rax_dead: bool) -> Option<Ve
     Some(out)
 }
 
+/// RIP-relative stub for [`apply_rip_relative`]: reads `Marks` from the
+/// adjacent writable mirror page (`mirror`, Page 1 of a 2-page allocation)
+/// and writes both `slots[slot]` and `chunks[slot >> 7]` from the single
+/// `slots` pointer using `[rcx + rax - CHUNKS_PRE_BYTES]`. Eliminates
+/// `push rdx`, `pop rdx`, `movabs rdx, marks`, and moves `push rcx` / `pop rcx`
+/// inside the in-bounds path with zero added branches.
+fn stub_rip_relative(store: &[u8], at: u64, to: u64, mirror: u64, rax_dead: bool) -> Option<Vec<u8>> {
+    let lea = lea_of(store)?;
+    let rip_disp = |out: &[u8], target: u64| -> Option<[u8; 4]> {
+        let next = to as i64 + out.len() as i64 + 7;
+        Some(i32::try_from(target as i64 - next).ok()?.to_le_bytes())
+    };
+    let mut out = store.to_vec();
+    if !rax_dead {
+        out.push(0x50); // push rax
+    }
+    out.extend(lea); // lea rax, [base+index]
+    let d0 = rip_disp(&out, mirror)?;
+    out.extend([0x48, 0x2b, 0x05]); // sub rax, [rip + disp(mirror.start)]
+    out.extend(d0);
+    let d1 = rip_disp(&out, mirror + 8)?;
+    out.extend([0x48, 0x3b, 0x05]); // cmp rax, [rip + disp(mirror.len)]
+    out.extend(d1);
+    out.extend([0x73, 0x1d]); // jae done
+    let marking = out.len();
+    out.push(0x51); // push rcx
+    let d2 = rip_disp(&out, mirror + 16)?;
+    out.extend([0x48, 0x8b, 0x0d]); // mov rcx, [rip + disp(mirror.slots)]
+    out.extend(d2);
+    out.extend([0x48, 0xc1, 0xe8, 0x05]); // shr rax, 5: the slot
+    out.extend([0xc6, 0x04, 0x01, 0x01]); // mov byte [rcx+rax], 1
+    out.extend([0x48, 0xc1, 0xe8, 0x07]); // shr rax, 7: the chunk
+    out.extend([0xc6, 0x84, 0x01]); // mov byte [rcx+rax-CHUNKS_PRE_BYTES], 1
+    out.extend((-(CHUNKS_PRE_BYTES as i32)).to_le_bytes());
+    out.push(0x01);
+    out.push(0x59); // pop rcx
+    debug_assert_eq!(out.len() - marking, 0x1d, "what the jae jumps over");
+    if !rax_dead {
+        out.push(0x58); // pop rax
+    }
+    let back = at as i64 + store.len() as i64;
+    let next = to as i64 + out.len() as i64 + 5;
+    out.push(0xe9); // jmp back
+    out.extend(i32::try_from(back - next).ok()?.to_le_bytes());
+    Some(out)
+}
+
 /// Why the stores were not patched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -317,6 +370,94 @@ pub unsafe fn apply(base: usize, size: usize, marks: usize, sites: &[Site<'_>]) 
     Ok(jumps.len())
 }
 
+/// Like [`apply`], but allocates 2 adjacent pages (`PAGE_EXECUTE_READ` stubs in
+/// Page 0, `PAGE_READWRITE` [`MARKS_LEN`]-byte mirror in Page 1) and emits
+/// shorter RIP-relative stubs. Returns `(patched_count, mirror_addr)`; the
+/// caller passes `mirror_addr` to `hayt_gpu::heap_reports::set_marks_mirror`.
+///
+/// # Safety
+/// The image stays mapped and no thread runs its code yet; the returned mirror
+/// stays mapped for as long as the image runs.
+#[cfg(windows)]
+pub unsafe fn apply_rip_relative(base: usize, size: usize, sites: &[Site<'_>]) -> Result<(usize, usize), Refused> {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc,
+        VirtualProtect,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    for site in sites {
+        if site.window.checked_add(site.bytes.len()).is_none_or(|end| end > size)
+            || site.store + site.len > site.bytes.len()
+        {
+            return Err(Refused::Outside);
+        }
+        // SAFETY: inside the mapped image (checked above).
+        let there = unsafe { std::slice::from_raw_parts((base + site.window) as *const u8, site.bytes.len()) };
+        if there != site.bytes {
+            return Err(Refused::Differs(site.window));
+        }
+    }
+    const PAGE: usize = 0x1000;
+    let above = (base + size).next_multiple_of(1 << 20);
+    let wants = (1..2048usize)
+        .filter_map(|step| base.checked_sub(step << 20))
+        .chain((0..2048usize).filter_map(|step| above.checked_add(step << 20)).take_while(|want| want - base < 1 << 31));
+    let mut page = std::ptr::null_mut();
+    for want in wants {
+        // SAFETY: a plain 2-page reservation at a hint; failure returns null.
+        page = unsafe { VirtualAlloc(want as *const _, 2 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if !page.is_null() {
+            break;
+        }
+    }
+    if page.is_null() {
+        return Err(Refused::NoRoom);
+    }
+    let mirror = page as usize + PAGE;
+    let mut code: Vec<u8> = Vec::new();
+    let mut jumps: Vec<(usize, Vec<u8>)> = Vec::new();
+    for site in sites {
+        let at = base + site.window + site.store;
+        let to = page as usize + code.len();
+        let store = &site.bytes[site.store..site.store + site.len];
+        let rax_dead = rax_dead_after(&site.bytes[site.store + site.len..]);
+        let (Some(body), Some(jump)) = (
+            stub_rip_relative(store, at as u64, to as u64, mirror as u64, rax_dead),
+            crate::masked::jump(at as u64, site.len, to as u64),
+        ) else {
+            return Err(Refused::Form(site.window + site.store));
+        };
+        code.extend(body);
+        code.resize(code.len().next_multiple_of(16), 0xcc);
+        jumps.push((at, jump));
+    }
+    if code.len() > PAGE {
+        return Err(Refused::NoRoom);
+    }
+    let mut old = 0;
+    // SAFETY: Page 0 holds the stubs and becomes RX before any jump leads to it;
+    // Page 1 (`mirror`) stays RW and zero-initialized (`len == 0`).
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast::<u8>(), code.len());
+        VirtualProtect(page, PAGE, PAGE_EXECUTE_READ, &mut old);
+        for (at, jump) in &jumps {
+            if VirtualProtect(*at as *const _, jump.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+                return Err(Refused::Protected);
+            }
+            VirtualProtect(*at as *const _, jump.len(), old, &mut old);
+        }
+        for (at, jump) in &jumps {
+            if VirtualProtect(*at as *const _, jump.len(), PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                std::ptr::copy_nonoverlapping(jump.as_ptr(), *at as *mut u8, jump.len());
+                VirtualProtect(*at as *const _, jump.len(), old, &mut old);
+            }
+        }
+        FlushInstructionCache(GetCurrentProcess(), std::ptr::null(), 0);
+    }
+    Ok((jumps.len(), mirror))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +529,48 @@ mod tests {
                 assert!(code.len() <= 80, "site {idx}: {} bytes", code.len());
             }
             assert!(stub(store, at, at + (3 << 30), marks, rax_dead).is_none(), "out of reach");
+        }
+    }
+
+    #[test]
+    fn rip_relative_stub_encodes_compact_marks_and_returns_behind_store() {
+        let expected_dead = [true, true, false, true, false, true];
+        for (idx, s) in SITES.iter().enumerate() {
+            let store = &s.bytes[s.store..s.store + s.len];
+            let rax_dead = rax_dead_after(&s.bytes[s.store + s.len..]);
+            assert_eq!(rax_dead, expected_dead[idx]);
+            let (at, to, mirror) = (0x1_4000_0000u64 + s.window as u64, 0x1_3ff0_0040u64, 0x1_3ff0_1000u64);
+            let code = stub_rip_relative(store, at, to, mirror, rax_dead).expect("rip-rel stub");
+            assert_eq!(&code[..s.len], store, "store bytes unchanged");
+            assert!(!code.windows(2).any(|w| w == [0x48, 0xba]), "no movabs rdx");
+            assert!(!code.windows(1).any(|w| w == [0x52]), "no push rdx");
+            let jae = code.windows(2).position(|w| w == [0x73, 0x1d]).expect("jae 0x1d");
+            // Check sub rax, [rip+disp], cmp rax, [rip+disp], mov rcx, [rip+disp].
+            let sub_at = jae - 14;
+            assert_eq!(&code[sub_at..sub_at + 3], &[0x48, 0x2b, 0x05]);
+            let d0 = i32::from_le_bytes(code[sub_at + 3..sub_at + 7].try_into().unwrap());
+            assert_eq!((to + sub_at as u64 + 7).wrapping_add_signed(i64::from(d0)), mirror);
+            let cmp_at = jae - 7;
+            assert_eq!(&code[cmp_at..cmp_at + 3], &[0x48, 0x3b, 0x05]);
+            let d1 = i32::from_le_bytes(code[cmp_at + 3..cmp_at + 7].try_into().unwrap());
+            assert_eq!((to + cmp_at as u64 + 7).wrapping_add_signed(i64::from(d1)), mirror + 8);
+            assert_eq!(code[jae + 2], 0x51, "push rcx inside in-bounds branch");
+            let mov_at = jae + 3;
+            assert_eq!(&code[mov_at..mov_at + 3], &[0x48, 0x8b, 0x0d]);
+            let d2 = i32::from_le_bytes(code[mov_at + 3..mov_at + 7].try_into().unwrap());
+            assert_eq!((to + mov_at as u64 + 7).wrapping_add_signed(i64::from(d2)), mirror + 16);
+            let chunk_op = code.windows(8).position(|w| w[..3] == [0xc6, 0x84, 0x01] && w[7] == 0x01).expect("chunk store");
+            let disp = i32::from_le_bytes(code[chunk_op + 3..chunk_op + 7].try_into().unwrap());
+            assert_eq!(disp, -(CHUNKS_PRE_BYTES as i32));
+            let pop_len = if rax_dead { 0 } else { 1 };
+            assert_eq!(jae + 2 + 0x1d, code.len() - 5 - pop_len);
+            if !rax_dead {
+                assert_eq!(code[code.len() - 6], 0x58, "pop rax");
+            }
+            let rel = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());
+            assert_eq!(code[code.len() - 5], 0xe9);
+            assert_eq!((to + code.len() as u64).wrapping_add_signed(i64::from(rel)), at + s.len as u64);
+            assert!(stub_rip_relative(store, at, at + (3 << 30), mirror, rax_dead).is_none());
         }
     }
 

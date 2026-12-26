@@ -284,8 +284,9 @@ pub fn run(
     // hayt_gpu::heap_reports); off unless asked for.
     #[cfg(windows)]
     if hayt_gpu::heap_reports::wanted() {
-        use hayt_loader::descriptor_sites::{MARKS_LEN, SWITCH, Site, apply};
+        use hayt_loader::descriptor_sites::{CHUNKS_PRE_BYTES, MARKS_LEN, SWITCH, Site, apply_rip_relative};
         const _: () = assert!(MARKS_LEN == hayt_gpu::heap_reports::MARKS_LEN);
+        const _: () = assert!(CHUNKS_PRE_BYTES == hayt_gpu::heap_reports::CHUNKS_PRE_BYTES);
         let form = match hayt_gpu::heap_reports::mode() {
             hayt_gpu::heap_reports::Mode::Check => "check",
             _ => "1",
@@ -298,18 +299,24 @@ pub fn run(
                     .map(|s| Site { window: s.window as usize, store: s.store, len: s.len, bytes: &s.bytes })
                     .collect();
                 // SAFETY: the image stays mapped, nothing of it has run yet, and
-                // the cells are a static.
-                let done = unsafe { apply(image.base(), size, hayt_gpu::heap_reports::marks_address(), &sites) };
+                // the mirror page stays mapped for the lifetime of the image.
+                let done = unsafe { apply_rip_relative(image.base(), size, &sites) };
                 match done {
-                    Ok(n) => println!(
-                        "heap reports   on ({SWITCH}={form}): {n} of {} descriptor record stores of the title tell the layer their slots ({origin}); its memcpy and memmove are bound to tell too",
-                        sites.len()
-                    ),
-                    Err(why) => println!(
-                        "heap reports   on ({SWITCH}={form}), but the title's descriptor record stores are not patched: {why} ({origin}); heap syncs look at the written pages as before"
-                    ),
+                    Ok((n, mirror)) => {
+                        hayt_gpu::heap_reports::set_marks_mirror(mirror);
+                        println!(
+                            "heap reports   on ({SWITCH}={form}): {n} of {} descriptor record stores of the title tell the layer their slots ({origin}); its memcpy and memmove are bound to tell too",
+                            sites.len()
+                        );
+                        (n, sites.len())
+                    }
+                    Err(why) => {
+                        println!(
+                            "heap reports   on ({SWITCH}={form}), but the title's descriptor record stores are not patched: {why} ({origin}); heap syncs look at the written pages as before"
+                        );
+                        (0, sites.len())
+                    }
                 }
-                (done.unwrap_or(0), sites.len())
             }
             Err(why) => {
                 println!(

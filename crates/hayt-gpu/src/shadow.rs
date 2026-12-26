@@ -2722,66 +2722,116 @@ pub(crate) fn unregister(resource: usize, start: u64) {
 pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(len.max(1))?;
     let epoch = LOOKUP_EPOCH.load(Ordering::Acquire);
-    thread_local! {
-        // Direct-mapped cache of `(addr, end, found_start, found_len)` where
-        // `found_len == u64::MAX` caches a miss.
-        static HOLD_CACHE: std::cell::RefCell<(u64, [(u64, u64, u64, u64); 256])> =
-            const { std::cell::RefCell::new((0, [(0, 0, 0, 0); 256])) };
+    #[derive(Clone, Copy, Default)]
+    struct HoldInterval {
+        valid_lo: u64,
+        valid_hi: u64,
+        found_start: u64,
+        found_len: u64, // u64::MAX => cached None
     }
-    let slot = (address.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ end) as usize & 255;
+    thread_local! {
+        // 16-entry (512 B) ring valid-interval cache of `(epoch, next, entries)`.
+        static HOLD_CACHE: std::cell::RefCell<(u64, usize, [HoldInterval; 16])> =
+            const { std::cell::RefCell::new((0, 0, [HoldInterval { valid_lo: 0, valid_hi: 0, found_start: 0, found_len: 0 }; 16])) };
+    }
     let cached = HOLD_CACHE.with(|c| {
         let mut g = c.borrow_mut();
         if g.0 != epoch {
             g.0 = epoch;
-            g.1.fill((0, 0, 0, 0));
+            g.1 = 0;
+            g.2.fill(HoldInterval::default());
             return None;
         }
-        let (ca, ce, start, blen) = g.1[slot];
-        if ca == address && ce == end && (start != 0 || blen == u64::MAX) {
-            Some(if blen == u64::MAX { None } else { Some((start, blen)) })
-        } else {
-            None
+        for e in &g.2 {
+            if e.valid_hi != 0 && address >= e.valid_lo && end <= e.valid_hi {
+                return Some(if e.found_len == u64::MAX { None } else { Some((e.found_start, e.found_len)) });
+            }
         }
+        None
     });
     if let Some(res) = cached {
         return res;
     }
-    let res = {
+    let (res, valid_lo, valid_hi) = {
         let map = buffers_read();
+        let ceil_small = map.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
         let lowest = end.saturating_sub(BIG_THRESHOLD);
-        let small = if lowest <= address {
-            map.range((lowest, 0)..=(address, usize::MAX))
-                .rev()
-                .find(|(_, e)| e.end >= end)
-                .map(|(k, e)| (k.0, e.end - k.0))
-        } else {
-            None
-        };
-        if small.is_some() {
-            small
+        let mut small_hit: Option<(u64, u64, u64, u64)> = None;
+        let mut small_skipped_max_end = 0u64;
+        if lowest <= address {
+            for (k, e) in map.range((lowest, 0)..=(address, usize::MAX)).rev() {
+                if e.end >= end {
+                    let lo = k.0.max(small_skipped_max_end);
+                    let hi = ceil_small.min(e.end).min(k.0.saturating_add(BIG_THRESHOLD));
+                    small_hit = Some((k.0, e.end - k.0, lo, hi));
+                    break;
+                }
+                small_skipped_max_end = small_skipped_max_end.max(e.end);
+            }
+        }
+        drop(map);
+        if let Some((start, blen, lo, hi)) = small_hit {
+            let (vlo, vhi) = if small_skipped_max_end <= address && lo <= address && end <= hi {
+                (lo, hi)
+            } else {
+                (0, 0)
+            };
+            (Some((start, blen)), vlo, vhi)
         } else {
             let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
+            let big_ceil = big.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
             let max_span = MAX_SPAN.load(Ordering::Relaxed);
             let big_low = end.saturating_sub(max_span);
+            let mut big_hit: Option<(u64, u64, u64)> = None;
+            let mut big_skipped_max_end = 0u64;
             if big_low <= address {
-                big.range((big_low, 0)..=(address, usize::MAX))
-                    .rev()
-                    .find(|&(_, &e)| e >= end)
-                    .map(|(k, &e)| (k.0, e - k.0))
-            } else {
-                None
+                for (k, &e) in big.range((big_low, 0)..=(address, usize::MAX)).rev() {
+                    if e >= end {
+                        big_hit = Some((k.0, e - k.0, e));
+                        break;
+                    }
+                    big_skipped_max_end = big_skipped_max_end.max(e);
+                }
+            }
+            match big_hit {
+                Some((start, blen, bend)) => {
+                    let can_cache = end == address.saturating_add(1)
+                        && small_skipped_max_end <= address
+                        && big_skipped_max_end <= address;
+                    let hi = ceil_small.min(big_ceil).min(bend);
+                    if can_cache && end <= hi {
+                        (Some((start, blen)), address, hi)
+                    } else {
+                        (Some((start, blen)), 0, 0)
+                    }
+                }
+                None => {
+                    let can_cache = end == address.saturating_add(1)
+                        && small_skipped_max_end <= address
+                        && big_skipped_max_end <= address;
+                    let hi = ceil_small.min(big_ceil);
+                    if can_cache && end <= hi {
+                        (None, address, hi)
+                    } else {
+                        (None, 0, 0)
+                    }
+                }
             }
         }
     };
-    HOLD_CACHE.with(|c| {
-        let mut g = c.borrow_mut();
-        if g.0 == epoch {
-            g.1[slot] = match res {
-                Some((s, l)) => (address, end, s, l),
-                None => (address, end, 0, u64::MAX),
-            };
-        }
-    });
+    if valid_lo < valid_hi {
+        HOLD_CACHE.with(|c| {
+            let mut g = c.borrow_mut();
+            if g.0 == epoch {
+                let idx = g.1 & 15;
+                g.2[idx] = match res {
+                    Some((s, l)) => HoldInterval { valid_lo, valid_hi, found_start: s, found_len: l },
+                    None => HoldInterval { valid_lo, valid_hi, found_start: 0, found_len: u64::MAX },
+                };
+                g.1 = g.1.wrapping_add(1);
+            }
+        });
+    }
     res
 }
 
@@ -5749,5 +5799,102 @@ void main(uint3 id : SV_DispatchThreadID) {
         assert!(ranges_disjoint(&[(0x1000, 0x1000), (0x2000, 0x1000)]));
         assert!(ranges_disjoint(&[(0x2000, 0x1000), (0x1000, 0x1000)]));
         assert!(!ranges_disjoint(&[(0x1000, 0x1500), (0x2000, 0x1000)]));
+    }
+
+    #[test]
+    fn buffer_holding_interval_cache_matches_oracle() {
+        let oracle = |address: u64, len: u64| -> Option<(u64, u64)> {
+            let end = address.checked_add(len.max(1))?;
+            let map = buffers_read();
+            let lowest = end.saturating_sub(BIG_THRESHOLD);
+            if lowest <= address
+                && let Some(hit) = map
+                    .range((lowest, 0)..=(address, usize::MAX))
+                    .rev()
+                    .find(|(_, e)| e.end >= end)
+                    .map(|(k, e)| (k.0, e.end - k.0))
+            {
+                return Some(hit);
+            }
+            let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
+            let max_span = MAX_SPAN.load(Ordering::Relaxed);
+            let big_low = end.saturating_sub(max_span);
+            if big_low <= address {
+                big.range((big_low, 0)..=(address, usize::MAX))
+                    .rev()
+                    .find(|&(_, &e)| e >= end)
+                    .map(|(k, &e)| (k.0, e - k.0))
+            } else {
+                None
+            }
+        };
+
+        let base = 0x5_0000_0000u64;
+        let big_len = BIG_THRESHOLD + 0x10_0000;
+        let regs = [
+            (0x9001usize, base, big_len),                      // big parent
+            (0x9002usize, base + 0x1000, 0x2000),              // nested small 1
+            (0x9003usize, base + 0x1000, 0x4000),              // same-start larger small
+            (0x9004usize, base + 0x3000, 0x1000),              // adjacent small
+            (0x9005usize, base + 0x1_0000, 0x8000),            // separated small
+            (0x9006usize, base + 0x1_4000, 0x2000),            // inner overlapping small
+            (0x9007usize, base + big_len + 0x2000, 0x1000),    // past big parent
+        ];
+        for &(id, start, len) in &regs {
+            register(id, start, len);
+        }
+
+        let probes = [
+            (base.saturating_sub(0x100), 1),
+            (base, 1),
+            (base + 0x0800, 1),
+            (base + 0x0fff, 1),
+            (base + 0x0fff, 2),
+            (base + 0x1000, 1),
+            (base + 0x1000, 0x2000),
+            (base + 0x1000, 0x2001),
+            (base + 0x2fff, 1),
+            (base + 0x2fff, 2),
+            (base + 0x3000, 1),
+            (base + 0x3fff, 1),
+            (base + 0x4000, 1),
+            (base + 0x4fff, 1),
+            (base + 0x5000, 1),
+            (base + 0x1_0000, 1),
+            (base + 0x1_3fff, 1),
+            (base + 0x1_3fff, 2),
+            (base + 0x1_4000, 1),
+            (base + 0x1_5fff, 1),
+            (base + 0x1_6000, 1),
+            (base + 0x1_7fff, 1),
+            (base + 0x1_8000, 1),
+            (base + big_len - 1, 1),
+            (base + big_len, 1),
+            (base + big_len + 0x1fff, 1),
+            (base + big_len + 0x2000, 1),
+            (base + big_len + 0x3000, 1),
+        ];
+
+        // Forward then backward twice to exercise both warm hits and boundary transitions.
+        for _ in 0..2 {
+            for &(addr, len) in &probes {
+                assert_eq!(buffer_holding(addr, len), oracle(addr, len), "fwd addr={addr:#x} len={len}");
+            }
+            for &(addr, len) in probes.iter().rev() {
+                assert_eq!(buffer_holding(addr, len), oracle(addr, len), "rev addr={addr:#x} len={len}");
+            }
+        }
+
+        // Unregister one nested buffer and re-verify invalidation.
+        unregister(0x9006usize, base + 0x1_4000);
+        for &(addr, len) in &probes {
+            assert_eq!(buffer_holding(addr, len), oracle(addr, len), "post-unreg addr={addr:#x} len={len}");
+        }
+
+        for &(id, start, _) in &regs {
+            if id != 0x9006usize {
+                unregister(id, start);
+            }
+        }
     }
 }

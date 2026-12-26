@@ -1968,54 +1968,62 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
     };
     let mut matrix = 0usize;
     let mut placed = Vec::with_capacity(jobs.len());
-    for job in jobs {
-        let mut p = Placed { job, words: Vec::new(), fixes: Vec::new(), triangles: 0 };
-        let mut refused = None;
-        let passes = decoded.as_ref().map_or(0, |d| d.passes.len());
-        for (i, g) in p.job.geometries.iter().enumerate() {
-            let transform = match (&matrices, &g.transform) {
-                (Some(b), Some((_, bytes))) if g.triangles() > 0 => {
-                    if transform_finite_and_bounded(bytes) {
-                        b.write(48 * matrix, bytes);
-                    } else {
-                        let k = BAD_TRANSFORMS.fetch_add(1, Ordering::Relaxed);
-                        if k < 20 {
-                            tracing::warn!(dest = format_args!("{:#x}", p.job.dest), geometry = i, "metal rt: sanitized non-finite or out-of-range geometry transform");
+    let mut refused_dests = Vec::new();
+    {
+        let _building = super::memory::BUILDING.read();
+        let _wrap_cache = super::memory::WrapCacheGuard::enter();
+        for job in jobs {
+            let mut p = Placed { job, words: Vec::new(), fixes: Vec::new(), triangles: 0 };
+            let mut refused = None;
+            let passes = decoded.as_ref().map_or(0, |d| d.passes.len());
+            for (i, g) in p.job.geometries.iter().enumerate() {
+                let transform = match (&matrices, &g.transform) {
+                    (Some(b), Some((_, bytes))) if g.triangles() > 0 => {
+                        if transform_finite_and_bounded(bytes) {
+                            b.write(48 * matrix, bytes);
+                        } else {
+                            let k = BAD_TRANSFORMS.fetch_add(1, Ordering::Relaxed);
+                            if k < 20 {
+                                tracing::warn!(dest = format_args!("{:#x}", p.job.dest), geometry = i, "metal rt: sanitized non-finite or out-of-range geometry transform");
+                            }
+                            b.write(48 * matrix, &[0u32; 12]);
                         }
-                        b.write(48 * matrix, &[0u32; 12]);
+                        matrix += 1;
+                        Some((b.handle, 48 * (matrix as u64 - 1)))
                     }
-                    matrix += 1;
-                    Some((b.handle, 48 * (matrix as u64 - 1)))
+                    _ => None,
+                };
+                if crate::mac_switches::metal_rt_check() {
+                    check(p.job.dest, i, g);
                 }
-                _ => None,
-            };
-            if crate::mac_switches::metal_rt_check() {
-                check(p.job.dest, i, g);
+                match place(g, &stand.vertices, transform, decoded.as_mut()) {
+                    Ok((words, fixes)) => {
+                        p.triangles += words[7];
+                        p.words.push(words);
+                        // The operand of the geometry's first word in the command.
+                        p.fixes.extend(fixes.into_iter().map(|(operand, at, len)| (RT_BOTTOM_HEAD + RT_GEOMETRY * i + operand, at, len)));
+                    }
+                    Err(r) => {
+                        refused = Some(r);
+                        break;
+                    }
+                }
             }
-            match place(g, &stand.vertices, transform, decoded.as_mut()) {
-                Ok((words, fixes)) => {
-                    p.triangles += words[7];
-                    p.words.push(words);
-                    // The operand of the geometry's first word in the command.
-                    p.fixes.extend(fixes.into_iter().map(|(operand, at, len)| (RT_BOTTOM_HEAD + RT_GEOMETRY * i + operand, at, len)));
+            match refused {
+                Some(r) => {
+                    r.count();
+                    refused_dests.push(p.job.dest);
+                    // A refused structure's passes are not run.
+                    if let Some(d) = decoded.as_mut() {
+                        d.passes.truncate(passes);
+                    }
                 }
-                Err(r) => {
-                    refused = Some(r);
-                    break;
-                }
+                None => placed.push(p),
             }
         }
-        match refused {
-            Some(r) => {
-                r.count();
-                ended(p.job.dest);
-                // A refused structure's passes are not run.
-                if let Some(d) = decoded.as_mut() {
-                    d.passes.truncate(passes);
-                }
-            }
-            None => placed.push(p),
-        }
+    }
+    for dest in refused_dests {
+        ended(dest);
     }
     // The device's sizes, one call for the call's structures. A bottom level with no triangle
     // is not built: the stand-in is named in its place.

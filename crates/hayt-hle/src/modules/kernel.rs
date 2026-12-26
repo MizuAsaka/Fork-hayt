@@ -387,11 +387,22 @@ fn priority_cap_parse(raw: Option<&str>) -> Option<i32> {
     raw?.trim().parse::<i32>().ok().map(|n| n.clamp(-15, 15))
 }
 
+fn priority_cap_for(raw: Option<&str>, under_mast: bool) -> Option<i32> {
+    match raw {
+        Some(s) => priority_cap_parse(Some(s)),
+        None => under_mast.then_some(0),
+    }
+}
+
 fn priority_cap() -> Option<i32> {
     static CAP: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
         let raw = std::env::var("HAYT_THREAD_PRIORITY_CAP").ok();
-        let cap = priority_cap_parse(raw.as_deref());
+        #[cfg(windows)]
+        let under_mast = hayt_core::under_mast();
+        #[cfg(not(windows))]
+        let under_mast = false;
+        let cap = priority_cap_for(raw.as_deref(), under_mast);
         if let Some(c) = cap {
             tracing::info!(cap = c, "HAYT_THREAD_PRIORITY_CAP active");
         }
@@ -917,6 +928,11 @@ mod tests {
         assert_eq!(priority_cap_parse(Some("0")), Some(0));
         assert_eq!(priority_cap_parse(Some(" -99 ")), Some(-15));
         assert_eq!(priority_cap_parse(Some("99")), Some(15));
+
+        assert_eq!(priority_cap_for(None, false), None);
+        assert_eq!(priority_cap_for(None, true), Some(0));
+        assert_eq!(priority_cap_for(Some(""), true), None);
+        assert_eq!(priority_cap_for(Some("1"), true), Some(1));
 
         assert_eq!(apply_priority_cap(2, None), 2);
         assert_eq!(apply_priority_cap(2, Some(0)), 0);

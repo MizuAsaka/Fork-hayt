@@ -744,7 +744,7 @@ pub(crate) struct Recording {
     cache_epoch: u64,
     wrap_cache: [Option<(u64, u64, crate::metal::memory::Place)>; 16],
     wrap_cache_next: usize,
-    root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
+    root_cache: [Option<(u64, u64, u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
     /// Open-segment render/depth/stencil attachment writes eligible for retroactive
     /// `MTLStoreActionDontCare` if discarded or fully cleared before any readable transition.
@@ -995,16 +995,40 @@ impl Recording {
             return None;
         }
         for entry in &self.root_cache {
-            if let Some((cached_va, place)) = *entry
-                && cached_va == va
+            if let Some((cache_lo, cache_hi, wrap_start, base)) = *entry
+                && va >= cache_lo
+                && va < cache_hi
             {
-                return Some(place);
+                let d = va - wrap_start;
+                let end = wrap_start + base.left as u64;
+                return Some(crate::metal::memory::Place {
+                    handle: base.handle,
+                    offset: base.offset + d,
+                    wrap_offset: d,
+                    gpu: base.gpu + d,
+                    left: (end - va) as usize,
+                    id: base.id,
+                    wrap_id: base.wrap_id,
+                });
             }
         }
-        let p = crate::metal::memory::translate_root_view(va)?;
-        let slot = self.root_cache_next & 15;
-        self.root_cache[slot] = Some((va, p));
-        self.root_cache_next = self.root_cache_next.wrapping_add(1);
+        let (p, cache_lo, cache_hi) = crate::metal::memory::translate_root_view_checked(va)?;
+        if p.wrap_offset <= va && p.wrap_offset <= p.offset && p.wrap_offset <= p.gpu {
+            let wrap_start = va - p.wrap_offset;
+            let wrap_end = va.saturating_add(p.left as u64);
+            let base = crate::metal::memory::Place {
+                handle: p.handle,
+                offset: p.offset - p.wrap_offset,
+                wrap_offset: 0,
+                gpu: p.gpu - p.wrap_offset,
+                left: (wrap_end - wrap_start) as usize,
+                id: p.id,
+                wrap_id: p.wrap_id,
+            };
+            let slot = self.root_cache_next & 15;
+            self.root_cache[slot] = Some((cache_lo, cache_hi, wrap_start, base));
+            self.root_cache_next = self.root_cache_next.wrapping_add(1);
+        }
         Some(p)
     }
 

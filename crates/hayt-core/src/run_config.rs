@@ -1109,6 +1109,21 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         },
         ValueSource::HardwarePolicy("arm64-runtime"),
     );
+    if h.runtime == WineRuntime::Arm64Mast {
+        // Under Mast, Win32 THREAD_PRIORITY_ABOVE_NORMAL (+1) maps directly to
+        // macOS QOS_CLASS_USER_INTERACTIVE (PRI 46T), while default-priority (0)
+        // threads (including the title's 5 subrender workers) run at
+        // QOS_CLASS_USER_INITIATED (PRI 37T). Capping title SetThreadPriority
+        // calls at 0 prevents 13+ background/job-pool threads from strictly
+        // preempting the subrender workers on Apple Silicon P-cores while
+        // preserving USER_INTERACTIVE for Metal queue workers and RT for audio.
+        set(
+            &mut entries,
+            "HAYT_THREAD_PRIORITY_CAP",
+            "0",
+            ValueSource::HardwarePolicy("mast-thread-priority"),
+        );
+    }
     set(
         &mut entries,
         "HAYT_SLEEP_DIRECT",
@@ -1686,6 +1701,10 @@ mod tests {
                         assert_eq!(resolved.get("HAYT_SETTINGS_MENU"), "1");
                         assert_eq!(resolved.get("HAYT_METAL_SHADOW_REFRESH"), "shown");
                         assert_eq!(resolved.get("HAYT_METAL_SHARED_PSO"), "1");
+                        assert_eq!(
+                            resolved.get("HAYT_THREAD_PRIORITY_CAP"),
+                            if runtime == WineRuntime::Arm64Mast { "0" } else { "1" }
+                        );
                     }
                 }
             }
@@ -1724,11 +1743,28 @@ mod tests {
         assert_eq!(host.runtime, WineRuntime::Arm64Mast);
         assert_eq!(host.summary(), "apple9/64g/macos27/arm64-mast");
         let resolved = resolve(&ResolveInput {
-            host,
+            host: host.clone(),
             ..Default::default()
         });
         assert_eq!(resolved.get("HAYT_ARM64_TRANSLATOR"), "mast");
         assert!(resolved.manifest_line().contains("arm64-mast"));
+        assert_eq!(resolved.get("HAYT_THREAD_PRIORITY_CAP"), "0");
+        assert_eq!(
+            resolved.entries["HAYT_THREAD_PRIORITY_CAP"].source,
+            ValueSource::HardwarePolicy("mast-thread-priority")
+        );
+        let mut explicit_env = BTreeMap::new();
+        explicit_env.insert("HAYT_THREAD_PRIORITY_CAP".to_owned(), "1".to_owned());
+        let overridden = resolve(&ResolveInput {
+            host,
+            explicit_env,
+            ..Default::default()
+        });
+        assert_eq!(overridden.get("HAYT_THREAD_PRIORITY_CAP"), "1");
+        assert_eq!(
+            overridden.entries["HAYT_THREAD_PRIORITY_CAP"].source,
+            ValueSource::ExplicitEnv
+        );
     }
 
     #[test]

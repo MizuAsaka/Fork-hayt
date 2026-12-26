@@ -346,7 +346,9 @@ mod tile_probe;
 /// the import resolver need of it.
 #[cfg(windows)]
 pub mod heap_reports {
-    pub use crate::descriptor::reports::{MARKS_LEN, Mode, hooked, import, marks_address, mode, wanted};
+    pub use crate::descriptor::reports::{
+        CHUNKS_PRE_BYTES, MARKS_LEN, Mode, hooked, import, marks_address, mode, set_marks_mirror, wanted,
+    };
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
