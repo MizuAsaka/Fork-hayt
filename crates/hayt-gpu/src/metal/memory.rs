@@ -1343,7 +1343,7 @@ pub(crate) fn drain_subsumed_wraps() -> bool {
         taken
     };
     let (views, deferred_slots, any_forgotten) = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         crate::descriptor::metal::wrap_gone_batch(&ids, crate::descriptor::metal::ForgetMode::DeferUntilComplete)
     };
     if !deferred_slots.is_empty() {
@@ -1376,11 +1376,13 @@ struct CachedWrap {
     wrap_id: u64,
 }
 
+const WRAP_CACHE_LEN: usize = 16;
+
 struct WrapCache {
     active: u32,
     next: usize,
     owned_epoch: u64,
-    entries: [CachedWrap; 8],
+    entries: [CachedWrap; WRAP_CACHE_LEN],
 }
 
 impl WrapCache {
@@ -1397,7 +1399,7 @@ impl WrapCache {
                 handle: 0,
                 id: None,
                 wrap_id: 0,
-            }; 8],
+            }; WRAP_CACHE_LEN],
         }
     }
 }
@@ -1590,7 +1592,7 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
                         id: p.id,
                         wrap_id: p.wrap_id,
                     };
-                    c.next = (idx + 1) & 7;
+                    c.next = (idx + 1) & (WRAP_CACHE_LEN - 1);
                 }
             });
         }
@@ -1909,7 +1911,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
     let mut fast = wrap_fast();
     loop {
         // mac: without the slot builders' lock while the range overlaps no wrap ([`wrap_fast`]).
-        let _building = (!fast).then(|| BUILDING.write().unwrap_or_else(|e| e.into_inner()));
+        let _building = (!fast).then(|| BUILDING.write());
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         if map
             .get(&at)
@@ -2029,7 +2031,7 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
     let mut fast = wrap_fast();
     loop {
         // mac: without the slot builders' lock while the range overlaps no wrap ([`wrap_fast`]).
-        let _building = (!fast).then(|| BUILDING.write().unwrap_or_else(|e| e.into_inner()));
+        let _building = (!fast).then(|| BUILDING.write());
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         if map.get(&at).is_some_and(|w| w.len == len) {
             return;
@@ -2151,7 +2153,50 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
 /// that a release cannot fall between those steps. One did: it left a slot
 /// with a texture buffer whose buffer had left the residency set, and the
 /// GPU faulted on it (deterministic per run, never alone in a test).
-pub(crate) static BUILDING: RwLock<()> = RwLock::new(());
+const BUILDING_SHARDS: usize = 16;
+
+#[repr(align(128))]
+struct PaddedRwLock(RwLock<()>);
+
+static NEXT_BUILDING_SHARD: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static BUILDING_SHARD: usize = NEXT_BUILDING_SHARD.fetch_add(1, Ordering::Relaxed) & (BUILDING_SHARDS - 1);
+}
+
+/// 16-shard 128-byte-padded read-write lock so concurrent subrender workers
+/// taking `BUILDING.read()` never bounce a shared reader count cache line.
+/// Writers acquire all shards strictly in ascending index order.
+pub(crate) struct ShardedRwLock {
+    shards: [PaddedRwLock; BUILDING_SHARDS],
+}
+
+pub(crate) struct ShardedWriteGuard<'a>(
+    #[allow(dead_code)]
+    [std::sync::RwLockWriteGuard<'a, ()>; BUILDING_SHARDS],
+);
+
+impl ShardedRwLock {
+    const fn new() -> Self {
+        Self {
+            shards: [const { PaddedRwLock(RwLock::new(())) }; BUILDING_SHARDS],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn read(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        let idx = BUILDING_SHARD.with(|&s| s);
+        self.shards[idx].0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write(&self) -> ShardedWriteGuard<'_> {
+        ShardedWriteGuard(std::array::from_fn(|i| {
+            self.shards[i].0.write().unwrap_or_else(|e| e.into_inner())
+        }))
+    }
+}
+
+pub(crate) static BUILDING: ShardedRwLock = ShardedRwLock::new();
 
 /// Metal objects over title memory that went (wraps, spans, their texture
 /// buffers), with the frame they went in: lists the title recorded before
@@ -2975,7 +3020,7 @@ fn evict_cold_unexposed_wraps(frame: u64) {
     let mut live_ids: Vec<u32> = Vec::new();
     let mut deferred_unmaps: Vec<(u32, u64, u64)> = Vec::new();
     {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         let mut still_ok = Vec::with_capacity(chosen.len());
         let mut recheck_pids = Vec::with_capacity(chosen.len());
@@ -3162,7 +3207,7 @@ pub(crate) fn drain_cpu_writes(at: usize, len: usize) -> super::queue::DrainOutc
     }
     let interval = [(at, at.saturating_add(len))];
     let (cpu_write_token, held_overlap) = {
-        let _building = BUILDING.read().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.read();
         (
             super::queue::pending_cpu_write_token(&interval),
             super::queue::has_held_cpu_write_overlap(&interval),
@@ -3177,7 +3222,7 @@ pub(crate) fn unwrap(at: usize, len: usize) -> super::queue::DrainOutcome {
     }
     let drain_cpu = super::queue::cpu_write_drain_on();
     let (removed, eff_len, cpu_write_token, held_overlap) = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         let eff_len = if len == 0 { whole(&map, at) } else { len };
         let removed = remove_in(&mut map, at, eff_len);
@@ -3221,7 +3266,7 @@ pub(crate) fn unwrap_deferred(at: usize, len: usize) -> (Option<u64>, super::que
     }
     let drain_cpu = super::queue::cpu_write_drain_on();
     let (removed, eff_len, cpu_write_token, held_overlap) = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         let eff_len = if len == 0 { whole(&map, at) } else { len };
         let removed = remove_in(&mut map, at, eff_len);
@@ -3308,7 +3353,7 @@ pub(crate) fn unwrap_deferred_batch(ranges: &[(usize, usize)]) -> (Option<u64>, 
         Vec::new()
     };
     let (removed, cpu_write_token, held_overlap) = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
         let removed = remove_ranges_in(&mut map, &runs);
         let (tok, held) = if drain_cpu {

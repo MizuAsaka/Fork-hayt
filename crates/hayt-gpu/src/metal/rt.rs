@@ -1030,10 +1030,11 @@ impl<K: std::hash::Hash + Eq> Chains<K> {
         c
     }
 
-    /// Takes the nearest under `key` out of its chain, by `distance`, if one is under `within`; the first one under `enough` will do.
-    fn take(&mut self, key: K, within: f32, enough: f32, distance: impl Fn(usize) -> f32) -> Option<usize> {
-        let first = self.first.get_mut(&key)?;
-        let (mut before, mut at, mut best) = (NONE, *first, (within, NONE, NONE));
+    /// Finds the nearest under `key` by `distance`, if one is under `within`;
+    /// the first one under `enough` will do. Returns `(distance, before, found)`.
+    fn find_nearest(&self, key: &K, within: f32, enough: f32, distance: impl Fn(usize) -> f32) -> Option<(f32, u32, u32)> {
+        let mut at = *self.first.get(key)?;
+        let (mut before, mut best) = (NONE, (within, NONE, NONE));
         while at != NONE && best.0 > enough {
             let d = distance(at as usize);
             if d < best.0 {
@@ -1041,12 +1042,20 @@ impl<K: std::hash::Hash + Eq> Chains<K> {
             }
             (before, at) = (at, self.next[at as usize]);
         }
-        let (_, before, found) = best;
-        if found == NONE {
-            return None;
-        }
+        (best.2 != NONE).then_some(best)
+    }
+
+    /// Removes link `found` (preceded by `before`, or `NONE` if head) from `key`'s chain.
+    fn remove_link(&mut self, key: &K, before: u32, found: u32) {
+        let first = self.first.get_mut(key).expect("chain head exists");
         let rest = self.next[found as usize];
         if before == NONE { *first = rest } else { self.next[before as usize] = rest }
+    }
+
+    /// Takes the nearest under `key` out of its chain, by `distance`, if one is under `within`; the first one under `enough` will do.
+    fn take(&mut self, key: K, within: f32, enough: f32, distance: impl Fn(usize) -> f32) -> Option<usize> {
+        let (_, before, found) = self.find_nearest(&key, within, enough, distance)?;
+        self.remove_link(&key, before, found);
         Some(found as usize)
     }
 }
@@ -1097,12 +1106,50 @@ fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<
         }
     }
     // The rest take the place of the nearest one left of their bottom level within 8 m: they moved, or stand at a cell's edge.
-    let mut moved = Chains::new(old.len(), (0..old.len()).filter(|k| had(k) && !taken[*k]).map(|k| (k, old[k].0)));
+    // Bucket into 16 m × 16 m XZ cells so each lookup scans only the 2×2 cells covering the 8 m radius (O(N) vs O(N²)).
+    let cell16 = |v: f32| {
+        let q = v * 0.0625;
+        let qi = q as i32;
+        if q < qi as f32 { qi - 1 } else { qi }
+    };
+    let mut moved = Chains::new(
+        old.len(),
+        (0..old.len())
+            .filter(|k| had(k) && !taken[*k])
+            .map(|k| {
+                let p = &now[old[k].2 as usize];
+                (k, (old[k].0, cell16(p[0]), cell16(p[2])))
+            }),
+    );
     let mut new = Vec::new();
     for i in left {
         let e = &mut list[i];
-        match moved.take(e.0, 64.0, 1e-4, |k| apart(&now[old[k].2 as usize], &e.1)) {
-            Some(k) => (e.2, taken[k]) = (old[k].2, true),
+        let fx = e.1[0] * 0.0625;
+        let fz = e.1[2] * 0.0625;
+        let bxi = fx as i32;
+        let bzi = fz as i32;
+        let bx = if fx < bxi as f32 { bxi - 1 } else { bxi };
+        let bz = if fz < bzi as f32 { bzi - 1 } else { bzi };
+        let nx = if fx - bx as f32 >= 0.5 { bx + 1 } else { bx - 1 };
+        let nz = if fz - bz as f32 >= 0.5 { bz + 1 } else { bz - 1 };
+        let cells = [(bx, bz), (nx, bz), (bx, nz), (nx, nz)];
+        let mut best: Option<(f32, (u64, i32, i32), u32, u32)> = None;
+        let mut limit = 64.0f32;
+        for (cx, cz) in cells {
+            let key = (e.0, cx, cz);
+            if let Some((d, before, found)) = moved.find_nearest(&key, limit, 1e-4, |k| apart(&now[old[k].2 as usize], &e.1)) {
+                limit = d;
+                best = Some((d, key, before, found));
+                if d <= 1e-4 {
+                    break;
+                }
+            }
+        }
+        match best {
+            Some((_, key, before, found)) => {
+                moved.remove_link(&key, before, found);
+                (e.2, taken[found as usize]) = (old[found as usize].2, true);
+            }
             None => new.push(i),
         }
         if new.len() > room / 16 {
@@ -3245,5 +3292,42 @@ mod tests {
         assert_eq!(batch.calls, 0);
         assert_eq!(taken.jobs.len(), 3);
         assert_eq!(taken.calls, 2);
+    }
+
+    #[test]
+    fn keep_places_16m_grid_matches_across_cell_boundaries() {
+        const N: usize = 500;
+        const BLAS: u64 = 0x1000_0000;
+        // Spread 500 identical-BLAS instances right across 16 m cell boundaries (spacing 32 m
+        // guarantees each shifted instance has a unique nearest match within 7.5 m).
+        let old_positions: Vec<[f32; 3]> = (0..N)
+            .map(|k| {
+                let row = (k / 25) as f32;
+                let col = (k % 25) as f32;
+                let x = col * 32.0 - 0.8 + ((k % 3) as f32) * 0.7;
+                let z = row * 32.0 - 0.8 + (((k / 3) % 3) as f32) * 0.7;
+                let y = ((k % 5) as f32) * 0.5;
+                [x, y, z]
+            })
+            .collect();
+        let old_list: Vec<Placed3> = old_positions.iter().enumerate().map(|(k, &p)| (BLAS, p, k as u32)).collect();
+        let then = Places { list: old_list, now: old_positions.clone(), free: Vec::new() };
+        // Shift each instance up to 7.5 m across X/Z cell edges (1.5 m+ ensures `still` misses).
+        let mut list: Vec<Placed3> = old_positions
+            .iter()
+            .enumerate()
+            .map(|(k, &p)| {
+                let sx = if k % 2 == 0 { 5.3 } else { -5.3 };
+                let sz = if (k / 2) % 2 == 0 { 5.2 } else { -5.2 };
+                // sqrt(5.3^2 + 5.2^2) = ~7.42 m < 8.0 m
+                (BLAS, [p[0] + sx, p[1], p[2] + sz], 0)
+            })
+            .collect();
+        let (now, free) = keep_places(&then, &mut list, N).expect("all 500 match within 8 m");
+        assert!(free.is_empty());
+        assert_eq!(now.len(), N);
+        for (k, e) in list.iter().enumerate() {
+            assert_eq!(e.2, k as u32, "instance {k} matched wrong place across 16m boundary");
+        }
     }
 }

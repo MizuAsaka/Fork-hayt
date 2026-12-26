@@ -92,6 +92,7 @@ impl HostPolicy {
                     hayt_metal_bridge::mast_native::init_fast_crt();
                     match name.as_str() {
                         "memset" => return Some(hayt_metal_bridge::mast_native::fast_memset_guest as *const () as usize),
+                        "memcmp" => return Some(hayt_metal_bridge::mast_native::fast_memcmp as *const () as usize),
                         "memcpy" if wrapped == address => {
                             return Some(hayt_metal_bridge::mast_native::fast_memcpy_guest as *const () as usize);
                         }

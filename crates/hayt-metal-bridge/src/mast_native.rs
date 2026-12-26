@@ -664,6 +664,68 @@ mod imp {
         dst
     }
 
+    /// Pure-leaf zero-frame SSE2 `memcmp` for `hayt-rt.exe`'s own IAT and guest
+    /// title imports, avoiding Mast's `ucrtbase!memcmp` trampoline.
+    ///
+    /// # Safety
+    /// Same contract as C `memcmp`: `a` and `b` must be readable for `n` bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memcmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
+        use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8};
+        if n == 0 || a == b {
+            return 0;
+        }
+        unsafe {
+            while n >= 16 {
+                let va = _mm_loadu_si128(a.cast());
+                let vb = _mm_loadu_si128(b.cast());
+                let eq = _mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) as u32;
+                let diff = eq ^ 0xffff;
+                if diff != 0 {
+                    let i = diff.trailing_zeros() as usize;
+                    return i32::from(a.add(i).read_volatile()) - i32::from(b.add(i).read_volatile());
+                }
+                a = a.add(16);
+                b = b.add(16);
+                n -= 16;
+            }
+            if n >= 8 {
+                let wa = a.cast::<u64>().read_unaligned();
+                let wb = b.cast::<u64>().read_unaligned();
+                if wa != wb {
+                    let i = ((wa ^ wb).trailing_zeros() >> 3) as usize;
+                    return i32::from(a.add(i).read_volatile()) - i32::from(b.add(i).read_volatile());
+                }
+                a = a.add(8);
+                b = b.add(8);
+                n -= 8;
+            }
+            if n >= 4 {
+                let wa = a.cast::<u32>().read_unaligned();
+                let wb = b.cast::<u32>().read_unaligned();
+                if wa != wb {
+                    let i = ((wa ^ wb).trailing_zeros() >> 3) as usize;
+                    return i32::from(a.add(i).read_volatile()) - i32::from(b.add(i).read_volatile());
+                }
+                a = a.add(4);
+                b = b.add(4);
+                n -= 4;
+            }
+            while n != 0 {
+                let ba = a.read_volatile();
+                let bb = b.read_volatile();
+                if ba != bb {
+                    return i32::from(ba) - i32::from(bb);
+                }
+                a = a.add(1);
+                b = b.add(1);
+                n -= 1;
+            }
+        }
+        0
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[cold]
     #[inline(never)]
@@ -905,8 +967,8 @@ mod imp {
     }
 
     /// Walks the current executable's PE64 IAT and redirects CRT `memcpy`,
-    /// `memmove`, `memset`, `exp2f`, `fmodf`, `floorf`, and `ceilf` imports
-    /// to zero-ERMS / native ARM64 / pure-SSE2 fast paths.
+    /// `memmove`, `memset`, `memcmp`, `exp2f`, `fmodf`, `floorf`, and `ceilf`
+    /// imports to zero-ERMS / native ARM64 / pure-SSE2 fast paths.
     #[cfg(target_arch = "x86_64")]
     pub fn install_crt_iat_hooks() -> usize {
         if !crt_accel_enabled() {
@@ -967,6 +1029,7 @@ mod imp {
                                 b"memcpy" => fast_memcpy as *const () as usize,
                                 b"memmove" => fast_memmove as *const () as usize,
                                 b"memset" => fast_memset as *const () as usize,
+                                b"memcmp" => fast_memcmp as *const () as usize,
                                 b"exp2f" => {
                                     let old_fn = (slot as *const usize).read_unaligned();
                                     let _ = REAL_EXP2F.compare_exchange(
@@ -1050,7 +1113,7 @@ pub use imp::{
 };
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{
-    fast_memcpy, fast_memcpy_guest, fast_memmove, fast_memmove_guest, fast_memset,
+    fast_memcmp, fast_memcpy, fast_memcpy_guest, fast_memmove, fast_memmove_guest, fast_memset,
     fast_memset_guest,
 };
 
@@ -1148,6 +1211,89 @@ mod tests {
         assert_eq!(fast_fmodf_core(1e20, 1e-3), None);
         assert_eq!(fast_fmodf_core(-4.0, 2.0).unwrap().to_bits(), (-0.0f32).to_bits());
         assert_eq!(fast_fmodf_core(4.0, -2.0).unwrap().to_bits(), (0.0f32).to_bits());
+    }
+
+    /// Mirrors `fast_memcmp` (16-byte chunk, 8-byte, 4-byte, and 1-byte tails
+    /// with unsigned byte subtraction) across lengths `0..=160` and mismatches
+    /// at every offset including signed-boundary bytes (`0x7f`/`0x80`/`0x00`/`0xff`).
+    #[test]
+    fn fast_memcmp_algorithm_matches_slice_cmp() {
+        fn ref_memcmp(a: &[u8], b: &[u8]) -> i32 {
+            let mut i = 0usize;
+            let mut rem = a.len();
+            assert_eq!(rem, b.len());
+            if rem == 0 {
+                return 0;
+            }
+            while rem >= 16 {
+                let mut diff = 0u32;
+                for k in 0..16 {
+                    if a[i + k] != b[i + k] {
+                        diff |= 1u32 << k;
+                    }
+                }
+                if diff != 0 {
+                    let j = diff.trailing_zeros() as usize;
+                    return i32::from(a[i + j]) - i32::from(b[i + j]);
+                }
+                i += 16;
+                rem -= 16;
+            }
+            if rem >= 8 {
+                let wa = u64::from_le_bytes(a[i..i + 8].try_into().unwrap());
+                let wb = u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+                if wa != wb {
+                    let j = ((wa ^ wb).trailing_zeros() >> 3) as usize;
+                    return i32::from(a[i + j]) - i32::from(b[i + j]);
+                }
+                i += 8;
+                rem -= 8;
+            }
+            if rem >= 4 {
+                let wa = u32::from_le_bytes(a[i..i + 4].try_into().unwrap());
+                let wb = u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+                if wa != wb {
+                    let j = ((wa ^ wb).trailing_zeros() >> 3) as usize;
+                    return i32::from(a[i + j]) - i32::from(b[i + j]);
+                }
+                i += 4;
+                rem -= 4;
+            }
+            while rem != 0 {
+                if a[i] != b[i] {
+                    return i32::from(a[i]) - i32::from(b[i]);
+                }
+                i += 1;
+                rem -= 1;
+            }
+            0
+        }
+
+        let pairs: [(u8, u8); 6] = [
+            (0x00, 0x01),
+            (0x7f, 0x80),
+            (0x80, 0x7f),
+            (0x00, 0xff),
+            (0xff, 0x00),
+            (0xfe, 0xff),
+        ];
+        for n in 0..=160usize {
+            let a: Vec<u8> = (0..n).map(|k| k.wrapping_mul(29) as u8).collect();
+            let b = a.clone();
+            assert_eq!(ref_memcmp(&a, &b), 0, "equal n={n}");
+            for off in 0..n {
+                for &(va, vb) in &pairs {
+                    let mut x = a.clone();
+                    let mut y = a.clone();
+                    x[off] = va;
+                    y[off] = vb;
+                    let got = ref_memcmp(&x, &y);
+                    let want = x.cmp(&y);
+                    assert_eq!(got.cmp(&0), want, "n={n} off={off} {va:#x} vs {vb:#x} got={got}");
+                    assert_eq!(got, i32::from(va) - i32::from(vb), "exact diff n={n} off={off}");
+                }
+            }
+        }
     }
 
     #[test]

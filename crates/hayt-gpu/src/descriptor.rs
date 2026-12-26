@@ -214,10 +214,104 @@ const VIEWS_KIND: u32 = 0;
 const SAMPLERS: u32 = 1;
 const SHADER_VISIBLE: u32 = 1;
 
+#[cfg(any(windows, test))]
+const SHADER_HEAPS_SHARDS: usize = 16;
+
+#[cfg(any(windows, test))]
+#[repr(align(128))]
+struct PaddedHeapLock(std::sync::RwLock<()>);
+
+#[cfg(any(windows, test))]
+static NEXT_HEAP_SHARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(windows, test))]
+thread_local! {
+    static HEAP_SHARD: usize = NEXT_HEAP_SHARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (SHADER_HEAPS_SHARDS - 1);
+}
+
+/// 16-shard 128-byte-padded read-write lock protecting a single read-mostly
+/// value so concurrent readers never bounce a shared reader count cache line.
+/// Writers acquire all shards strictly in ascending index order.
+#[cfg(any(windows, test))]
+struct ShardedDataRwLock<T> {
+    locks: [PaddedHeapLock; SHADER_HEAPS_SHARDS],
+    data: std::cell::UnsafeCell<T>,
+}
+
+// SAFETY: Access to `data` is gated by either a shard read lock (shared `&T`,
+// requiring `T: Sync`) or all 16 shard write locks (exclusive `&mut T`,
+// requiring `T: Send`).
+#[cfg(any(windows, test))]
+unsafe impl<T: Send + Sync> Sync for ShardedDataRwLock<T> {}
+
+#[cfg(any(windows, test))]
+struct ShardedDataReadGuard<'a, T> {
+    _guard: std::sync::RwLockReadGuard<'a, ()>,
+    data: &'a T,
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::Deref for ShardedDataReadGuard<'_, T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        self.data
+    }
+}
+
+#[cfg(any(windows, test))]
+struct ShardedDataWriteGuard<'a, T> {
+    _guards: [std::sync::RwLockWriteGuard<'a, ()>; SHADER_HEAPS_SHARDS],
+    data: &'a mut T,
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::Deref for ShardedDataWriteGuard<'_, T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        self.data
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::DerefMut for ShardedDataWriteGuard<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        self.data
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> ShardedDataRwLock<T> {
+    const fn new(value: T) -> Self {
+        Self {
+            locks: [const { PaddedHeapLock(std::sync::RwLock::new(())) }; SHADER_HEAPS_SHARDS],
+            data: std::cell::UnsafeCell::new(value),
+        }
+    }
+
+    #[inline]
+    fn read(&self) -> ShardedDataReadGuard<'_, T> {
+        let idx = HEAP_SHARD.with(|&s| s);
+        let guard = self.locks[idx].0.read().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: While any shard read lock is held, no writer can hold all 16 write locks.
+        ShardedDataReadGuard { _guard: guard, data: unsafe { &*self.data.get() } }
+    }
+
+    fn write(&self) -> ShardedDataWriteGuard<'_, T> {
+        let guards = std::array::from_fn(|i| {
+            self.locks[i].0.write().unwrap_or_else(|e| e.into_inner())
+        });
+        // SAFETY: Holding all 16 write locks guarantees exclusivity against all readers and writers.
+        ShardedDataWriteGuard { _guards: guards, data: unsafe { &mut *self.data.get() } }
+    }
+}
+
 /// Shader-visible heaps by address range, for mirroring descriptor writes:
 /// start, end, heap.
 #[cfg(windows)]
-static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLock::new(Vec::new());
+static SHADER_HEAPS: ShardedDataRwLock<Vec<(u64, u64, usize)>> = ShardedDataRwLock::new(Vec::new());
 
 #[cfg(any(windows, test))]
 type Registration = (u64, u64, usize);
@@ -244,7 +338,7 @@ static AMBIGUOUS_RANGE: std::sync::Once = std::sync::Once::new();
 /// (`crate::draw::native_slots`).
 #[cfg(windows)]
 pub(crate) fn in_shader_heap(handle: u64) -> bool {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     heaps.iter().any(|&(start, end, _)| (start..end).contains(&handle))
 }
 
@@ -273,7 +367,7 @@ fn heap_at(heaps: &[Registration], handle: u64) -> Option<usize> {
 fn mirror(handle: u64) {
     #[cfg(feature = "diagnostics")]
     let waited = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::MirrorWaitUs);
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     #[cfg(feature = "diagnostics")]
     drop(waited);
     let Some(at) = heap_at(&heaps, handle) else {
@@ -408,7 +502,7 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
     // mac: its time, on either path (`HAYT_HEAP_SYNC_FAST`'s line).
     let _timed = crate::descriptor::host::sync_fast::Timed::start(ran.is_some());
     // Held throughout: a heap is not dropped while its slots are made.
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     for &(start, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
         let heap = unsafe { &*(at as *const Heap) };
@@ -675,7 +769,7 @@ fn sync_told(heap: &Heap, host: &host::HostHeap, start: u64, step: u64, ran: Opt
 /// switch), counted: 0 if no shader reads such a slot.
 #[cfg(windows)]
 pub(crate) fn count_past_record_reads(slots: &[u32]) {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     let mut n = 0;
     for &(start, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
@@ -704,7 +798,7 @@ pub(crate) fn count_past_record_reads(slots: &[u32]) {
 /// registered, a slot past its title slots or of anything else.
 #[cfg(windows)]
 pub(crate) fn title_buffer_range(heap: usize, index: u32) -> Option<(u64, u64)> {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     if !heaps.iter().any(|&(_, _, at)| at == heap) {
         return None;
     }
@@ -723,7 +817,7 @@ pub(crate) fn title_buffer_range(heap: usize, index: u32) -> Option<(u64, u64)> 
 /// registered.
 #[cfg(windows)]
 pub(crate) fn title_stride_word(heap: usize, index: u32) -> Option<u32> {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     if !heaps.iter().any(|&(_, _, at)| at == heap) {
         return None;
     }
@@ -747,7 +841,7 @@ pub(crate) fn make_read(slots: &[u32]) {
         let mut kick_heaps: Vec<usize> = Vec::new();
         let mut sync_uavs: Vec<(usize, u32)> = Vec::new();
         {
-            let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+            let heaps = SHADER_HEAPS.read();
             for &(_, _, at) in heaps.iter() {
                 // SAFETY: registered heaps are live (removed when dropped).
                 let heap = unsafe { &*(at as *const Heap) };
@@ -794,7 +888,7 @@ pub(crate) fn make_read(slots: &[u32]) {
     // runs evict2, noevict1). They are never released, so they outlive it;
     // the lock is held only to look the slots up and to make the views.
     let (placed, at): (Vec<View>, Vec<u32>) = {
-        let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+        let heaps = SHADER_HEAPS.read();
         heaps
             .iter()
             // SAFETY: registered heaps are live (removed when dropped).
@@ -820,7 +914,7 @@ pub(crate) fn make_read(slots: &[u32]) {
     crate::texture::in_parallel(crate::serial_clocks::Parallel::Slots, placed.len(), |i| {
         let _ = host::placed_texture(&placed[i]);
     });
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     for &(start, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
         let heap = unsafe { &*(at as *const Heap) };
@@ -872,7 +966,7 @@ pub(crate) fn kick_worker_heaps() {
     if !crate::heap_worker::on() {
         return;
     }
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     for &(_, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live under `SHADER_HEAPS`.
         let heap = unsafe { &*(at as *const Heap) };
@@ -893,7 +987,7 @@ pub(crate) fn kick_worker_heaps() {
 /// (`HAYT_EVICT_HEAP_UAV`): from now on shaders write through heaps.
 #[cfg(windows)]
 pub(crate) fn remake_unordered() {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     let mut made = 0;
     for &(start, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
@@ -909,7 +1003,7 @@ pub(crate) fn remake_unordered() {
 /// shader-visible view heaps view.
 #[cfg(windows)]
 pub(crate) fn read_textures(slots: &[u32]) -> std::collections::HashSet<usize> {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     let mut textures = std::collections::HashSet::new();
     for &(_, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
@@ -927,7 +1021,7 @@ pub(crate) fn read_textures(slots: &[u32]) -> std::collections::HashSet<usize> {
 /// made for the lists that recorded them.
 #[cfg(windows)]
 pub(crate) fn evict(textures: &std::collections::HashSet<usize>) {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     for &(_, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
         let heap = unsafe { &*(at as *const Heap) };
@@ -941,7 +1035,7 @@ pub(crate) fn evict(textures: &std::collections::HashSet<usize>) {
 /// `heap`, if that heap still exists.
 #[cfg(windows)]
 pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     if heaps.iter().any(|&(_, _, h)| h == heap)
         // SAFETY: registered heaps are live (removed when dropped).
         && let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get()
@@ -954,7 +1048,7 @@ pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
 /// heap cannot be released; None if it is gone or has no host heap.
 #[cfg(windows)]
 pub(crate) fn with_host<R>(heap: usize, f: impl FnOnce(&host::HostHeap) -> R) -> Option<R> {
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let heaps = SHADER_HEAPS.read();
     if !heaps.iter().any(|&(_, _, h)| h == heap) {
         return None;
     }
@@ -968,7 +1062,7 @@ pub(crate) fn with_host<R>(heap: usize, f: impl FnOnce(&host::HostHeap) -> R) ->
 impl Drop for Heap {
     fn drop(&mut self) {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
-        let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
+        let mut heaps = SHADER_HEAPS.write();
         unregister_heap(&mut heaps, at);
         // mac: its slots are told no more (`HAYT_HEAP_REPORTS`).
         reports::let_go(self.start);
@@ -2071,7 +2165,7 @@ pub(crate) extern "system" fn create_heap(
     let result = object::hand_out(DESCRIPTOR_HEAP, heap, iid, &HEAP_IIDS, out);
     #[cfg(windows)]
     if visible && result == crate::object::S_OK {
-        let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
+        let mut heaps = SHADER_HEAPS.write();
         register_heap(&mut heaps, (start, start + size), at);
     }
     result
@@ -2548,7 +2642,7 @@ pub(crate) mod tests {
         let old = owner(desc, placement);
         let new = owner(desc, placement);
         {
-            let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+            let heaps = SHADER_HEAPS.read();
             assert_eq!(
                 heaps
                     .iter()
@@ -2601,11 +2695,45 @@ pub(crate) mod tests {
             crate::object::S_FALSE
         );
         {
-            let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+            let heaps = SHADER_HEAPS.read();
             assert_eq!(heap_at(&heaps, address), Some(existing.0 as usize));
         }
         create_cbv(std::ptr::null(), &[0x3000, 1, 256, 0], address);
         assert_eq!(heap(existing.0).pending.lock().unwrap().as_slice(), [0]);
+    }
+
+    #[test]
+    fn sharded_data_rwlock_concurrent_reads_and_exclusive_writes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let lock = Arc::new(ShardedDataRwLock::new(vec![1u64, 2, 3, 4]));
+        let done = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            let lock = Arc::clone(&lock);
+            let done = Arc::clone(&done);
+            readers.push(std::thread::spawn(move || {
+                let mut seen = 0u64;
+                while !done.load(Ordering::Acquire) {
+                    let g = lock.read();
+                    let first = g[0];
+                    assert!(g.iter().all(|&v| v == first || first == 1));
+                    seen = seen.max(first);
+                }
+                seen
+            }));
+        }
+        for round in 2..=100u64 {
+            let mut g = lock.write();
+            for v in g.iter_mut() {
+                *v = round;
+            }
+        }
+        done.store(true, Ordering::Release);
+        for r in readers {
+            let _ = r.join().unwrap();
+        }
+        assert_eq!(*lock.read(), vec![100u64; 4]);
     }
 
     /// The title places its shader-visible heap in its own memory

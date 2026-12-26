@@ -742,7 +742,7 @@ pub(crate) struct Recording {
     /// on segment close or `move_epoch` change so every hit is already pinned
     /// in `self.current.pins`).
     cache_epoch: u64,
-    wrap_cache: [Option<(u64, u64, crate::metal::memory::Place)>; 8],
+    wrap_cache: [Option<(u64, u64, crate::metal::memory::Place)>; 16],
     wrap_cache_next: usize,
     root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
@@ -798,7 +798,7 @@ impl Default for Recording {
             pass_sref_dirty: false,
             pass_vb_valid: 0,
             cache_epoch: 0,
-            wrap_cache: [None; 8],
+            wrap_cache: [None; 16],
             wrap_cache_next: 0,
             root_cache: [None; 16],
             root_cache_next: 0,
@@ -908,7 +908,7 @@ fn with_raw(this: This, f: impl FnOnce(&mut Recording)) {
                 r.current.move_epoch = epoch;
                 r.cache_epoch = epoch;
             } else if r.cache_epoch != epoch {
-                r.wrap_cache = [None; 8];
+                r.wrap_cache = [None; 16];
                 r.root_cache = [None; 16];
                 r.cache_epoch = epoch;
             }
@@ -983,7 +983,7 @@ impl Recording {
                 id: p.id,
                 wrap_id: p.wrap_id,
             };
-            let slot = self.wrap_cache_next & 7;
+            let slot = self.wrap_cache_next & 15;
             self.wrap_cache[slot] = Some((start, end, base));
             self.wrap_cache_next = self.wrap_cache_next.wrapping_add(1);
         }
@@ -1319,7 +1319,7 @@ impl Recording {
             self.current.move_epoch = epoch;
             self.cache_epoch = epoch;
         } else if self.cache_epoch != epoch {
-            self.wrap_cache = [None; 8];
+            self.wrap_cache = [None; 16];
             self.root_cache = [None; 16];
             self.cache_epoch = epoch;
         }
@@ -1342,7 +1342,7 @@ impl Recording {
             }
             self.current.stream.barrier();
         }
-        self.wrap_cache = [None; 8];
+        self.wrap_cache = [None; 16];
         self.root_cache = [None; 16];
         self.cache_epoch = 0;
         self.live_pass_writes.clear();
@@ -1707,7 +1707,7 @@ impl Recording {
     /// wrote since they were last brought up to date, for [`Recording::sync_changed_slots`], and notes the depth textures
     /// and texture copies the others show.
     fn collect_tables(&mut self, tables: &[(u8, u64)], roots_i: usize) {
-        let mut table = None;
+        let mut table: Option<(u8, Option<(u64, usize, (u64, u64, bool, &crate::descriptor::metal::MetalHeap))>)> = None;
         for &(slot, offset) in tables {
             let span = match table {
                 Some((s, span)) if s == slot => span,
@@ -1715,23 +1715,29 @@ impl Recording {
                     let span = self.roots[roots_i].get(usize::from(slot)).and_then(|r| {
                         let Root::Table(handle) = *r else { return None };
                         let holds = |s: &(u64, u64, u64, _)| handle >= s.0 && handle < s.1;
-                        (0..2).find_map(|kind| self.heap_spans[kind].filter(holds).map(|span| (handle, kind, span)))
+                        (0..2).find_map(|kind| {
+                            self.heap_spans[kind]
+                                .filter(holds)
+                                .map(|(start, end, step, twin)| (handle, kind, (start, end, step == 32, twin)))
+                        })
                     });
                     table = Some((slot, span));
                     span
                 }
             };
-            let Some((handle, kind, (start, end, step, twin))) = span else { continue };
+            let Some((handle, kind, (start, end, is_32, twin))) = span else { continue };
             let at = handle + offset;
             if at >= end {
                 continue;
             }
-            let index = if step == 32 {
+            let index = if is_32 {
                 ((at - start) >> 5) as u32
             } else {
+                // Non-32-byte stride (rare fallback).
+                let step = self.heap_spans[kind].map_or(32, |s| s.2);
                 ((at - start) / step) as u32
             };
-            if twin.needs_mirror(index, at) {
+            if twin.needs_mirror_in_bounds(index, at) {
                 self.changed_slots[kind].push((index, at));
             } else {
                 self.note_attached(twin, index);
