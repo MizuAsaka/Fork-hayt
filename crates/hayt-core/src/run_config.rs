@@ -1120,14 +1120,12 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         set(&mut entries, "HAYT_METAL_IR_YIELD", "1", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_NATIVE_F16", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
-        set(&mut entries, "HAYT_METAL_F16_RNE", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_AGX_FAST_VALU", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_METAL_RT_TOP_REFIT", "0", ValueSource::HardwarePolicy("apple7-8-safety"));
         set(&mut entries, "HAYT_FSR4_KERNELS", "port", ValueSource::HardwarePolicy("apple7-8-fsr4"));
     } else if h.gpu_family == 9 {
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "1", ValueSource::HardwarePolicy("apple9-atomics"));
         set(&mut entries, "HAYT_NATIVE_F16", "1", ValueSource::HardwarePolicy("apple9-f16"));
-        set(&mut entries, "HAYT_METAL_F16_RNE", "1", ValueSource::HardwarePolicy("apple9-f16"));
         set(&mut entries, "HAYT_AGX_FAST_VALU", "1", ValueSource::HardwarePolicy("apple9-valu"));
         set(&mut entries, "HAYT_FSR4_KERNELS", "hayt", ValueSource::HardwarePolicy("apple9-fsr4-simd"));
         set(&mut entries, "HAYT_METALFX_FG_SETTLE", "1", ValueSource::HardwarePolicy("apple9-settle"));
@@ -1140,7 +1138,6 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         // Apple family 10+ (M5+)
         set(&mut entries, "HAYT_NATIVE_ATOMICS", "1", ValueSource::HardwarePolicy("apple10-atomics"));
         set(&mut entries, "HAYT_NATIVE_F16", "1", ValueSource::HardwarePolicy("apple10-f16"));
-        set(&mut entries, "HAYT_METAL_F16_RNE", "1", ValueSource::HardwarePolicy("apple10-f16"));
         set(&mut entries, "HAYT_AGX_FAST_VALU", "1", ValueSource::HardwarePolicy("apple10-valu"));
         set(&mut entries, "HAYT_METALFX_FG_SPACING", "1", ValueSource::HardwarePolicy("apple10-fg"));
         set(&mut entries, "HAYT_METAL_PRESENT_FILTER", "metalfx", ValueSource::HardwarePolicy("apple10-present"));

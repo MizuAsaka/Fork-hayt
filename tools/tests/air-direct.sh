@@ -1163,60 +1163,72 @@ do {
     print("air-direct: d1_coalesce_loads PASS (misaligned +4 <4 x i32> sum=110)")
 }
 
-// 27. Phase D1: Native .v4f16 sample, read, and gather against RGBA8Unorm, RGBA16Float, and R32Float.
+// 26b. Phase D1 stress: <3 x float>, <3 x i32>, <2 x float>, <4 x float> at +4/+8/+12/+20 & delta=-8.
 do {
-    let lib = try loadLib("d1_tex_v4f16.metallib")
+    let lib = try loadLib("d1_coalesce_stress.metallib")
     let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
-    let sd = MTLSamplerDescriptor()
-    sd.minFilter = .nearest; sd.magFilter = .nearest; sd.sAddressMode = .clampToEdge; sd.tAddressMode = .clampToEdge
-    let smp = device.makeSamplerState(descriptor: sd)!
-
-    for (label, fmt, expR, expG) in [
-        ("rgba8Unorm", MTLPixelFormat.rgba8Unorm, Float(0.5), Float(0.25)),
-        ("rgba16Float", MTLPixelFormat.rgba16Float, Float(0.5), Float(0.25)),
-        ("r32Float", MTLPixelFormat.r32Float, Float(0.5), Float(0.0)),
-    ] {
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: 2, height: 2, mipmapped: false)
-        td.usage = [.shaderRead]
-        td.storageMode = .shared
-        let tex = device.makeTexture(descriptor: td)!
-        switch fmt {
-        case .rgba8Unorm:
-            let px: [UInt8] = [128, 64, 0, 255, 128, 64, 0, 255, 128, 64, 0, 255, 128, 64, 0, 255]
-            px.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }
-        case .rgba16Float:
-            let px: [Float16] = Array(repeating: [Float16(0.5), Float16(0.25), Float16(0.0), Float16(1.0)], count: 4).flatMap { $0 }
-            px.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 16) }
-        case .r32Float:
-            let px: [Float] = [0.5, 0.5, 0.5, 0.5]
-            px.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }
-        default: break
-        }
-        let outB = device.makeBuffer(length: 12 * 2, options: .storageModeShared)!
-        memset(outB.contents(), 0, 12 * 2)
-        let cb = queue.makeCommandBuffer()!
-        let enc = cb.makeComputeCommandEncoder()!
-        enc.setComputePipelineState(pso)
-        enc.setTexture(tex, index: 0)
-        enc.setSamplerState(smp, index: 0)
-        enc.setBuffer(outB, offset: 0, index: 0)
-        enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
-                                 threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        precondition(cb.status == .completed, "d1_tex_v4f16[\(label)] failed: \(String(describing: cb.error))")
-        let hp = outB.contents().bindMemory(to: Float16.self, capacity: 12)
-        // Check sample (0..1), read (4..5), gather red (8..11)
-        let tol: Float = (fmt == .rgba8Unorm) ? 0.01 : 0.002
-        precondition(abs(Float(hp[0]) - expR) < tol && abs(Float(hp[1]) - expG) < tol,
-                     "d1_tex_v4f16[\(label)] sample got (\(hp[0]), \(hp[1])) exp (\(expR), \(expG))")
-        precondition(abs(Float(hp[4]) - expR) < tol && abs(Float(hp[5]) - expG) < tol,
-                     "d1_tex_v4f16[\(label)] read got (\(hp[4]), \(hp[5])) exp (\(expR), \(expG))")
-        precondition(abs(Float(hp[8]) - expR) < tol && abs(Float(hp[11]) - expR) < tol,
-                     "d1_tex_v4f16[\(label)] gather got (\(hp[8]), \(hp[11])) exp \(expR)")
+    let words: [UInt32] = (0..<16).map { 0x1000_0000 + UInt32($0) * 0x0101_0001 }
+    let srcB = device.makeBuffer(bytes: words, length: words.count * 4, options: .storageModeShared)!
+    var expected: [UInt32] = []
+    for start in [1, 2, 3, 5] { expected.append(contentsOf: [words[start], words[start+1], words[start+2]]) }
+    for start in [1, 2, 3, 5] { expected.append(contentsOf: [words[start], words[start+1], words[start+2]]) }
+    expected.append(contentsOf: [words[1], words[2]])
+    expected.append(contentsOf: [words[1], words[2], words[3], words[4]])
+    expected.append(contentsOf: [words[2], words[3], words[4], words[5]])
+    expected.append(contentsOf: [words[1], words[2], words[3]])
+    let dstB = device.makeBuffer(length: expected.count * 4, options: .storageModeShared)!
+    memset(dstB.contents(), 0, expected.count * 4)
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(srcB, offset: 0, index: 0)
+    enc.setBuffer(dstB, offset: 0, index: 1)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "d1_coalesce_stress failed: \(String(describing: cb.error))")
+    let out = dstB.contents().bindMemory(to: UInt32.self, capacity: expected.count)
+    for i in 0..<expected.count {
+        precondition(out[i] == expected[i], "d1_coalesce_stress[\(i)] got 0x\(String(out[i], radix: 16)) exp 0x\(String(expected[i], radix: 16))")
     }
-    print("air-direct: d1_tex_v4f16 PASS (sample/read/gather v4f16 on RGBA8/RGBA16F/R32F)")
+    print("air-direct: d1_coalesce_stress PASS (\(expected.count)/\(expected.count) lanes exact)")
+}
+
+// 27. Phase D1: Matched MS (half4 + half3 via storeVertexOutput.f32) -> PS (half4 + half3) render pass.
+do {
+    let msLib = try loadLib("d1_half_ms.metallib")
+    let psLib = try loadLib("d1_half_ms_ps.metallib")
+    let rtDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 4, height: 4, mipmapped: false)
+    rtDesc.usage = [.renderTarget, .shaderRead]
+    rtDesc.storageMode = .shared
+    let rt = device.makeTexture(descriptor: rtDesc)!
+    let rpd = MTLMeshRenderPipelineDescriptor()
+    rpd.meshFunction = msLib.makeFunction(name: "main")!
+    rpd.fragmentFunction = psLib.makeFunction(name: "main")!
+    rpd.colorAttachments[0].pixelFormat = .rgba16Float
+    let (pso, _) = try device.makeRenderPipelineState(descriptor: rpd, options: [])
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = rt
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+    pass.colorAttachments[0].storeAction = .store
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
+    enc.setRenderPipelineState(pso)
+    enc.drawMeshThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerMeshThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "d1_half_ms_ps failed: \(String(describing: cb.error))")
+    var px = [Float16](repeating: 0, count: 4 * 4 * 4)
+    rt.getBytes(&px, bytesPerRow: 4 * 8, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+    precondition(Float(px[0]) == 1.0 && Float(px[1]) == 0.5 && Float(px[2]) == 0.25 && Float(px[3]) == 0.75,
+                 "d1_half_ms_ps got (\(px[0]), \(px[1]), \(px[2]), \(px[3])) exp (1, 0.5, 0.25, 0.75)")
+    print("air-direct: d1_half_ms_ps PASS (matched MS half4+half3 -> PS exact)")
 }
 
 // 28. Phase D1: Matched VS half4 -> PS half4 varyings render pass.

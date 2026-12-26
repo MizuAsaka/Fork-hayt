@@ -4,19 +4,17 @@
 //! Passes (all preserving strict SSA dominance and block indices):
 //! 1. [`peephole`]: identity/chained casts, constant-cast folding, `load`+`bitcast` folding,
 //!    zero/chained constant byte GEPs, trivial phis.
-//! 2. [`narrow_tex_f16`]: rewrites `air.{sample,read,gather}_texture_*.v4f32` calls whose
-//!    extracted lanes are consumed exclusively by `fptrunc float -> half` to native `.v4f16`.
-//! 3. [`narrow_half`]: precision-safe native `half` narrowing for comparisons, selects,
+//! 2. [`narrow_half`]: precision-safe native `half` narrowing for comparisons, selects,
 //!    `fabs`/`saturate`/`fmin`/`fmax`, and (`fast_math != 0`) `fadd`/`fsub`/`fmul`/`fneg`/`fma`
 //!    whose uses are exclusively `fptrunc float -> half`.
-//! 4. [`licm`]: natural-loop hoisting of immutable `addrspace(2)` loads and pure address
+//! 3. [`licm`]: natural-loop hoisting of immutable `addrspace(2)` loads and pure address
 //!    arithmetic/calls into dedicated loop preheaders.
-//! 5. [`coalesce_loads`]: per-block coalescing of consecutive 4-byte non-volatile
+//! 4. [`coalesce_loads`]: per-block coalescing of consecutive 4-byte non-volatile
 //!    `addrspace(1)` scalar loads into vector `<2/3/4 x float|i32>` loads (`align 4`).
-//! 6. [`shrink_live_ranges`]: dom-tree & post-stall sinking of `addrspace(2)` loads and
+//! 5. [`shrink_live_ranges`]: dom-tree & post-stall sinking of `addrspace(2)` loads and
 //!    pure defs, plus bounded rematerialization of cheap `addrspace(2)` chains across
 //!    `air.next_intersection_query*`, `air.wg.barrier`, and dense texture-stall bursts.
-//! 7. [`dce`]: conservative dead-code elimination preserving all side effects, barriers,
+//! 6. [`dce`]: conservative dead-code elimination preserving all side effects, barriers,
 //!    convergent ops, and helper-lane ops.
 
 use std::collections::{HashMap, HashSet};
@@ -30,9 +28,6 @@ pub(crate) fn optimise(air: &mut AirModule, fast_math: u64) {
         return;
     }
     if peephole(air, fast_math) {
-        dce(air);
-    }
-    if narrow_tex_f16(air) {
         dce(air);
     }
     for _ in 0..3 {
@@ -570,6 +565,7 @@ fn peephole(air: &mut AirModule, fast_math: u64) -> bool {
                         air.inst_mut(inner).ty = ty;
                         air.inst_mut(inner).op =
                             Op::Load { ptr: V::Inst(bc_id), align_log2, volatile: false };
+                        use_count[inner as usize] = use_count[id as usize];
                         changed = true;
                         Some(V::Inst(inner))
                     } else {
@@ -705,146 +701,6 @@ fn can_narrow_chain(air: &AirModule, id: u32, total_uses: &[u32], depth: u32) ->
         Op::Select { t, f, .. } => is_src(*t) && is_src(*f) && (has_ext(*t) || has_ext(*f)),
         _ => false,
     }
-}
-
-fn is_f16_narrowable_tex(name: &str) -> bool {
-    name.ends_with(".v4f32")
-        && (name.starts_with("air.sample_texture_")
-            || name.starts_with("air.read_texture_")
-            || name.starts_with("air.gather_texture_"))
-        && !name.contains("compare")
-        && !name.contains("depth")
-        && !name.contains("buffer")
-}
-
-/// Pass A2: rewrites `air.{sample,read,gather}_texture_*.v4f32` calls (non-depth,
-/// non-compare, non-buffer) whose extracted lanes are consumed exclusively by
-/// `fptrunc float -> half` to native `.v4f16` returning `{ <4 x half>, i8 }`.
-fn narrow_tex_f16(air: &mut AirModule) -> bool {
-    let n = air.insts_len();
-    let mut uses: Vec<Vec<u32>> = vec![Vec::new(); n];
-    let mut term_uses = vec![false; n];
-    for blk in &air.blocks {
-        for &id in blk.phis.iter().chain(&blk.body) {
-            for_each_op_val(&air.inst(id).op, |v| {
-                if let V::Inst(u) = v {
-                    uses[u as usize].push(id);
-                }
-            });
-        }
-        match blk.term {
-            Some(Term::CondBr(V::Inst(c), ..)) | Some(Term::RetVal(V::Inst(c))) => {
-                term_uses[c as usize] = true;
-            }
-            _ => {}
-        }
-    }
-
-    let ht = air.half();
-    let v4h = air.vec(4, ht);
-    let i8t = air.i8();
-    let ret_h = air.anon_struct(vec![v4h, i8t]);
-    let mut repl: Vec<Option<V>> = vec![None; n];
-    let mut changed = false;
-
-    let mut targets: Vec<(usize, u32, String, Vec<u32>, Vec<u32>, Vec<u32>)> = Vec::new();
-    for (b, blk) in air.blocks.iter().enumerate() {
-        for &id in &blk.body {
-            let Op::Call { func, .. } = air.inst(id).op else { continue };
-            let fname = &air.funcs()[func as usize].name;
-            if !is_f16_narrowable_tex(fname) {
-                continue;
-            }
-            if term_uses[id as usize] || uses[id as usize].is_empty() {
-                continue;
-            }
-            // Every use of the call result must be `extractvalue %res, 0` (no residency byte use).
-            let mut ev0s = Vec::new();
-            let mut lanes = Vec::new();
-            let mut truncs = Vec::new();
-            let mut ok = true;
-            for &uid in &uses[id as usize] {
-                match air.inst(uid).op {
-                    Op::ExtractValue { agg, idx: 0 } if agg == V::Inst(id) && !term_uses[uid as usize] => {
-                        ev0s.push(uid);
-                        for &luid in &uses[uid as usize] {
-                            match air.inst(luid).op {
-                                Op::ExtractElement { vec, .. }
-                                    if vec == V::Inst(uid) && !term_uses[luid as usize] =>
-                                {
-                                    if uses[luid as usize].is_empty() {
-                                        continue;
-                                    }
-                                    lanes.push(luid);
-                                    for &tuid in &uses[luid as usize] {
-                                        if matches!(
-                                            air.inst(tuid).op,
-                                            Op::Cast { op: CastOp::FpTrunc, .. }
-                                        ) && matches!(air.type_def(air.inst(tuid).ty), TypeDef::Half)
-                                        {
-                                            truncs.push(tuid);
-                                        } else {
-                                            ok = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            if !ok {
-                                break;
-                            }
-                        }
-                    }
-                    _ => {
-                        ok = false;
-                        break;
-                    }
-                }
-                if !ok {
-                    break;
-                }
-            }
-            if ok && !truncs.is_empty() {
-                targets.push((b, id, fname.clone(), ev0s, lanes, truncs));
-            }
-        }
-    }
-
-    for (_, id, fname, ev0s, lanes, truncs) in targets {
-        let new_name = format!("{}.v4f16", fname.strip_suffix(".v4f32").unwrap());
-        let (param_tys, attr, args) = {
-            let Op::Call { func, args } = &air.inst(id).op else { continue };
-            let f = &air.funcs()[*func as usize];
-            let ptys = match air.type_def(f.fn_ty) {
-                TypeDef::Func(_, ps) => ps.clone(),
-                _ => continue,
-            };
-            (ptys, f.param_attr, args.clone())
-        };
-        let new_fn = air.declare_fn(&new_name, ret_h, param_tys, attr);
-        air.inst_mut(id).ty = ret_h;
-        air.inst_mut(id).op = Op::Call { func: new_fn, args };
-        for ev in ev0s {
-            air.inst_mut(ev).ty = v4h;
-        }
-        for ln in lanes {
-            air.inst_mut(ln).ty = ht;
-        }
-        for tr in truncs {
-            if let Op::Cast { op: CastOp::FpTrunc, v } = air.inst(tr).op {
-                repl[tr as usize] = Some(v);
-            }
-        }
-        changed = true;
-    }
-    if changed {
-        apply_repl(air, &repl);
-    }
-    changed
 }
 
 /// Pass B: precision-safe native `half` narrowing for comparisons, selects,
@@ -1365,6 +1221,7 @@ fn decompose_as1_addr(air: &AirModule, mut p: V) -> Option<(AddrKey, i64)> {
 fn is_as1_aliasing_barrier(air: &AirModule, id: u32) -> bool {
     match &air.inst(id).op {
         Op::Store { ptr, .. } => matches!(air.ptr_space(*ptr), Some(0 | 1) | None),
+        Op::AtomicRmw { .. } | Op::CmpXchg { .. } => true,
         Op::Call { func, .. } => {
             let f = &air.funcs()[*func as usize];
             if f.name == "air.wg.barrier"
@@ -2189,47 +2046,17 @@ mod tests {
     }
 
     #[test]
-    fn narrow_tex_f16_rewrites_exclusively_truncated_sample() {
+    fn narrow_half_fneg_binary_chain() {
         let mut air = AirModule::new();
         let void_ty = air.void();
-        let i1_ty = air.i1();
-        let i8_ty = air.i8();
-        let i32_ty = air.i32();
         let f16_ty = air.half();
         let f32_ty = air.f32();
-        let v2i32 = air.vec(2, i32_ty);
-        let v2f32 = air.vec(2, f32_ty);
-        let v4f32 = air.vec(4, f32_ty);
-        let tex_s = air.opaque("struct._texture_2d_t");
-        let tex_p = air.ptr(tex_s, 1);
-        let smp_s = air.opaque("struct._sampler_t");
-        let smp_p = air.ptr(smp_s, 2);
         let f16_p1 = air.ptr(f16_ty, 1);
-        let ret_f = air.anon_struct(vec![v4f32, i8_ty]);
-        air.define_entry("main", vec![tex_p, smp_p, f16_p1]);
+        air.define_entry("main", vec![f16_ty, f16_ty, f16_p1]);
         let bb = air.add_block();
-        let sfn = air.declare_fn(
-            "air.sample_texture_2d.v4f32",
-            ret_f,
-            vec![tex_p, smp_p, v2f32, i1_ty, v2i32, i1_ty, f32_ty, f32_ty, i32_ty],
-            5,
-        );
-        let uv = air.c_zero(v2f32);
-        let off = air.c_zero(v2i32);
-        let tr = air.c_i1(true);
-        let zf = air.c_f32(0);
-        let zi = air.c_i32(0);
-        let call = air.emit(bb, ret_f, Op::Call { func: sfn, args: vec![V::Arg(0), V::Arg(1), uv, tr, off, tr, zf, zf, zi] });
-        let v4 = air.emit(bb, v4f32, Op::ExtractValue { agg: call, idx: 0 });
-        let c0 = air.c_i32(0);
-        let c1 = air.c_i32(1);
-        let e0 = air.emit(bb, f32_ty, Op::ExtractElement { vec: v4, idx: c0 });
-        let e1 = air.emit(bb, f32_ty, Op::ExtractElement { vec: v4, idx: c1 });
-        let h0 = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: e0 });
-        let h1 = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: e1 });
         let neg0 = air.c_f32(0x8000_0000);
-        let x0 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: h0 });
-        let x1 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: h1 });
+        let x0 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: V::Arg(0) });
+        let x1 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: V::Arg(1) });
         let fneg = air.emit(bb, f32_ty, Op::Bin { op: BinOp::Sub, a: neg0, b: x0, fast_math: 1 });
         let sum = air.emit(bb, f32_ty, Op::Bin { op: BinOp::Add, a: fneg, b: x1, fast_math: 1 });
         let out_h = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: sum });
@@ -2238,8 +2065,7 @@ mod tests {
         optimise(&mut air, 1);
         air.finish_kernel_metadata(32, vec![]);
         let bc = air.write();
-        if let Some(ll) = verify_and_dis("d1_tex_v4f16", &bc) {
-            assert!(ll.contains("@air.sample_texture_2d.v4f16"), "should narrow to v4f16:\n{ll}");
+        if let Some(ll) = verify_and_dis("d1_fneg_h", &bc) {
             assert!(!ll.contains("fptrunc"), "fptrunc chain should be eliminated:\n{ll}");
             assert!(ll.contains("fsub") && ll.contains("half"), "fneg should narrow to half:\n{ll}");
         }

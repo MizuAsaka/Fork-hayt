@@ -501,8 +501,7 @@ pub(super) fn init_graphics(
     let mut attr_next = 0u32;
 
     for (sig_id, el) in spec.outputs.iter().enumerate() {
-        let is_pos = el.kind == 3;
-        let use_half = el.half && !is_pos;
+        let use_half = el.half && matches!(el.kind, 0 | 16);
         let (cty, is_int, _) = air_comp_ty(air, el.comp, use_half)?;
         // Pad Fragment `SV_Target` outputs to 4 components so Metal accepts RGBA* attachments.
         let out_cols = if spec.stage == StageKind::Fragment && el.kind == 16 { 4 } else { el.cols };
@@ -904,8 +903,8 @@ impl<'a> LowerCtx<'a> {
                 let fn_id = self.air.declare_fn("air.simd_is_helper_thread", self.i1_ty, vec![], 2);
                 Some(MappedVal::Val(self.air.emit(*ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![] })))
             }
-            // Mesh: storeVertexOutput.{f32,i32}(171, sig_id, row_idx, col, val, vidx)
-            (n, 171) if stage == StageKind::Mesh && (n == "dx.op.storeVertexOutput.f32" || n == "dx.op.storeVertexOutput.i32") => {
+            // Mesh: storeVertexOutput.{f32,f16,i32}(171, sig_id, row_idx, col, val, vidx)
+            (n, 171) if stage == StageKind::Mesh && (n == "dx.op.storeVertexOutput.f32" || n == "dx.op.storeVertexOutput.f16" || n == "dx.op.storeVertexOutput.i32") => {
                 let sig_id = self.const_u32(*args.get(1)?)?;
                 if self.const_u32(*args.get(2)?)? != 0 {
                     super::super::set_why("mesh_vout_row_nz");
@@ -929,8 +928,21 @@ impl<'a> LowerCtx<'a> {
                 if (n == "dx.op.storeVertexOutput.i32" && !is_int)
                     || (n == "dx.op.storeVertexOutput.f32" && is_int)
                 {
-                    val = self.air.emit(*ab, comp_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                    if comp_ty == self.f16_ty {
+                        let f = self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                        val = self.air.emit(*ab, self.f16_ty, AirOp::Cast { op: CastOp::FpTrunc, v: f });
+                    } else {
+                        val = self.air.emit(*ab, comp_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                    }
+                } else if n == "dx.op.storeVertexOutput.f32" && comp_ty == self.f16_ty {
+                    val = self.air.emit(*ab, self.f16_ty, AirOp::Cast { op: CastOp::FpTrunc, v: val });
+                } else if n == "dx.op.storeVertexOutput.f16" && comp_ty == self.f32_ty {
+                    val = self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::FpExt, v: val });
+                } else if n == "dx.op.storeVertexOutput.f16" && is_int {
+                    let f = self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::FpExt, v: val });
+                    val = self.air.emit(*ab, comp_ty, AirOp::Cast { op: CastOp::Bitcast, v: f });
                 }
+                let is_half = comp_ty == self.f16_ty;
                 let cur_ab = *ab;
                 let ready = {
                     let g = self.gfx.as_mut()?;
@@ -944,7 +956,7 @@ impl<'a> LowerCtx<'a> {
                 };
                 if let Some(vals) = ready {
                     self.gfx.as_mut()?.mesh_pending.remove(&(sig_id, vidx));
-                    self.emit_mesh_vertex_write(*ab, mesh_out, vidx, is_pos, is_int, clip_base, attr_idx, &vals)?;
+                    self.emit_mesh_vertex_write(*ab, mesh_out, vidx, is_pos, is_int, is_half, clip_base, attr_idx, &vals)?;
                 }
                 Some(MappedVal::Val(self.air.c_i32(0)))
             }
@@ -960,6 +972,7 @@ impl<'a> LowerCtx<'a> {
         vidx: AirV,
         is_pos: bool,
         is_int: bool,
+        is_half: bool,
         clip_base: Option<u32>,
         attr_idx: Option<u32>,
         vals: &[AirV],
@@ -976,7 +989,7 @@ impl<'a> LowerCtx<'a> {
             acc
         };
         if is_pos {
-            if vals.len() != 4 || is_int {
+            if vals.len() != 4 || is_int || is_half {
                 return None;
             }
             let v4 = mk_vec(self, 4, self.f32_ty, vals);
@@ -985,42 +998,70 @@ impl<'a> LowerCtx<'a> {
             return Some(());
         }
         let ai = self.air.c_u32(attr_idx?);
-        let ety = if is_int { self.i32_ty } else { self.f32_ty };
-        match (is_int, vals.len()) {
-            (false, 1) => {
+        let ety = if is_int {
+            self.i32_ty
+        } else if is_half {
+            self.f16_ty
+        } else {
+            self.f32_ty
+        };
+        match (is_int, is_half, vals.len()) {
+            (false, true, 1) => {
+                let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.f16", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.f16_ty], 1);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, vals[0]] });
+            }
+            (false, true, 2) => {
+                let v2 = mk_vec(self, 2, ety, vals);
+                let vty = self.air.vec(2, self.f16_ty);
+                let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v2f16", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, vty], 1);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v2] });
+            }
+            (false, true, 3) => {
+                let v3 = mk_vec(self, 3, ety, vals);
+                let vty = self.air.vec(3, self.f16_ty);
+                let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v3f16", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, vty], 1);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v3] });
+            }
+            (false, true, 4) => {
+                let v4 = mk_vec(self, 4, ety, vals);
+                let vty = self.air.vec(4, self.f16_ty);
+                let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v4f16", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, vty], 1);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v4] });
+            }
+            (false, false, 1) => {
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.f32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.f32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, vals[0]] });
             }
-            (false, 2) => {
+            (false, false, 2) => {
                 let v2 = mk_vec(self, 2, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v2f32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v2f32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v2] });
             }
-            (false, 3) => {
+            (false, false, 3) => {
                 let v3 = mk_vec(self, 3, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v3f32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v3f32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v3] });
             }
-            (false, 4) => {
+            (false, false, 4) => {
                 let v4 = mk_vec(self, 4, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v4f32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v4f32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v4] });
             }
-            (true, 1) => {
+            (true, false, 1) => {
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.i32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.i32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, vals[0]] });
             }
-            (true, 2) => {
+            (true, false, 2) => {
                 let v2 = mk_vec(self, 2, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v2i32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v2i32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v2] });
             }
-            (true, 3) => {
+            (true, false, 3) => {
                 let v3 = mk_vec(self, 3, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v3i32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v3i32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v3] });
             }
-            (true, 4) => {
+            (true, false, 4) => {
                 let v4 = mk_vec(self, 4, ety, vals);
                 let fn_id = self.air.declare_fn("air.set_vertex_data_mesh.v4i32", self.void_ty, vec![mesh_p7, self.i32_ty, self.i32_ty, self.v4i32_ty], 1);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![mesh_out, ai, vidx, v4] });
