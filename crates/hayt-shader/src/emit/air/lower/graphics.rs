@@ -120,8 +120,18 @@ fn sem_name(el: &SigElement) -> String {
     format!("{}{}", el.name.to_ascii_lowercase(), el.index)
 }
 
-fn type_name_for(comp: u8, cols: u8) -> Option<&'static str> {
+fn type_name_for(comp: u8, cols: u8, half: bool) -> Option<&'static str> {
     let base = match comp {
+        9 if half => match cols {
+            1 => "half",
+            2 => "half2",
+            3 => "half3",
+            4 => "half4",
+            _ => {
+                super::super::set_why(format!("gfx_cols_h:{comp}x{cols}"));
+                return None;
+            }
+        },
         9 => match cols {
             1 => "float",
             2 => "float2",
@@ -161,8 +171,9 @@ fn type_name_for(comp: u8, cols: u8) -> Option<&'static str> {
     Some(base)
 }
 
-fn air_comp_ty(air: &mut AirModule, comp: u8) -> Option<(AirTy, bool, bool)> {
+fn air_comp_ty(air: &mut AirModule, comp: u8, half: bool) -> Option<(AirTy, bool, bool)> {
     match comp {
+        9 if half => Some((air.half(), false, false)),
         9 => Some((air.f32(), false, false)),
         4 | 5 => Some((air.i32(), true, false)),
         1 => Some((air.i1(), true, true)),
@@ -216,9 +227,7 @@ pub(super) fn init_graphics(
                     | "dx.op.coverage"
                     | "dx.op.innerCoverage"
                     | "dx.op.loadInput.i16"
-                    | "dx.op.loadInput.f16"
                     | "dx.op.storeOutput.i16"
-                    | "dx.op.storeOutput.f16"
                     | "dx.op.evalSnapped"
                     | "dx.op.evalSampleIndex"
                     | "dx.op.evalCentroid" => {
@@ -320,9 +329,9 @@ pub(super) fn init_graphics(
                             let b = air.i1();
                             (b, b, true, true, "bool")
                         } else {
-                            let (cty, _, is_i1) = air_comp_ty(air, el.comp)?;
+                            let (cty, _, is_i1) = air_comp_ty(air, el.comp, el.half)?;
                             let (vty, is_scalar) = air_vec_ty(air, cty, el.cols)?;
-                            let tname = type_name_for(el.comp, el.cols)?;
+                            let tname = type_name_for(el.comp, el.cols, el.half)?;
                             (cty, vty, is_scalar, is_i1, tname)
                         };
                         let (arg_i, arg_v) = push_param(vty);
@@ -385,9 +394,9 @@ pub(super) fn init_graphics(
                             let b = air.i1();
                             (b, b, true, true, "bool")
                         } else {
-                            let (cty, _, is_i1) = air_comp_ty(air, el.comp)?;
+                            let (cty, _, is_i1) = air_comp_ty(air, el.comp, el.half)?;
                             let (vty, is_scalar) = air_vec_ty(air, cty, el.cols)?;
-                            let tname = type_name_for(el.comp, el.cols)?;
+                            let tname = type_name_for(el.comp, el.cols, el.half)?;
                             (cty, vty, is_scalar, is_i1, tname)
                         };
                         let (arg_i, arg_v) = push_param(vty);
@@ -492,11 +501,13 @@ pub(super) fn init_graphics(
     let mut attr_next = 0u32;
 
     for (sig_id, el) in spec.outputs.iter().enumerate() {
-        let (cty, is_int, _) = air_comp_ty(air, el.comp)?;
+        let is_pos = el.kind == 3;
+        let use_half = el.half && !is_pos;
+        let (cty, is_int, _) = air_comp_ty(air, el.comp, use_half)?;
         // Pad Fragment `SV_Target` outputs to 4 components so Metal accepts RGBA* attachments.
         let out_cols = if spec.stage == StageKind::Fragment && el.kind == 16 { 4 } else { el.cols };
         let (vty, _) = air_vec_ty(air, cty, out_cols)?;
-        let tname = type_name_for(el.comp, out_cols)?;
+        let tname = type_name_for(el.comp, out_cols, use_half)?;
         let is_pos = el.kind == 3;
         let mut clip_base = None;
         match spec.stage {
@@ -676,8 +687,10 @@ impl<'a> LowerCtx<'a> {
         for k in keys {
             let Some(out) = gfx.outputs.get_mut(&k) else { continue };
             let ptr_ty = self.air.ptr(out.comp_ty, 0);
-            let align = 2u8;
-            let zero = if !out.is_int {
+            let align = if out.comp_ty == self.f16_ty { 1u8 } else { 2u8 };
+            let zero = if out.comp_ty == self.f16_ty {
+                self.air.c_f16(0)
+            } else if !out.is_int {
                 self.air.c_f32(0)
             } else if out.comp_ty == self.i1_ty {
                 self.air.c_i1(false)
@@ -766,9 +779,16 @@ impl<'a> LowerCtx<'a> {
                 if n == "dx.op.loadInput.i32" && inp.is_i1 {
                     return Some(MappedVal::Val(self.air.emit(*ab, self.i32_ty, AirOp::Cast { op: CastOp::ZExt, v: raw })));
                 }
+                // Match `loadInput.f32` / `loadInput.f16` width cleanly against declared `inp.comp_ty`.
+                if n == "dx.op.loadInput.f32" && inp.comp_ty == self.f16_ty {
+                    return Some(MappedVal::Val(self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::FpExt, v: raw })));
+                }
+                if n == "dx.op.loadInput.f16" && inp.comp_ty == self.f32_ty {
+                    return Some(MappedVal::Val(self.air.emit(*ab, self.f16_ty, AirOp::Cast { op: CastOp::FpTrunc, v: raw })));
+                }
                 Some(MappedVal::Val(raw))
             }
-            // storeOutput.{f32,i32}(5, sig_id, row_idx, col, val)
+            // storeOutput.{f32,f16,i32}(5, sig_id, row_idx, col, val)
             (n, 5) if n.starts_with("dx.op.storeOutput.") => {
                 let sig_id = self.const_u32(*args.get(1)?)?;
                 if self.const_u32(*args.get(2)?)? != 0 {
@@ -783,13 +803,24 @@ impl<'a> LowerCtx<'a> {
                 let mut val = self.val_of(*args.get(4)?)?;
                 let out = self.gfx.as_ref()?.outputs.get(&sig_id)?.clone();
                 let slot = *out.slot_ptrs.get(col_i)?;
-                // Handle bit-level match if DXIL stores int bits into float slot or vice versa.
+                // Handle bit-level match if DXIL stores int bits into float slot or vice versa,
+                // and fpext/fptrunc match for `half` signature outputs.
                 if (n == "dx.op.storeOutput.i32" && !out.is_int)
                     || (n == "dx.op.storeOutput.f32" && out.is_int)
                 {
-                    val = self.air.emit(*ab, out.comp_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                    if out.comp_ty == self.f16_ty {
+                        let f = self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                        val = self.air.emit(*ab, self.f16_ty, AirOp::Cast { op: CastOp::FpTrunc, v: f });
+                    } else {
+                        val = self.air.emit(*ab, out.comp_ty, AirOp::Cast { op: CastOp::Bitcast, v: val });
+                    }
+                } else if n == "dx.op.storeOutput.f32" && out.comp_ty == self.f16_ty {
+                    val = self.air.emit(*ab, self.f16_ty, AirOp::Cast { op: CastOp::FpTrunc, v: val });
+                } else if n == "dx.op.storeOutput.f16" && out.comp_ty == self.f32_ty {
+                    val = self.air.emit(*ab, self.f32_ty, AirOp::Cast { op: CastOp::FpExt, v: val });
                 }
-                self.air.emit(*ab, self.void_ty, AirOp::Store { ptr: slot, val, align_log2: 2, volatile: false });
+                let align_log2 = if out.comp_ty == self.f16_ty { 1 } else { 2 };
+                self.air.emit(*ab, self.void_ty, AirOp::Store { ptr: slot, val, align_log2, volatile: false });
                 Some(MappedVal::Val(self.air.c_i32(0)))
             }
             // discard(82, cond) -> if (cond) air.discard_fragment();
@@ -1025,13 +1056,14 @@ impl<'a> LowerCtx<'a> {
         let mut agg = self.air.c_undef(ret_ty);
         for (field_i, sig_id) in order.iter().copied().enumerate() {
             let out = self.gfx.as_ref()?.outputs.get(&sig_id)?.clone();
+            let align = if out.comp_ty == self.f16_ty { 1u8 } else { 2u8 };
             let val = if out.cols == 1 {
-                self.air.emit(ab, out.comp_ty, AirOp::Load { ptr: out.slot_ptrs[0], align_log2: 2, volatile: false })
+                self.air.emit(ab, out.comp_ty, AirOp::Load { ptr: out.slot_ptrs[0], align_log2: align, volatile: false })
             } else {
                 let vty = self.air.vec(u32::from(out.cols), out.comp_ty);
                 let mut v = self.air.c_undef(vty);
                 for (k, &p) in out.slot_ptrs.iter().enumerate() {
-                    let s = self.air.emit(ab, out.comp_ty, AirOp::Load { ptr: p, align_log2: 2, volatile: false });
+                    let s = self.air.emit(ab, out.comp_ty, AirOp::Load { ptr: p, align_log2: align, volatile: false });
                     let ck = self.air.c_i32(k as i32);
                     v = self.air.emit(ab, vty, AirOp::InsertElement { vec: v, elt: s, idx: ck });
                 }

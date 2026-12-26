@@ -2950,6 +2950,16 @@ mod tests {
         std::fs::write(dir.join("c2_const_table.metallib"), super::super::metallib::build_mtlb(&c2_lut_bc, "main")).unwrap();
         let c2_hphi_bc = build_c2_handle_phi_module();
         std::fs::write(dir.join("c2_handle_phi.metallib"), super::super::metallib::build_mtlb(&c2_hphi_bc, "main")).unwrap();
+
+        let d1_coal_bc = build_d1_coalesce_module();
+        std::fs::write(dir.join("d1_coalesce_loads.metallib"), super::super::metallib::build_mtlb(&d1_coal_bc, "main")).unwrap();
+        let d1_tex_h_bc = build_d1_tex_v4f16_module();
+        std::fs::write(dir.join("d1_tex_v4f16.metallib"), super::super::metallib::build_mtlb(&d1_tex_h_bc, "main")).unwrap();
+        let (d1_vs_h_bc, d1_ps_h_bc) = build_d1_half_varyings_modules();
+        std::fs::write(dir.join("d1_half_vs.metallib"), super::super::metallib::build_mtlb_for(&d1_vs_h_bc, "main", super::super::metallib::StageKind::Vertex)).unwrap();
+        std::fs::write(dir.join("d1_half_ps.metallib"), super::super::metallib::build_mtlb_for(&d1_ps_h_bc, "main", super::super::metallib::StageKind::Fragment)).unwrap();
+        let d1_rne_bc = build_d1_f16_rne_module();
+        std::fs::write(dir.join("d1_f16_rne_exact.metallib"), super::super::metallib::build_mtlb(&d1_rne_bc, "main")).unwrap();
     }
 
     fn build_ps_ff_pad_module() -> Vec<u8> {
@@ -4878,5 +4888,339 @@ mod tests {
         if let Some(ll) = verify_bc("handle-phi", &b6) {
             assert!(ll.contains("phi i32"), "handle phi must lower to i32 phi:\n{ll}");
         }
+    }
+
+    fn build_d1_coalesce_module() -> Vec<u8> {
+        use super::super::bitcode::{AirModule, BinOp as AirBinOp, CastOp as AirCastOp, Op as AirOp, Term as AirTerm};
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let f32_ty = air.f32();
+        let i8_p1 = air.ptr(i8_ty, 1);
+        let f32_p1 = air.ptr(f32_ty, 1);
+        let i32_p1 = air.ptr(i32_ty, 1);
+        air.define_entry("main", vec![i8_p1, i32_p1]);
+        let bb = air.add_block();
+        let mut out_vals = Vec::new();
+        // Misaligned +4 byte start to explicitly verify align 4 vector load never faults.
+        for off in [4i64, 8, 12, 16] {
+            let c = air.c_i64(off);
+            let g = air.emit(bb, i8_p1, AirOp::Gep { inbounds: true, pointee: i8_ty, ptr: AirV::Arg(0), indices: vec![c] });
+            let p = air.emit(bb, f32_p1, AirOp::Cast { op: AirCastOp::Bitcast, v: g });
+            let lf = air.emit(bb, f32_ty, AirOp::Load { ptr: p, align_log2: 2, volatile: false });
+            let li = air.emit(bb, i32_ty, AirOp::Cast { op: AirCastOp::Bitcast, v: lf });
+            out_vals.push(li);
+        }
+        let s01 = air.emit(bb, i32_ty, AirOp::Bin { op: AirBinOp::Add, a: out_vals[0], b: out_vals[1], fast_math: 0 });
+        let s23 = air.emit(bb, i32_ty, AirOp::Bin { op: AirBinOp::Add, a: out_vals[2], b: out_vals[3], fast_math: 0 });
+        let sum = air.emit(bb, i32_ty, AirOp::Bin { op: AirBinOp::Add, a: s01, b: s23, fast_math: 0 });
+        air.emit(bb, void_ty, AirOp::Store { ptr: AirV::Arg(1), val: sum, align_log2: 2, volatile: false });
+        air.terminate(bb, AirTerm::Ret);
+        super::super::opt::optimise(&mut air, 0);
+        let i32_c = air.i32();
+        let mk_buf = |air: &mut AirModule, idx: u32, name: &str| {
+            let c_idx = air.c_u32(idx);
+            let c_one = air.c_u32(1);
+            let vi = air.md_val(i32_c, c_idx);
+            let s0 = air.md_str("air.buffer");
+            let s1 = air.md_str("air.location_index");
+            let vl = air.md_val(i32_c, c_idx);
+            let v1 = air.md_val(i32_c, c_one);
+            let s2 = air.md_str("air.read_write");
+            let s3 = air.md_str("air.address_space");
+            let s4 = air.md_str("air.arg_type_name");
+            let s5 = air.md_str("uint*");
+            let s6 = air.md_str("air.arg_name");
+            let s7 = air.md_str(name);
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(vl), Some(v1), Some(s2), Some(s3), Some(v1), Some(s4), Some(s5), Some(s6), Some(s7)])
+        };
+        let m0 = mk_buf(&mut air, 0, "src");
+        let m1 = mk_buf(&mut air, 1, "dst");
+        air.finish_kernel_metadata(1, vec![m0, m1]);
+        air.write()
+    }
+
+    fn build_d1_tex_v4f16_module() -> Vec<u8> {
+        use super::super::bitcode::{AirModule, CastOp as AirCastOp, Op as AirOp, Term as AirTerm};
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i1_ty = air.i1();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let f16_ty = air.half();
+        let f32_ty = air.f32();
+        let v2i32 = air.vec(2, i32_ty);
+        let v2f32 = air.vec(2, f32_ty);
+        let v4f32 = air.vec(4, f32_ty);
+        let tex_s = air.opaque("struct._texture_2d_t");
+        let tex_p = air.ptr(tex_s, 1);
+        let smp_s = air.opaque("struct._sampler_t");
+        let smp_p = air.ptr(smp_s, 2);
+        let f16_p1 = air.ptr(f16_ty, 1);
+        let ret_f = air.anon_struct(vec![v4f32, i8_ty]);
+        air.define_entry("main", vec![tex_p, smp_p, f16_p1]);
+        let bb = air.add_block();
+        let sfn = air.declare_fn("air.sample_texture_2d.v4f32", ret_f, vec![tex_p, smp_p, v2f32, i1_ty, v2i32, i1_ty, f32_ty, f32_ty, i32_ty], 5);
+        let rfn = air.declare_fn("air.read_texture_2d.v4f32", ret_f, vec![tex_p, v2i32, i32_ty, i32_ty], 4);
+        let gfn = air.declare_fn("air.gather_texture_2d.v4f32", ret_f, vec![tex_p, smp_p, v2f32, i1_ty, v2i32, i32_ty], 4);
+        let f05 = air.c_f32(0.5f32.to_bits());
+        let u_v2 = air.c_undef(v2f32);
+        let c0_i = air.c_i32(0);
+        let c1_i = air.c_i32(1);
+        let uv = air.emit(bb, v2f32, AirOp::InsertElement { vec: u_v2, elt: f05, idx: c0_i });
+        let uv = air.emit(bb, v2f32, AirOp::InsertElement { vec: uv, elt: f05, idx: c1_i });
+        let off = air.c_zero(v2i32);
+        let tr = air.c_i1(true);
+        let zf = air.c_f32(0);
+        let zi = air.c_i32(0);
+        let s_res = air.emit(bb, ret_f, AirOp::Call { func: sfn, args: vec![AirV::Arg(0), AirV::Arg(1), uv, tr, off, tr, zf, zf, zi] });
+        let r_res = air.emit(bb, ret_f, AirOp::Call { func: rfn, args: vec![AirV::Arg(0), off, zi, zi] });
+        let g_res = air.emit(bb, ret_f, AirOp::Call { func: gfn, args: vec![AirV::Arg(0), AirV::Arg(1), uv, tr, off, zi] });
+        let mut out_idx = 0i64;
+        for res in [s_res, r_res, g_res] {
+            let v4 = air.emit(bb, v4f32, AirOp::ExtractValue { agg: res, idx: 0 });
+            for lane in 0..4i32 {
+                let ci = air.c_i32(lane);
+                let ef = air.emit(bb, f32_ty, AirOp::ExtractElement { vec: v4, idx: ci });
+                let eh = air.emit(bb, f16_ty, AirOp::Cast { op: AirCastOp::FpTrunc, v: ef });
+                let c_off = air.c_i64(out_idx);
+                let op = air.emit(bb, f16_p1, AirOp::Gep { inbounds: true, pointee: f16_ty, ptr: AirV::Arg(2), indices: vec![c_off] });
+                air.emit(bb, void_ty, AirOp::Store { ptr: op, val: eh, align_log2: 1, volatile: false });
+                out_idx += 1;
+            }
+        }
+        air.terminate(bb, AirTerm::Ret);
+        super::super::opt::optimise(&mut air, 1);
+        let mk_tex = |air: &mut AirModule| {
+            let c_zero = air.c_u32(0);
+            let c_one = air.c_u32(1);
+            let vi = air.md_val(i32_ty, c_zero);
+            let s0 = air.md_str("air.texture");
+            let s1 = air.md_str("air.location_index");
+            let v1 = air.md_val(i32_ty, c_one);
+            let s2 = air.md_str("air.read");
+            let s3 = air.md_str("air.arg_type_name");
+            let s4 = air.md_str("texture2d<half, access::sample>");
+            let s5 = air.md_str("air.arg_name");
+            let s6 = air.md_str("t");
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(vi), Some(v1), Some(s2), Some(s3), Some(s4), Some(s5), Some(s6)])
+        };
+        let mk_smp = |air: &mut AirModule| {
+            let c_zero = air.c_u32(0);
+            let c_one = air.c_u32(1);
+            let vi = air.md_val(i32_ty, c_one);
+            let v0 = air.md_val(i32_ty, c_zero);
+            let v1 = air.md_val(i32_ty, c_one);
+            let s0 = air.md_str("air.sampler");
+            let s1 = air.md_str("air.location_index");
+            let s2 = air.md_str("air.arg_type_name");
+            let s3 = air.md_str("sampler");
+            let s4 = air.md_str("air.arg_name");
+            let s5 = air.md_str("s");
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(v0), Some(v1), Some(s2), Some(s3), Some(s4), Some(s5)])
+        };
+        let mk_out = |air: &mut AirModule| {
+            let c_two = air.c_u32(2);
+            let c_zero = air.c_u32(0);
+            let c_one = air.c_u32(1);
+            let vi = air.md_val(i32_ty, c_two);
+            let v0 = air.md_val(i32_ty, c_zero);
+            let v1 = air.md_val(i32_ty, c_one);
+            let s0 = air.md_str("air.buffer");
+            let s1 = air.md_str("air.location_index");
+            let s2 = air.md_str("air.read_write");
+            let s3 = air.md_str("air.address_space");
+            let s4 = air.md_str("air.arg_type_name");
+            let s5 = air.md_str("half*");
+            let s6 = air.md_str("air.arg_name");
+            let s7 = air.md_str("out");
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(v0), Some(v1), Some(s2), Some(s3), Some(v1), Some(s4), Some(s5), Some(s6), Some(s7)])
+        };
+        let m0 = mk_tex(&mut air);
+        let m1 = mk_smp(&mut air);
+        let m2 = mk_out(&mut air);
+        air.finish_kernel_metadata(1, vec![m0, m1, m2]);
+        air.write()
+    }
+
+    fn build_d1_half_varyings_modules() -> (Vec<u8>, Vec<u8>) {
+        use crate::emit::container::SigElement;
+        // VS: SV_VertexID -> SV_Position (float4) + COLOR0 (half4)
+        let mut vs = DxModule::default();
+        let i32t = vs.int(32);
+        let i8t_vs = vs.int(8);
+        let void_vs = vs.void();
+        let f16t = vs.half();
+        let f32t = vs.float();
+        let bb = vs.new_block();
+        let li_ty = vs.func_ty(i32t, vec![i32t, i32t, i32t, i8t_vs, i32t]);
+        let li_f = vs.function("dx.op.loadInput.i32", li_ty, Some(Attr::ReadNone), false);
+        let so_f32_ty = vs.func_ty(void_vs, vec![i32t, i32t, i32t, i8t_vs, f32t]);
+        let so_f32 = vs.function("dx.op.storeOutput.f32", so_f32_ty, Some(Attr::NoUnwind), false);
+        let so_f16_ty = vs.func_ty(void_vs, vec![i32t, i32t, i32t, i8t_vs, f16t]);
+        let so_f16 = vs.function("dx.op.storeOutput.f16", so_f16_ty, Some(Attr::NoUnwind), false);
+        let c0 = vs.i32(0);
+        let c1 = vs.i32(1);
+        let c4 = vs.i32(4);
+        let c5 = vs.i32(5);
+        let iu = vs.undef(i32t);
+        let c0_i8 = vs.i8(0);
+        let c1_i8 = vs.i8(1);
+        let c2_i8 = vs.i8(2);
+        let c3_i8 = vs.i8(3);
+        let vid = vs.call(bb, li_f, vec![c4, c0, c0, c0_i8, iu]);
+        let is1 = vs.cmp(bb, 32, vid, c1);
+        let c2 = vs.i32(2);
+        let is2 = vs.cmp(bb, 32, vid, c2);
+        let f_m1 = vs.f32((-1.0f32).to_bits());
+        let f_3 = vs.f32(3.0f32.to_bits());
+        let f_0 = vs.f32(0);
+        let f_1 = vs.f32(1.0f32.to_bits());
+        let px = vs.select(bb, is1, f_3, f_m1);
+        let py = vs.select(bb, is2, f_3, f_m1);
+        for (ci, val) in [(c0_i8, px), (c1_i8, py), (c2_i8, f_0), (c3_i8, f_1)] {
+            vs.call(bb, so_f32, vec![c5, c0, c0, ci, val]);
+        }
+        let h_1 = vs.cast(bb, crate::emit::bitcode::Cast::FpTrunc, f_1, f16t); // 1.0
+        let f_05 = vs.f32(0.5f32.to_bits());
+        let h_05 = vs.cast(bb, crate::emit::bitcode::Cast::FpTrunc, f_05, f16t); // 0.5
+        let f_025 = vs.f32(0.25f32.to_bits());
+        let h_025 = vs.cast(bb, crate::emit::bitcode::Cast::FpTrunc, f_025, f16t); // 0.25
+        for (ci, val) in [(c0_i8, h_1), (c1_i8, h_05), (c2_i8, h_025), (c3_i8, h_1)] {
+            vs.call(bb, so_f16, vec![c5, c1, c0, ci, val]);
+        }
+        vs.terminate(bb, DxTerm::Ret);
+        let vs_in = [SigElement { name: "SV_VertexID".into(), index: 0, kind: 1, comp: 5, interp: 0, row: Some(0), col: 0, cols: 1, usage: 1, half: false }];
+        let vs_out = [
+            SigElement { name: "SV_Position".into(), index: 0, kind: 3, comp: 9, interp: 0, row: Some(0), col: 0, cols: 4, usage: 15, half: false },
+            SigElement { name: "COLOR".into(), index: 0, kind: 0, comp: 9, interp: 2, row: Some(1), col: 0, cols: 4, usage: 15, half: true },
+        ];
+        let vs_spec = GfxSpec { stage: super::super::metallib::StageKind::Vertex, inputs: &vs_in, outputs: &vs_out, prims: &[], mesh: None, threads: None, early_depth: false, dual_source: false };
+        let vs_bc = lower_graphics_module_opts(&vs, &vs_spec, &[], false).expect("d1 vs half").0;
+
+        // PS: COLOR0 (half4) -> SV_Target0 (half4)
+        let mut ps = DxModule::default();
+        let i32p = ps.int(32);
+        let i8p = ps.int(8);
+        let f16p = ps.half();
+        let bbp = ps.new_block();
+        let void_ps = ps.void();
+        let li16_ty = ps.func_ty(f16p, vec![i32p, i32p, i32p, i8p, i32p]);
+        let li16_f = ps.function("dx.op.loadInput.f16", li16_ty, Some(Attr::ReadNone), false);
+        let so16_ty = ps.func_ty(void_ps, vec![i32p, i32p, i32p, i8p, f16p]);
+        let so16_f = ps.function("dx.op.storeOutput.f16", so16_ty, Some(Attr::NoUnwind), false);
+        let p0 = ps.i32(0);
+        let p4 = ps.i32(4);
+        let p5 = ps.i32(5);
+        let pu = ps.undef(i32p);
+        for ci in 0..4u8 {
+            let c8 = ps.i8(ci);
+            let v = ps.call(bbp, li16_f, vec![p4, p0, p0, c8, pu]);
+            ps.call(bbp, so16_f, vec![p5, p0, p0, c8, v]);
+        }
+        ps.terminate(bbp, DxTerm::Ret);
+        let ps_in = [SigElement { name: "COLOR".into(), index: 0, kind: 0, comp: 9, interp: 2, row: Some(0), col: 0, cols: 4, usage: 15, half: true }];
+        let ps_out = [SigElement { name: "SV_Target".into(), index: 0, kind: 16, comp: 9, interp: 0, row: Some(0), col: 0, cols: 4, usage: 15, half: true }];
+        let ps_spec = GfxSpec { stage: super::super::metallib::StageKind::Fragment, inputs: &ps_in, outputs: &ps_out, prims: &[], mesh: None, threads: None, early_depth: false, dual_source: false };
+        let ps_bc = lower_graphics_module_opts(&ps, &ps_spec, &[], false).expect("d1 ps half").0;
+        (vs_bc, ps_bc)
+    }
+
+    fn build_d1_f16_rne_module() -> Vec<u8> {
+        use super::super::bitcode::{AirModule, CastOp as AirCastOp, Op as AirOp, Term as AirTerm};
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i32_ty = air.i32();
+        let i64_ty = air.i64();
+        let f16_ty = air.half();
+        let f32_ty = air.f32();
+        let f32_p1 = air.ptr(f32_ty, 1);
+        let i16_ty = air.i16();
+        let i16_p1 = air.ptr(i16_ty, 1);
+        let v3i32 = air.vec(3, i32_ty);
+        air.define_entry("main", vec![f32_p1, i16_p1, v3i32]);
+        let bb = air.add_block();
+        let c0_i = air.c_i32(0);
+        let gid = air.emit(bb, i32_ty, AirOp::ExtractElement { vec: AirV::Arg(2), idx: c0_i });
+        let g64 = air.emit(bb, i64_ty, AirOp::Cast { op: AirCastOp::ZExt, v: gid });
+        let sp = air.emit(bb, f32_p1, AirOp::Gep { inbounds: true, pointee: f32_ty, ptr: AirV::Arg(0), indices: vec![g64] });
+        let fv = air.emit(bb, f32_ty, AirOp::Load { ptr: sp, align_log2: 2, volatile: false });
+        let hv = air.emit(bb, f16_ty, AirOp::Cast { op: AirCastOp::FpTrunc, v: fv });
+        let bv = air.emit(bb, i16_ty, AirOp::Cast { op: AirCastOp::Bitcast, v: hv });
+        let dp = air.emit(bb, i16_p1, AirOp::Gep { inbounds: true, pointee: i16_ty, ptr: AirV::Arg(1), indices: vec![g64] });
+        air.emit(bb, void_ty, AirOp::Store { ptr: dp, val: bv, align_log2: 1, volatile: false });
+        air.terminate(bb, AirTerm::Ret);
+        let mk_buf = |air: &mut AirModule, idx: u32, tn: &str, name: &str| {
+            let c_idx = air.c_u32(idx);
+            let c_one = air.c_u32(1);
+            let vi = air.md_val(i32_ty, c_idx);
+            let s0 = air.md_str("air.buffer");
+            let s1 = air.md_str("air.location_index");
+            let v1 = air.md_val(i32_ty, c_one);
+            let s2 = air.md_str("air.read_write");
+            let s3 = air.md_str("air.address_space");
+            let s4 = air.md_str("air.arg_type_name");
+            let s5 = air.md_str(tn);
+            let s6 = air.md_str("air.arg_name");
+            let s7 = air.md_str(name);
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(vi), Some(v1), Some(s2), Some(s3), Some(v1), Some(s4), Some(s5), Some(s6), Some(s7)])
+        };
+        let m0 = mk_buf(&mut air, 0, "float*", "src");
+        let m1 = mk_buf(&mut air, 1, "ushort*", "dst");
+        let m2 = {
+            let c_two = air.c_u32(2);
+            let vi = air.md_val(i32_ty, c_two);
+            let s0 = air.md_str("air.thread_position_in_grid");
+            let s1 = air.md_str("air.arg_type_name");
+            let s2 = air.md_str("uint3");
+            let s3 = air.md_str("air.arg_name");
+            let s4 = air.md_str("gid");
+            air.md_node(vec![Some(vi), Some(s0), Some(s1), Some(s2), Some(s3), Some(s4)])
+        };
+        air.finish_kernel_metadata(64, vec![m0, m1, m2]);
+        air.write()
+    }
+
+    #[test]
+    fn d1_half_varyings_and_new_fixtures_verify() {
+        let opt = "/opt/homebrew/opt/llvm/bin/opt";
+        let dis = "/opt/homebrew/opt/llvm/bin/llvm-dis";
+        let verify_bc = |tag: &str, bc: &[u8]| -> Option<String> {
+            if !std::path::Path::new(opt).exists() || !std::path::Path::new(dis).exists() {
+                return None;
+            }
+            let tmp = std::env::temp_dir().join(format!("hayt-air-d1-{tag}.bc"));
+            std::fs::write(&tmp, bc).unwrap();
+            let v = std::process::Command::new(opt)
+                .args(["-mtriple=aarch64-apple-macosx", "-passes=verify", "-disable-output"])
+                .arg(&tmp)
+                .output()
+                .unwrap();
+            assert!(v.status.success(), "opt verify {tag} failed: {}", String::from_utf8_lossy(&v.stderr));
+            let d = std::process::Command::new(dis).arg(&tmp).arg("-o").arg("-").output().unwrap();
+            let _ = std::fs::remove_file(&tmp);
+            assert!(d.status.success());
+            Some(String::from_utf8_lossy(&d.stdout).into_owned())
+        };
+        let (vs_bc, ps_bc) = build_d1_half_varyings_modules();
+        if let Some(ll) = verify_bc("vs-half", &vs_bc) {
+            assert!(ll.contains("<4 x half>") && ll.contains("!\"half4\""), "VS half4 output missing:\n{ll}");
+        }
+        if let Some(ll) = verify_bc("ps-half", &ps_bc) {
+            assert!(ll.contains("<4 x half>") && ll.contains("!\"half4\""), "PS half4 in/out missing:\n{ll}");
+        }
+        let c_bc = build_d1_coalesce_module();
+        if let Some(ll) = verify_bc("coalesce", &c_bc) {
+            assert!(ll.contains("load <4 x i32>, ptr addrspace(1)") && !ll.contains("align 16"));
+        }
+        let t_bc = build_d1_tex_v4f16_module();
+        if let Some(ll) = verify_bc("tex-v4f16", &t_bc) {
+            assert!(ll.contains("@air.sample_texture_2d.v4f16"));
+            assert!(ll.contains("@air.read_texture_2d.v4f16"));
+            assert!(ll.contains("@air.gather_texture_2d.v4f16"));
+        }
+        let r_bc = build_d1_f16_rne_module();
+        let _ = verify_bc("f16-rne", &r_bc);
     }
 }

@@ -2,16 +2,21 @@
 //! and before LLVM bitcode serialization.
 //!
 //! Passes (all preserving strict SSA dominance and block indices):
-//! 1. [`peephole`]: identity/chained casts, zero/chained constant byte GEPs, trivial phis.
-//! 2. [`narrow_half`]: precision-safe native `half` narrowing for comparisons, selects,
-//!    `fabs`/`saturate`/`fmin`/`fmax`, and (`fast_math != 0`) `fadd`/`fsub`/`fmul`/`fma`
+//! 1. [`peephole`]: identity/chained casts, constant-cast folding, `load`+`bitcast` folding,
+//!    zero/chained constant byte GEPs, trivial phis.
+//! 2. [`narrow_tex_f16`]: rewrites `air.{sample,read,gather}_texture_*.v4f32` calls whose
+//!    extracted lanes are consumed exclusively by `fptrunc float -> half` to native `.v4f16`.
+//! 3. [`narrow_half`]: precision-safe native `half` narrowing for comparisons, selects,
+//!    `fabs`/`saturate`/`fmin`/`fmax`, and (`fast_math != 0`) `fadd`/`fsub`/`fmul`/`fneg`/`fma`
 //!    whose uses are exclusively `fptrunc float -> half`.
-//! 3. [`licm`]: natural-loop hoisting of immutable `addrspace(2)` loads and pure address
-//!    arithmetic into dedicated loop preheaders.
-//! 4. [`shrink_live_ranges`]: dom-tree & post-stall sinking of `addrspace(2)` loads and
+//! 4. [`licm`]: natural-loop hoisting of immutable `addrspace(2)` loads and pure address
+//!    arithmetic/calls into dedicated loop preheaders.
+//! 5. [`coalesce_loads`]: per-block coalescing of consecutive 4-byte non-volatile
+//!    `addrspace(1)` scalar loads into vector `<2/3/4 x float|i32>` loads (`align 4`).
+//! 6. [`shrink_live_ranges`]: dom-tree & post-stall sinking of `addrspace(2)` loads and
 //!    pure defs, plus bounded rematerialization of cheap `addrspace(2)` chains across
-//!    `air.next_intersection_query*` and `air.wg.barrier` stalls.
-//! 5. [`dce`]: conservative dead-code elimination preserving all side effects, barriers,
+//!    `air.next_intersection_query*`, `air.wg.barrier`, and dense texture-stall bursts.
+//! 7. [`dce`]: conservative dead-code elimination preserving all side effects, barriers,
 //!    convergent ops, and helper-lane ops.
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +32,9 @@ pub(crate) fn optimise(air: &mut AirModule, fast_math: u64) {
     if peephole(air, fast_math) {
         dce(air);
     }
+    if narrow_tex_f16(air) {
+        dce(air);
+    }
     for _ in 0..3 {
         if !narrow_half(air, fast_math) {
             break;
@@ -34,6 +42,9 @@ pub(crate) fn optimise(air: &mut AirModule, fast_math: u64) {
         dce(air);
     }
     licm(air);
+    if coalesce_loads(air) {
+        dce(air);
+    }
     shrink_live_ranges(air);
     dce(air);
 }
@@ -172,7 +183,7 @@ fn map_op_vals(op: &mut Op, mut f: impl FnMut(V) -> V) {
 
 fn resolve(repl: &[Option<V>], mut v: V) -> V {
     while let V::Inst(i) = v {
-        match repl[i as usize] {
+        match repl.get(i as usize).copied().flatten() {
             Some(r) => v = r,
             None => break,
         }
@@ -182,8 +193,8 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
 
 fn apply_repl(air: &mut AirModule, repl: &[Option<V>]) {
     for blk in &mut air.blocks {
-        blk.phis.retain(|&p| repl[p as usize].is_none());
-        blk.body.retain(|&i| repl[i as usize].is_none());
+        blk.phis.retain(|&p| repl.get(p as usize).copied().flatten().is_none());
+        blk.body.retain(|&i| repl.get(i as usize).copied().flatten().is_none());
         blk.term = blk.term.map(|t| match t {
             Term::Ret => Term::Ret,
             Term::RetVal(v) => Term::RetVal(resolve(repl, v)),
@@ -192,7 +203,7 @@ fn apply_repl(air: &mut AirModule, repl: &[Option<V>]) {
         });
     }
     for id in 0..air.insts_len() as u32 {
-        if repl[id as usize].is_none() {
+        if repl.get(id as usize).copied().flatten().is_none() {
             map_op_vals(&mut air.inst_mut(id).op, |v| resolve(repl, v));
         }
     }
@@ -407,6 +418,15 @@ fn is_stall_inst(air: &AirModule, id: u32) -> bool {
         || name == "air.wg.barrier"
 }
 
+fn is_tex_stall(air: &AirModule, id: u32) -> bool {
+    let Op::Call { func, .. } = air.inst(id).op else { return false };
+    let name = air.funcs()[func as usize].name.as_str();
+    name.starts_with("air.sample_texture_")
+        || name.starts_with("air.sample_compare_")
+        || name.starts_with("air.gather_texture_")
+        || name.starts_with("air.read_texture_")
+}
+
 fn is_heavy_stall(air: &AirModule, id: u32) -> bool {
     let Op::Call { func, .. } = air.inst(id).op else { return false };
     let name = air.funcs()[func as usize].name.as_str();
@@ -428,11 +448,64 @@ fn is_arg_rooted_ptr(air: &AirModule, mut v: V) -> bool {
     false
 }
 
-/// Pass A: peepholes (identity/double casts, zero/chained constant byte GEPs,
+/// Folds constant scalar `zext`/`sext`/`trunc`/`bitcast` (i1..i64 and float).
+fn fold_const_cast(air: &mut AirModule, op: CastOp, v: V, dst_ty: super::bitcode::Ty) -> Option<V> {
+    let src_ty = air.value_ty(v)?;
+    let src_def = air.type_def(src_ty).clone();
+    let dst_def = air.type_def(dst_ty).clone();
+    match (op, src_def, dst_def) {
+        (CastOp::ZExt, TypeDef::Int(sb), TypeDef::Int(db)) if sb > 0 && sb < db && db <= 64 => {
+            let n = air.const_int(v)? as u64;
+            let mask = if sb == 64 { u64::MAX } else { (1u64 << sb) - 1 };
+            Some(air.const_val(dst_ty, super::bitcode::Const::Int((n & mask) as i64)))
+        }
+        (CastOp::SExt, TypeDef::Int(sb), TypeDef::Int(db)) if sb > 0 && sb < db && db <= 64 => {
+            let n = air.const_int(v)? as u64;
+            let shift = 64 - sb;
+            let sext = ((n << shift) as i64) >> shift;
+            Some(air.const_val(dst_ty, super::bitcode::Const::Int(sext)))
+        }
+        (CastOp::Trunc, TypeDef::Int(sb), TypeDef::Int(db)) if db > 0 && db < sb && sb <= 64 => {
+            let n = air.const_int(v)? as u64;
+            let mask = (1u64 << db) - 1;
+            Some(air.const_val(dst_ty, super::bitcode::Const::Int((n & mask) as i64)))
+        }
+        (CastOp::Bitcast, TypeDef::Int(32), TypeDef::Float) => {
+            let bits = air.const_int(v)? as u32;
+            Some(air.c_f32(bits))
+        }
+        (CastOp::Bitcast, TypeDef::Float, TypeDef::Int(32)) => {
+            let bits = air.const_f32(v)?;
+            Some(air.c_i32(bits as i32))
+        }
+        _ => None,
+    }
+}
+
+/// Pass A: peepholes (identity/double casts, const-cast folding, single-use
+/// `load float <-> i32` + `bitcast` folding, zero/chained constant byte GEPs,
 /// trivial single-value phis).
 fn peephole(air: &mut AirModule, fast_math: u64) -> bool {
     let dom = AirDom::compute(air);
-    let mut repl: Vec<Option<V>> = vec![None; air.insts_len()];
+    let n_insts = air.insts_len();
+    let mut use_count = vec![0u32; n_insts];
+    for &b in &dom.order {
+        for &id in air.blocks[b].phis.iter().chain(&air.blocks[b].body) {
+            for_each_op_val(&air.inst(id).op, |v| {
+                if let V::Inst(u) = v {
+                    use_count[u as usize] = use_count[u as usize].saturating_add(1);
+                }
+            });
+        }
+        match air.blocks[b].term {
+            Some(Term::CondBr(V::Inst(c), ..)) | Some(Term::RetVal(V::Inst(c))) => {
+                use_count[c as usize] = use_count[c as usize].saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+
+    let mut repl: Vec<Option<V>> = vec![None; n_insts];
     let mut changed = false;
 
     for &b in &dom.order {
@@ -467,6 +540,11 @@ fn peephole(air: &mut AirModule, fast_math: u64) -> bool {
             let ty = air.inst(id).ty;
             let op_snap = air.inst(id).op.clone();
             let simple = match op_snap {
+                Op::Cast { op: cop @ (CastOp::ZExt | CastOp::SExt | CastOp::Trunc | CastOp::Bitcast), v }
+                    if matches!(v, V::Const(_)) =>
+                {
+                    fold_const_cast(air, cop, v, ty)
+                }
                 Op::Cast { op: CastOp::Bitcast, v } => {
                     if air.value_ty(v) == Some(ty) {
                         Some(v)
@@ -475,6 +553,25 @@ fn peephole(air: &mut AirModule, fast_math: u64) -> bool {
                         && air.value_ty(orig) == Some(ty)
                     {
                         Some(orig)
+                    } else if let V::Inst(inner) = v
+                        && use_count[inner as usize] == 1
+                        && let Op::Load { ptr, align_log2, volatile: false } = air.inst(inner).op
+                        && let inner_ty = air.inst(inner).ty
+                        && matches!(
+                            (air.type_def(inner_ty), air.type_def(ty)),
+                            (TypeDef::Float, TypeDef::Int(32)) | (TypeDef::Int(32), TypeDef::Float)
+                        )
+                        && let Some(space) = air.ptr_space(ptr)
+                        && let Some(pos) = air.blocks[b].body.iter().position(|&k| k == inner)
+                    {
+                        let new_pty = air.ptr(ty, space);
+                        let bc_id = air.new_inst(new_pty, Op::Cast { op: CastOp::Bitcast, v: ptr });
+                        air.blocks[b].body.insert(pos, bc_id);
+                        air.inst_mut(inner).ty = ty;
+                        air.inst_mut(inner).op =
+                            Op::Load { ptr: V::Inst(bc_id), align_log2, volatile: false };
+                        changed = true;
+                        Some(V::Inst(inner))
                     } else {
                         None
                     }
@@ -610,8 +707,148 @@ fn can_narrow_chain(air: &AirModule, id: u32, total_uses: &[u32], depth: u32) ->
     }
 }
 
+fn is_f16_narrowable_tex(name: &str) -> bool {
+    name.ends_with(".v4f32")
+        && (name.starts_with("air.sample_texture_")
+            || name.starts_with("air.read_texture_")
+            || name.starts_with("air.gather_texture_"))
+        && !name.contains("compare")
+        && !name.contains("depth")
+        && !name.contains("buffer")
+}
+
+/// Pass A2: rewrites `air.{sample,read,gather}_texture_*.v4f32` calls (non-depth,
+/// non-compare, non-buffer) whose extracted lanes are consumed exclusively by
+/// `fptrunc float -> half` to native `.v4f16` returning `{ <4 x half>, i8 }`.
+fn narrow_tex_f16(air: &mut AirModule) -> bool {
+    let n = air.insts_len();
+    let mut uses: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut term_uses = vec![false; n];
+    for blk in &air.blocks {
+        for &id in blk.phis.iter().chain(&blk.body) {
+            for_each_op_val(&air.inst(id).op, |v| {
+                if let V::Inst(u) = v {
+                    uses[u as usize].push(id);
+                }
+            });
+        }
+        match blk.term {
+            Some(Term::CondBr(V::Inst(c), ..)) | Some(Term::RetVal(V::Inst(c))) => {
+                term_uses[c as usize] = true;
+            }
+            _ => {}
+        }
+    }
+
+    let ht = air.half();
+    let v4h = air.vec(4, ht);
+    let i8t = air.i8();
+    let ret_h = air.anon_struct(vec![v4h, i8t]);
+    let mut repl: Vec<Option<V>> = vec![None; n];
+    let mut changed = false;
+
+    let mut targets: Vec<(usize, u32, String, Vec<u32>, Vec<u32>, Vec<u32>)> = Vec::new();
+    for (b, blk) in air.blocks.iter().enumerate() {
+        for &id in &blk.body {
+            let Op::Call { func, .. } = air.inst(id).op else { continue };
+            let fname = &air.funcs()[func as usize].name;
+            if !is_f16_narrowable_tex(fname) {
+                continue;
+            }
+            if term_uses[id as usize] || uses[id as usize].is_empty() {
+                continue;
+            }
+            // Every use of the call result must be `extractvalue %res, 0` (no residency byte use).
+            let mut ev0s = Vec::new();
+            let mut lanes = Vec::new();
+            let mut truncs = Vec::new();
+            let mut ok = true;
+            for &uid in &uses[id as usize] {
+                match air.inst(uid).op {
+                    Op::ExtractValue { agg, idx: 0 } if agg == V::Inst(id) && !term_uses[uid as usize] => {
+                        ev0s.push(uid);
+                        for &luid in &uses[uid as usize] {
+                            match air.inst(luid).op {
+                                Op::ExtractElement { vec, .. }
+                                    if vec == V::Inst(uid) && !term_uses[luid as usize] =>
+                                {
+                                    if uses[luid as usize].is_empty() {
+                                        continue;
+                                    }
+                                    lanes.push(luid);
+                                    for &tuid in &uses[luid as usize] {
+                                        if matches!(
+                                            air.inst(tuid).op,
+                                            Op::Cast { op: CastOp::FpTrunc, .. }
+                                        ) && matches!(air.type_def(air.inst(tuid).ty), TypeDef::Half)
+                                        {
+                                            truncs.push(tuid);
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if !ok {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if ok && !truncs.is_empty() {
+                targets.push((b, id, fname.clone(), ev0s, lanes, truncs));
+            }
+        }
+    }
+
+    for (_, id, fname, ev0s, lanes, truncs) in targets {
+        let new_name = format!("{}.v4f16", fname.strip_suffix(".v4f32").unwrap());
+        let (param_tys, attr, args) = {
+            let Op::Call { func, args } = &air.inst(id).op else { continue };
+            let f = &air.funcs()[*func as usize];
+            let ptys = match air.type_def(f.fn_ty) {
+                TypeDef::Func(_, ps) => ps.clone(),
+                _ => continue,
+            };
+            (ptys, f.param_attr, args.clone())
+        };
+        let new_fn = air.declare_fn(&new_name, ret_h, param_tys, attr);
+        air.inst_mut(id).ty = ret_h;
+        air.inst_mut(id).op = Op::Call { func: new_fn, args };
+        for ev in ev0s {
+            air.inst_mut(ev).ty = v4h;
+        }
+        for ln in lanes {
+            air.inst_mut(ln).ty = ht;
+        }
+        for tr in truncs {
+            if let Op::Cast { op: CastOp::FpTrunc, v } = air.inst(tr).op {
+                repl[tr as usize] = Some(v);
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        apply_repl(air, &repl);
+    }
+    changed
+}
+
 /// Pass B: precision-safe native `half` narrowing for comparisons, selects,
-/// `fabs`/`saturate`/`fmin`/`fmax`, and (`fast_math != 0`) `fadd`/`fsub`/`fmul`/`fma`
+/// `fabs`/`saturate`/`fmin`/`fmax`, and (`fast_math != 0`) `fadd`/`fsub`/`fmul`/`fneg`/`fma`
 /// whose uses are exclusively `fptrunc float -> half`.
 fn narrow_half(air: &mut AirModule, fast_math: u64) -> bool {
     let dom = AirDom::compute(air);
@@ -763,8 +1000,44 @@ fn narrow_half(air: &mut AirModule, fast_math: u64) -> bool {
                         && total_uses[id as usize] > 0
                         && total_uses[id as usize] == trunc_uses[id as usize] =>
                 {
-                    if let (Some((ha, ea)), Some((hb, eb))) =
-                        (half_src(air, a), half_src(air, rhs))
+                    let a_neg0 = air.const_f32(a) == Some(0x8000_0000);
+                    let src_pair = if bop == BinOp::Sub && a_neg0 {
+                        half_src(air, rhs).map(|(hb, eb)| ((air.c_f16(0x8000), false), (hb, eb)))
+                    } else {
+                        let pa = if let Some(x) = half_src(air, a) {
+                            Some(x)
+                        } else if let V::Inst(ai) = a
+                            && total_uses[ai as usize] == 1
+                            && matches!(air.inst(ai).op, Op::Bin { op: BinOp::Sub, a: na, .. } if air.const_f32(na) == Some(0x8000_0000))
+                        {
+                            let tr_id = air.new_inst(ht, Op::Cast { op: CastOp::FpTrunc, v: a });
+                            if let Some(pos) = air.blocks[b].body.iter().position(|&k| k == id) {
+                                air.blocks[b].body.insert(pos, tr_id);
+                            }
+                            Some((V::Inst(tr_id), true))
+                        } else {
+                            None
+                        };
+                        let pb = if let Some(x) = half_src(air, rhs) {
+                            Some(x)
+                        } else if let V::Inst(bi) = rhs
+                            && total_uses[bi as usize] == 1
+                            && matches!(air.inst(bi).op, Op::Bin { op: BinOp::Sub, a: na, .. } if air.const_f32(na) == Some(0x8000_0000))
+                        {
+                            let tr_id = air.new_inst(ht, Op::Cast { op: CastOp::FpTrunc, v: rhs });
+                            if let Some(pos) = air.blocks[b].body.iter().position(|&k| k == id) {
+                                air.blocks[b].body.insert(pos, tr_id);
+                            }
+                            Some((V::Inst(tr_id), true))
+                        } else {
+                            None
+                        };
+                        match (pa, pb) {
+                            (Some(x), Some(y)) => Some((x, y)),
+                            _ => None,
+                        }
+                    };
+                    if let Some(((ha, ea), (hb, eb))) = src_pair
                         && (ea || eb)
                     {
                         air.inst_mut(id).ty = ht;
@@ -876,13 +1149,19 @@ fn licm(air: &mut AirModule) {
                             }
                         }
                         Op::Load { ptr, volatile: false, .. } => {
-                            hoisted_loads < 16
+                            hoisted_loads < 32
                                 && air.is_addrspace2_ptr(*ptr)
                                 && (b == lp.header || is_arg_rooted_ptr(air, *ptr))
                         }
                         Op::Call { func, .. } => {
                             let f = &air.funcs()[*func as usize];
-                            f.param_attr == 3 && (b == lp.header || f.name == "llvm.umin.i32")
+                            f.param_attr == 3
+                                && (b == lp.header
+                                    || f.name == "llvm.umin.i32"
+                                    || f.name == "air.fast_fmax.f32"
+                                    || f.name == "air.fmax.f32"
+                                    || f.name == "air.fast_fmin.f32"
+                                    || f.name == "air.fmin.f32")
                         }
                         _ => false,
                     };
@@ -1014,8 +1293,255 @@ fn remat_chain(air: &AirModule, root_id: u32) -> Option<Vec<u32>> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AddrKey {
+    base_ptr: V,
+    dyn_i32: Option<V>,
+}
+
+/// Decomposes an `addrspace(1)` pointer into `(base_ptr, dyn_i32_base, const_byte_off)`
+/// through `Bitcast`, byte `Gep`, `ZExt(Add(dyn, c))`, and `ZExt(dyn)`.
+fn decompose_as1_addr(air: &AirModule, mut p: V) -> Option<(AddrKey, i64)> {
+    let mut off = 0i64;
+    let mut dyn_i32: Option<V> = None;
+    for _ in 0..8 {
+        let V::Inst(id) = p else { break };
+        match &air.inst(id).op {
+            Op::Cast { op: CastOp::Bitcast, v } => {
+                p = *v;
+            }
+            Op::Gep { pointee, ptr, indices, .. }
+                if indices.len() == 1 && matches!(air.type_def(*pointee), TypeDef::Int(8)) =>
+            {
+                let idx = indices[0];
+                if let Some(k) = air.const_int(idx) {
+                    off = off.checked_add(k)?;
+                    p = *ptr;
+                } else if dyn_i32.is_none()
+                    && let V::Inst(zi) = idx
+                    && let Op::Cast { op: CastOp::ZExt, v: zv } = air.inst(zi).op
+                    && air.value_ty(zv).is_some_and(|t| matches!(air.type_def(t), TypeDef::Int(32)))
+                {
+                    if let V::Inst(ai) = zv
+                        && let Op::Bin { op: BinOp::Add, a, b, .. } = air.inst(ai).op
+                    {
+                        if let Some(k) = air.const_int(b) {
+                            off = off.checked_add(k)?;
+                            dyn_i32 = Some(a);
+                            p = *ptr;
+                        } else if let Some(k) = air.const_int(a) {
+                            off = off.checked_add(k)?;
+                            dyn_i32 = Some(b);
+                            p = *ptr;
+                        } else {
+                            dyn_i32 = Some(zv);
+                            p = *ptr;
+                        }
+                    } else {
+                        dyn_i32 = Some(zv);
+                        p = *ptr;
+                    }
+                } else {
+                    break;
+                }
+            }
+            Op::Gep { pointee, ptr, indices, .. }
+                if indices.len() == 1 && matches!(air.type_def(*pointee), TypeDef::Int(32) | TypeDef::Float) =>
+            {
+                let idx = indices[0];
+                if let Some(k) = air.const_int(idx) {
+                    off = off.checked_add(k.checked_mul(4)?)?;
+                    p = *ptr;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    Some((AddrKey { base_ptr: p, dyn_i32 }, off))
+}
+
+fn is_as1_aliasing_barrier(air: &AirModule, id: u32) -> bool {
+    match &air.inst(id).op {
+        Op::Store { ptr, .. } => matches!(air.ptr_space(*ptr), Some(0 | 1) | None),
+        Op::Call { func, .. } => {
+            let f = &air.funcs()[*func as usize];
+            if f.name == "air.wg.barrier"
+                || f.name.starts_with("air.next_intersection_query")
+                || f.name.contains("atomic")
+                || f.name.starts_with("air.write_texture_")
+            {
+                return true;
+            }
+            !matches!(f.param_attr, 3 | 4)
+        }
+        _ => false,
+    }
+}
+
+/// Pass C2: per-block coalescing of consecutive 4-byte non-volatile `addrspace(1)`
+/// scalar loads (`float` or `i32`, `align >= 4`) into a single `<2/3/4 x float|i32>`
+/// load (`align_log2 = 2`, i.e., align 4 — never 16!) placed at the earliest load.
+fn coalesce_loads(air: &mut AirModule) -> bool {
+    let mut repl: Vec<Option<V>> = vec![None; air.insts_len()];
+    let mut changed = false;
+
+    for b in 0..air.blocks.len() {
+        let body = air.blocks[b].body.clone();
+        // Split basic block into alias-free segments.
+        let mut segs: Vec<Vec<(u32, AddrKey, i64, bool, super::bitcode::Ty)>> = Vec::new();
+        let mut cur: Vec<(u32, AddrKey, i64, bool, super::bitcode::Ty)> = Vec::new();
+        for id in body {
+            if is_as1_aliasing_barrier(air, id) {
+                if cur.len() >= 2 {
+                    segs.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+                continue;
+            }
+            if let Op::Load { ptr, align_log2, volatile: false } = air.inst(id).op
+                && align_log2 >= 2
+                && air.ptr_space(ptr) == Some(1)
+                && matches!(air.type_def(air.inst(id).ty), TypeDef::Float | TypeDef::Int(32))
+                && let Some((key, off)) = decompose_as1_addr(air, ptr)
+                && let Some(is_f32) = match air.type_def(air.inst(id).ty) {
+                    TypeDef::Float => Some(true),
+                    TypeDef::Int(32) => Some(false),
+                    _ => None,
+                }
+            {
+                cur.push((id, key, off, is_f32, air.inst(id).ty));
+            }
+        }
+        if cur.len() >= 2 {
+            segs.push(cur);
+        }
+
+        for seg in segs {
+            let mut by_key: HashMap<AddrKey, Vec<(u32, i64, bool, super::bitcode::Ty)>> = HashMap::new();
+            for (id, key, off, is_f32, ty) in seg {
+                by_key.entry(key).or_default().push((id, off, is_f32, ty));
+            }
+            let pos_map: HashMap<u32, usize> = air.blocks[b]
+                .body
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, i))
+                .collect();
+
+            let mut groups: Vec<(usize, Vec<(u32, i64, bool, super::bitcode::Ty)>)> = Vec::new();
+            for mut list in by_key.into_values() {
+                if list.len() < 2 {
+                    continue;
+                }
+                // Deduplicate exact same offset (keep earliest), then sort by byte offset.
+                list.sort_by_key(|&(id, off, _, _)| (off, *pos_map.get(&id).unwrap_or(&usize::MAX)));
+                list.dedup_by_key(|entry| entry.1);
+                let mut i = 0usize;
+                while i < list.len() {
+                    let mut run = vec![list[i]];
+                    let mut j = i + 1;
+                    while j < list.len() && run.len() < 4 && list[j].1 == run.last().unwrap().1 + 4 {
+                        run.push(list[j]);
+                        j += 1;
+                    }
+                    if run.len() >= 2 {
+                        let earliest_pos = run
+                            .iter()
+                            .filter_map(|&(id, _, _, _)| pos_map.get(&id).copied())
+                            .min()
+                            .unwrap_or(usize::MAX);
+                        groups.push((earliest_pos, run));
+                    }
+                    i = j;
+                }
+            }
+            // Apply in descending body position order so earlier indices stay valid.
+            groups.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, run) in groups {
+                let Some(earliest_id) = run
+                    .iter()
+                    .min_by_key(|&&(id, _, _, _)| {
+                        air.blocks[b].body.iter().position(|&x| x == id).unwrap_or(usize::MAX)
+                    })
+                    .map(|&(id, _, _, _)| id)
+                else {
+                    continue;
+                };
+                let Some(ins_pos) = air.blocks[b].body.iter().position(|&x| x == earliest_id) else {
+                    continue;
+                };
+                // Find the load with the lowest byte offset (first lane's address pointer).
+                let first_id = run[0].0;
+                let Op::Load { ptr: first_ptr, .. } = air.inst(first_id).op else { continue };
+                let f32_votes = run.iter().filter(|x| x.2).count();
+                let vec_is_f32 = f32_votes * 2 >= run.len();
+                let elem_ty = if vec_is_f32 { air.f32() } else { air.i32() };
+                let nlanes = run.len() as u32;
+                let vec_ty = air.vec(nlanes, elem_ty);
+                let vec_p1 = air.ptr(vec_ty, 1);
+
+                let mut to_insert = Vec::with_capacity(2 + run.len() * 2);
+                let base_ptr = if first_id != earliest_id {
+                    // `first_ptr` might be defined AFTER `earliest_id`; recompute offset from `earliest_id` if needed.
+                    let earliest_pos = ins_pos;
+                    let first_pos = air.blocks[b].body.iter().position(|&x| x == first_id).unwrap_or(earliest_pos);
+                    if first_pos > earliest_pos {
+                        let delta = run[0].1 - run.iter().find(|x| x.0 == earliest_id).unwrap().1;
+                        let Op::Load { ptr: e_ptr, .. } = air.inst(earliest_id).op else { continue };
+                        let i8t = air.i8();
+                        let i8_p1 = air.ptr(i8t, 1);
+                        let e_i8 = air.new_inst(i8_p1, Op::Cast { op: CastOp::Bitcast, v: e_ptr });
+                        let d_c = air.c_i64(delta);
+                        let g_i8 = air.new_inst(
+                            i8_p1,
+                            Op::Gep { inbounds: true, pointee: i8t, ptr: V::Inst(e_i8), indices: vec![d_c] },
+                        );
+                        to_insert.push(e_i8);
+                        to_insert.push(g_i8);
+                        V::Inst(g_i8)
+                    } else {
+                        first_ptr
+                    }
+                } else {
+                    first_ptr
+                };
+
+                let vptr = air.new_inst(vec_p1, Op::Cast { op: CastOp::Bitcast, v: base_ptr });
+                // CRITICAL: align_log2 = 2 (align 4) — NEVER align 16 on arbitrary byte offsets!
+                let vld = air.new_inst(vec_ty, Op::Load { ptr: V::Inst(vptr), align_log2: 2, volatile: false });
+                to_insert.push(vptr);
+                to_insert.push(vld);
+                for (lane_i, &(old_id, _, lane_f32, lane_ty)) in run.iter().enumerate() {
+                    let ci = air.c_i32(lane_i as i32);
+                    let ext = air.new_inst(elem_ty, Op::ExtractElement { vec: V::Inst(vld), idx: ci });
+                    to_insert.push(ext);
+                    if lane_f32 != vec_is_f32 {
+                        let bc = air.new_inst(lane_ty, Op::Cast { op: CastOp::Bitcast, v: V::Inst(ext) });
+                        to_insert.push(bc);
+                        repl[old_id as usize] = Some(V::Inst(bc));
+                    } else {
+                        repl[old_id as usize] = Some(V::Inst(ext));
+                    }
+                }
+                for (k, nid) in to_insert.into_iter().enumerate() {
+                    air.blocks[b].body.insert(ins_pos + k, nid);
+                }
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        apply_repl(air, &repl);
+    }
+    changed
+}
+
 /// Pass D: dom-tree & post-stall sinking + bounded rematerialization of cheap
-/// `addrspace(2)` chains across `air.next_intersection_query*` and `air.wg.barrier`.
+/// `addrspace(2)` chains across `air.next_intersection_query*`, `air.wg.barrier`,
+/// and dense texture-stall bursts.
 fn shrink_live_ranges(air: &mut AirModule) {
     let dom = AirDom::compute(air);
     let n = air.insts_len();
@@ -1135,18 +1661,34 @@ fn shrink_live_ranges(air: &mut AirModule) {
         }
     }
 
-    // Step D2: Bounded rematerialization across heavy stalls.
+    // Step D2: Bounded rematerialization across heavy stalls (RT/barrier) and
+    // dense texture-stall bursts (>= 4 texture stalls in the same block).
     let mut blk_has_heavy = vec![false; air.blocks.len()];
+    let mut blk_tex_burst = vec![false; air.blocks.len()];
     let mut any_heavy = false;
     for &b in &dom.order {
-        if air.blocks[b].body.iter().any(|&id| is_heavy_stall(air, id)) {
-            blk_has_heavy[b] = true;
+        let mut tex_cnt = 0usize;
+        for &id in &air.blocks[b].body {
+            if is_heavy_stall(air, id) {
+                blk_has_heavy[b] = true;
+                any_heavy = true;
+            }
+            if is_tex_stall(air, id) {
+                tex_cnt += 1;
+            }
+        }
+        if tex_cnt >= 4 {
+            blk_tex_burst[b] = true;
             any_heavy = true;
         }
     }
     if !any_heavy {
         return;
     }
+
+    let is_remat_stall = |air: &AirModule, b: usize, id: u32| -> bool {
+        is_heavy_stall(air, id) || (blk_tex_burst[b] && is_tex_stall(air, id))
+    };
 
     let dom_path_has_heavy = |def_b: usize, use_b: usize| -> bool {
         let mut cur = dom.idom[use_b];
@@ -1164,19 +1706,20 @@ fn shrink_live_ranges(air: &mut AirModule) {
     };
 
     let mut total_clones = 0usize;
+    const MAX_CLONES: usize = 96;
     let mut clone_cache: HashMap<(usize, u32), V> = HashMap::new();
     for &b in &dom.order {
-        if total_clones >= 64 {
+        if total_clones >= MAX_CLONES {
             break;
         }
         let mut seen_heavy_in_b = false;
         let mut idx = 0usize;
         while idx < air.blocks[b].body.len() {
-            if total_clones >= 64 {
+            if total_clones >= MAX_CLONES {
                 break;
             }
             let uid = air.blocks[b].body[idx];
-            if is_heavy_stall(air, uid) {
+            if is_remat_stall(air, b, uid) {
                 seen_heavy_in_b = true;
                 idx += 1;
                 continue;
@@ -1196,7 +1739,7 @@ fn shrink_live_ranges(air: &mut AirModule) {
                                 .is_some_and(|op_pos| {
                                     air.blocks[b].body[op_pos + 1..idx]
                                         .iter()
-                                        .any(|&mid| is_heavy_stall(air, mid))
+                                        .any(|&mid| is_remat_stall(air, b, mid))
                                 })
                     } else {
                         blk_has_heavy[db] || dom_path_has_heavy(db, b)
@@ -1213,7 +1756,7 @@ fn shrink_live_ranges(air: &mut AirModule) {
             let mut remap: HashMap<u32, V> = HashMap::new();
             let mut inserted = 0usize;
             for op in ops_to_remat {
-                if total_clones >= 64 {
+                if total_clones >= MAX_CLONES {
                     break;
                 }
                 if let Some(&cached) = clone_cache.get(&(b, op)) {
@@ -1221,7 +1764,7 @@ fn shrink_live_ranges(air: &mut AirModule) {
                     continue;
                 }
                 let Some(chain) = remat_chain(air, op) else { continue };
-                if total_clones + chain.len() > 64 {
+                if total_clones + chain.len() > MAX_CLONES {
                     continue;
                 }
                 let mut local_map: HashMap<u32, V> = HashMap::new();
@@ -1564,6 +2107,190 @@ mod tests {
                 "both-sides load should rematerialize after barrier:\n{ll}"
             );
             assert!(ll.contains("!invariant.load"), "missing !invariant.load:\n{ll}");
+        }
+    }
+
+    #[test]
+    fn peephole_folds_const_zext_and_load_bitcast() {
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let i64_ty = air.i64();
+        let f32_ty = air.f32();
+        let i8_p1 = air.ptr(i8_ty, 1);
+        let f32_p1 = air.ptr(f32_ty, 1);
+        let i32_p1 = air.ptr(i32_ty, 1);
+        air.define_entry("main", vec![i8_p1, i32_p1]);
+        let bb = air.add_block();
+        let c68 = air.c_i32(68);
+        let z68 = air.emit(bb, i64_ty, Op::Cast { op: CastOp::ZExt, v: c68 });
+        let g = air.emit(bb, i8_p1, Op::Gep { inbounds: true, pointee: i8_ty, ptr: V::Arg(0), indices: vec![z68] });
+        let fp = air.emit(bb, f32_p1, Op::Cast { op: CastOp::Bitcast, v: g });
+        let lf = air.emit(bb, f32_ty, Op::Load { ptr: fp, align_log2: 2, volatile: false });
+        let li = air.emit(bb, i32_ty, Op::Cast { op: CastOp::Bitcast, v: lf });
+        air.emit(bb, void_ty, Op::Store { ptr: V::Arg(1), val: li, align_log2: 2, volatile: false });
+        air.terminate(bb, Term::Ret);
+        optimise(&mut air, 0);
+        air.finish_kernel_metadata(32, vec![]);
+        let bc = air.write();
+        if let Some(ll) = verify_and_dis("d1_peephole", &bc) {
+            assert!(!ll.contains("zext i32 68 to i64"), "const zext should fold:\n{ll}");
+            assert!(ll.contains("i64 68"), "expected folded i64 68:\n{ll}");
+            assert!(ll.contains("load i32, ptr addrspace(1)"), "load float + bitcast i32 should fold:\n{ll}");
+        }
+    }
+
+    #[test]
+    fn coalesce_loads_groups_runs_and_respects_store_barrier() {
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let f32_ty = air.f32();
+        let i8_p1 = air.ptr(i8_ty, 1);
+        let f32_p1 = air.ptr(f32_ty, 1);
+        let i32_p1 = air.ptr(i32_ty, 1);
+        air.define_entry("main", vec![i8_p1, i32_p1]);
+        let bb = air.add_block();
+        let mut vals = Vec::new();
+        for off in [0i64, 4, 8, 12] {
+            let c = air.c_i64(off);
+            let g = air.emit(bb, i8_p1, Op::Gep { inbounds: true, pointee: i8_ty, ptr: V::Arg(0), indices: vec![c] });
+            let p = air.emit(bb, f32_p1, Op::Cast { op: CastOp::Bitcast, v: g });
+            let l = air.emit(bb, f32_ty, Op::Load { ptr: p, align_log2: 2, volatile: false });
+            let bi = air.emit(bb, i32_ty, Op::Cast { op: CastOp::Bitcast, v: l });
+            vals.push(bi);
+        }
+        // Intervening store blocks coalescing with the next segment [16, 20].
+        air.emit(bb, void_ty, Op::Store { ptr: V::Arg(1), val: vals[0], align_log2: 2, volatile: false });
+        let mut vals2 = Vec::new();
+        for off in [16i64, 20] {
+            let c = air.c_i64(off);
+            let g = air.emit(bb, i8_p1, Op::Gep { inbounds: true, pointee: i8_ty, ptr: V::Arg(0), indices: vec![c] });
+            let p = air.emit(bb, i32_p1, Op::Cast { op: CastOp::Bitcast, v: g });
+            vals2.push(air.emit(bb, i32_ty, Op::Load { ptr: p, align_log2: 2, volatile: false }));
+        }
+        let s1 = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: vals[0], b: vals[1], fast_math: 0 });
+        let s2 = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: vals[2], b: vals[3], fast_math: 0 });
+        let s3 = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: vals2[0], b: vals2[1], fast_math: 0 });
+        let s12 = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: s1, b: s2, fast_math: 0 });
+        let tot = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: s12, b: s3, fast_math: 0 });
+        air.emit(bb, void_ty, Op::Store { ptr: V::Arg(1), val: tot, align_log2: 2, volatile: false });
+        air.terminate(bb, Term::Ret);
+        optimise(&mut air, 0);
+        air.finish_kernel_metadata(32, vec![]);
+        let bc = air.write();
+        if let Some(ll) = verify_and_dis("d1_coalesce", &bc) {
+            assert!(ll.contains("load <4 x i32>, ptr addrspace(1)") && ll.contains("align 4"), "expected <4 x i32> align 4:\n{ll}");
+            assert!(ll.contains("load <2 x i32>, ptr addrspace(1)"), "expected <2 x i32> after store:\n{ll}");
+            assert!(!ll.contains("align 16"), "coalesced load must stay align 4, never align 16:\n{ll}");
+        }
+    }
+
+    #[test]
+    fn narrow_tex_f16_rewrites_exclusively_truncated_sample() {
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i1_ty = air.i1();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let f16_ty = air.half();
+        let f32_ty = air.f32();
+        let v2i32 = air.vec(2, i32_ty);
+        let v2f32 = air.vec(2, f32_ty);
+        let v4f32 = air.vec(4, f32_ty);
+        let tex_s = air.opaque("struct._texture_2d_t");
+        let tex_p = air.ptr(tex_s, 1);
+        let smp_s = air.opaque("struct._sampler_t");
+        let smp_p = air.ptr(smp_s, 2);
+        let f16_p1 = air.ptr(f16_ty, 1);
+        let ret_f = air.anon_struct(vec![v4f32, i8_ty]);
+        air.define_entry("main", vec![tex_p, smp_p, f16_p1]);
+        let bb = air.add_block();
+        let sfn = air.declare_fn(
+            "air.sample_texture_2d.v4f32",
+            ret_f,
+            vec![tex_p, smp_p, v2f32, i1_ty, v2i32, i1_ty, f32_ty, f32_ty, i32_ty],
+            5,
+        );
+        let uv = air.c_zero(v2f32);
+        let off = air.c_zero(v2i32);
+        let tr = air.c_i1(true);
+        let zf = air.c_f32(0);
+        let zi = air.c_i32(0);
+        let call = air.emit(bb, ret_f, Op::Call { func: sfn, args: vec![V::Arg(0), V::Arg(1), uv, tr, off, tr, zf, zf, zi] });
+        let v4 = air.emit(bb, v4f32, Op::ExtractValue { agg: call, idx: 0 });
+        let c0 = air.c_i32(0);
+        let c1 = air.c_i32(1);
+        let e0 = air.emit(bb, f32_ty, Op::ExtractElement { vec: v4, idx: c0 });
+        let e1 = air.emit(bb, f32_ty, Op::ExtractElement { vec: v4, idx: c1 });
+        let h0 = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: e0 });
+        let h1 = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: e1 });
+        let neg0 = air.c_f32(0x8000_0000);
+        let x0 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: h0 });
+        let x1 = air.emit(bb, f32_ty, Op::Cast { op: CastOp::FpExt, v: h1 });
+        let fneg = air.emit(bb, f32_ty, Op::Bin { op: BinOp::Sub, a: neg0, b: x0, fast_math: 1 });
+        let sum = air.emit(bb, f32_ty, Op::Bin { op: BinOp::Add, a: fneg, b: x1, fast_math: 1 });
+        let out_h = air.emit(bb, f16_ty, Op::Cast { op: CastOp::FpTrunc, v: sum });
+        air.emit(bb, void_ty, Op::Store { ptr: V::Arg(2), val: out_h, align_log2: 1, volatile: false });
+        air.terminate(bb, Term::Ret);
+        optimise(&mut air, 1);
+        air.finish_kernel_metadata(32, vec![]);
+        let bc = air.write();
+        if let Some(ll) = verify_and_dis("d1_tex_v4f16", &bc) {
+            assert!(ll.contains("@air.sample_texture_2d.v4f16"), "should narrow to v4f16:\n{ll}");
+            assert!(!ll.contains("fptrunc"), "fptrunc chain should be eliminated:\n{ll}");
+            assert!(ll.contains("fsub") && ll.contains("half"), "fneg should narrow to half:\n{ll}");
+        }
+    }
+
+    #[test]
+    fn narrow_half_shrinks_tex_burst_remat() {
+        let mut air = AirModule::new();
+        let void_ty = air.void();
+        let i8_ty = air.i8();
+        let i32_ty = air.i32();
+        let v2i32 = air.vec(2, i32_ty);
+        let f32_ty = air.f32();
+        let v4f32 = air.vec(4, f32_ty);
+        let i8_p2 = air.ptr(i8_ty, 2);
+        let i32_p2 = air.ptr(i32_ty, 2);
+        let i32_p1 = air.ptr(i32_ty, 1);
+        let tex_s = air.opaque("struct._texture_2d_t");
+        let tex_p = air.ptr(tex_s, 1);
+        let ret_f = air.anon_struct(vec![v4f32, i8_ty]);
+        air.define_entry("main", vec![tex_p, i8_p2, i32_p1]);
+        let bb = air.add_block();
+        let c4 = air.c_i64(4);
+        let g4 = air.emit(bb, i8_p2, Op::Gep { inbounds: true, pointee: i8_ty, ptr: V::Arg(1), indices: vec![c4] });
+        let p4 = air.emit(bb, i32_p2, Op::Cast { op: CastOp::Bitcast, v: g4 });
+        let k = air.emit(bb, i32_ty, Op::Load { ptr: p4, align_log2: 2, volatile: false });
+        let rfn = air.declare_fn("air.read_texture_2d.v4f32", ret_f, vec![tex_p, v2i32, i32_ty, i32_ty], 4);
+        let uv0 = air.c_zero(v2i32);
+        let z = air.c_i32(0);
+        // 4 texture reads with live uses -> triggers texture-burst rematerialization for `k`
+        let f32_p1 = air.ptr(f32_ty, 1);
+        let c0_i = air.c_i32(0);
+        let mut acc_f = air.c_f32(0);
+        for _ in 0..4 {
+            let rv = air.emit(bb, ret_f, Op::Call { func: rfn, args: vec![V::Arg(0), uv0, z, z] });
+            let v4 = air.emit(bb, v4f32, Op::ExtractValue { agg: rv, idx: 0 });
+            let e0 = air.emit(bb, f32_ty, Op::ExtractElement { vec: v4, idx: c0_i });
+            acc_f = air.emit(bb, f32_ty, Op::Bin { op: BinOp::Add, a: acc_f, b: e0, fast_math: 0 });
+        }
+        let acc_i = air.emit(bb, i32_ty, Op::Cast { op: CastOp::Bitcast, v: acc_f });
+        let out_v = air.emit(bb, i32_ty, Op::Bin { op: BinOp::Add, a: k, b: acc_i, fast_math: 0 });
+        let _ = f32_p1;
+        air.emit(bb, void_ty, Op::Store { ptr: V::Arg(2), val: out_v, align_log2: 2, volatile: false });
+        air.terminate(bb, Term::Ret);
+        optimise(&mut air, 0);
+        air.finish_kernel_metadata(32, vec![]);
+        let bc = air.write();
+        if let Some(ll) = verify_and_dis("d1_tex_burst", &bc) {
+            let last_rd = ll.rfind("call { <4 x float>, i8 } @air.read_texture_2d").expect("reads");
+            let post_load = ll.rfind("load i32, ptr addrspace(2)").expect("load");
+            assert!(post_load > last_rd, "addrspace(2) load should sink/remat after 4-tex burst:\n{ll}");
         }
     }
 }
