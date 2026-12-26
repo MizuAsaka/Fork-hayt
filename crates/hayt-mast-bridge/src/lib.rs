@@ -174,8 +174,8 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
             a.abi = NATIVE_ABI_VERSION;
             // Bit 0: libdeflate zlib, bit 1: BCPack decode, bit 2: BCPack tables ready,
             // bit 3: safe_copy, bit 4: hash_bytes, bit 5: copy_and_hash_pages,
-            // bit 6: texture_walk.
-            a.flags = 0x7b | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
+            // bit 6: texture_walk, bit 7: native mem ops (memcpy/memmove/memset).
+            a.flags = 0xfb | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
             a.ok = 1;
             HAYT_MBI_OK
         }
@@ -310,6 +310,34 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
             a.ok = u64::from(unsafe { ops::run_texture_walk(a) });
             HAYT_MBI_OK
         }
+        ops::OP_MEMCPY => {
+            // SAFETY: Caller passed a valid `MemCopyArgs`. Windows CRT `memcpy` permits
+            // overlapping ranges, so use overlap-safe `std::ptr::copy` (`memmove`).
+            let a = unsafe { &*args.cast::<ops::MemCopyArgs>() };
+            if a.len > 0 && a.dst != 0 && a.src != 0 {
+                let n = a.len as usize;
+                unsafe { std::ptr::copy(a.src as *const u8, a.dst as *mut u8, n) };
+            }
+            HAYT_MBI_OK
+        }
+        ops::OP_MEMMOVE => {
+            // SAFETY: Caller passed a valid `MemCopyArgs` (overlap allowed).
+            let a = unsafe { &*args.cast::<ops::MemCopyArgs>() };
+            if a.len > 0 && a.dst != 0 && a.src != 0 {
+                let n = a.len as usize;
+                unsafe { std::ptr::copy(a.src as *const u8, a.dst as *mut u8, n) };
+            }
+            HAYT_MBI_OK
+        }
+        ops::OP_MEMSET => {
+            // SAFETY: Caller passed a valid `MemSetArgs`.
+            let a = unsafe { &*args.cast::<ops::MemSetArgs>() };
+            if a.len > 0 && a.dst != 0 {
+                let n = a.len as usize;
+                unsafe { std::ptr::write_bytes(a.dst as *mut u8, (a.val & 0xff) as u8, n) };
+            }
+            HAYT_MBI_OK
+        }
         _ => HAYT_MBI_FAILED,
     }
 }
@@ -408,7 +436,7 @@ mod tests {
             assert_eq!(hayt_native_call(OP_VERSION, (&raw mut ver).cast()), HAYT_MBI_OK);
             assert_eq!(ver.ok, 1);
             assert_eq!(ver.abi, NATIVE_ABI_VERSION);
-            assert_eq!(ver.flags & 0x7b, 0x7b);
+            assert_eq!(ver.flags & 0xfb, 0xfb);
 
             (b.process_detach.unwrap())();
         }
@@ -545,5 +573,68 @@ mod tests {
         assert_eq!(reqs[0].zero_hit, 1);
         assert_eq!(reqs[1].out_hash, single.hash);
         assert_eq!(reqs[1].zero_hit, 0);
+    }
+
+    #[test]
+    fn mem_ops_round_trip() {
+        for &len in &[0usize, 1, 13, 64, 4096, 65536] {
+            let mut src: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) ^ 0x5a) as u8).collect();
+            let mut dst = vec![0u8; len];
+
+            // OP_MEMSET
+            let mut s = ops::MemSetArgs {
+                dst: dst.as_mut_ptr() as u64,
+                val: 0x1a5, // only low byte (0xa5) written
+                len: len as u64,
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(ops::OP_MEMSET, (&raw mut s).cast()) },
+                HAYT_MBI_OK
+            );
+            assert!(dst.iter().all(|&b| b == 0xa5));
+
+            // OP_MEMCPY
+            let mut c = ops::MemCopyArgs {
+                dst: dst.as_mut_ptr() as u64,
+                src: src.as_ptr() as u64,
+                len: len as u64,
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(ops::OP_MEMCPY, (&raw mut c).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(dst, src);
+
+            // Overlapping OP_MEMMOVE (forward and backward)
+            if len >= 16 {
+                let shift = 5;
+                let move_len = len - shift;
+                let mut expect = src.clone();
+                expect.copy_within(0..move_len, shift);
+                let mut m = ops::MemCopyArgs {
+                    dst: unsafe { src.as_mut_ptr().add(shift) } as u64,
+                    src: src.as_ptr() as u64,
+                    len: move_len as u64,
+                };
+                assert_eq!(
+                    unsafe { hayt_native_call(ops::OP_MEMMOVE, (&raw mut m).cast()) },
+                    HAYT_MBI_OK
+                );
+                assert_eq!(src, expect);
+
+                let mut expect2 = src.clone();
+                expect2.copy_within(shift..len, 0);
+                let mut m2 = ops::MemCopyArgs {
+                    dst: src.as_mut_ptr() as u64,
+                    src: unsafe { src.as_ptr().add(shift) } as u64,
+                    len: move_len as u64,
+                };
+                assert_eq!(
+                    unsafe { hayt_native_call(ops::OP_MEMMOVE, (&raw mut m2).cast()) },
+                    HAYT_MBI_OK
+                );
+                assert_eq!(src, expect2);
+            }
+        }
     }
 }

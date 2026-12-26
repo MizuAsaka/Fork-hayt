@@ -222,6 +222,7 @@ fn main() -> Result<()> {
     #[cfg(all(windows, target_env = "gnu", target_abi = "llvm", feature = "mimalloc"))]
     start_mimalloc();
     hayt_core::logging::init("info");
+    hayt_metal_bridge::mast_native::install_crt_iat_hooks();
     struct LogShutdown;
     impl Drop for LogShutdown {
         fn drop(&mut self) {

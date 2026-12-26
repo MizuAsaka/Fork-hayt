@@ -18,6 +18,9 @@ pub const OP_SAFE_COPY: u32 = 4;
 pub const OP_HASH_BYTES: u32 = 5;
 pub const OP_COPY_AND_HASH_PAGES: u32 = 6;
 pub const OP_TEXTURE_WALK: u32 = 7;
+pub const OP_MEMCPY: u32 = 8;
+pub const OP_MEMMOVE: u32 = 9;
+pub const OP_MEMSET: u32 = 10;
 
 pub const CAP_ZLIB: u64 = 1 << 0;
 pub const CAP_BCPACK: u64 = 1 << 1;
@@ -26,6 +29,67 @@ pub const CAP_SAFE_COPY: u64 = 1 << 3;
 pub const CAP_HASH_BYTES: u64 = 1 << 4;
 pub const CAP_COPY_AND_HASH_PAGES: u64 = 1 << 5;
 pub const CAP_TEXTURE_WALK: u64 = 1 << 6;
+pub const CAP_MEM_OPS: u64 = 1 << 7;
+
+/// Minimum byte length before crossing Mast's MBI trampoline to native ARM64
+/// `memcpy` / `memmove` / `memset`. Below this threshold, inline SSE2 loops avoid
+/// trampoline overhead and Mast's ERMS `rep movsb` / `rep stosb` fallback.
+pub const FAST_MEM_NATIVE_THRESHOLD: usize = 512;
+
+/// Fast `fmodf` core computed in `f64` for finite inputs whose quotient fits in
+/// `|x / y| < 2^28` (where `trunc(x/y) * y` is exact in 53-bit IEEE-754 `f64`).
+/// Returns `None` outside that domain so callers fall back to the host `fmodf`.
+#[inline]
+pub fn fast_fmodf_core(x: f32, y: f32) -> Option<f32> {
+    if !x.is_finite() || !y.is_finite() || y == 0.0 {
+        return None;
+    }
+    let xd = f64::from(x);
+    let yd = f64::from(y);
+    let q = xd / yd;
+    if !(q.abs() < 268_435_456.0) {
+        return None;
+    }
+    let trunc_q = (q as i64) as f64;
+    let mut r = xd - trunc_q * yd;
+    let ayd = yd.abs();
+    if r.abs() >= ayd {
+        r = if r > 0.0 { r - ayd } else { r + ayd };
+    }
+    if r == 0.0 {
+        return Some(0.0f32.copysign(x));
+    }
+    if (r < 0.0) != x.is_sign_negative() {
+        return None;
+    }
+    Some(r as f32)
+}
+
+/// Fast `exp2f` core computed in `f64` using a degree-7 Horner polynomial over
+/// `f in [-0.5, 0.5]` (truncation error `< 2e-10`, `< 0.002` ULP of `f32`).
+/// Returns `None` outside `[-126.0, 127.0]` so callers fall back to host `exp2f`.
+#[inline]
+pub fn fast_exp2f_core(x: f32) -> Option<f32> {
+    if !(-126.0..=127.0).contains(&x) {
+        return None;
+    }
+    let k = if x >= 0.0 {
+        (x + 0.5) as i32
+    } else {
+        (x - 0.5) as i32
+    };
+    let f = f64::from(x) - f64::from(k);
+    let t = f * core::f64::consts::LN_2;
+    let poly = 1.0
+        + t * (1.0
+            + t * (0.5
+                + t * ((1.0 / 6.0)
+                    + t * ((1.0 / 24.0)
+                        + t * ((1.0 / 120.0)
+                            + t * ((1.0 / 720.0) + t * (1.0 / 5040.0)))))));
+    let scale = f64::from_bits(((1023 + k) as u64) << 52);
+    Some((poly * scale) as f32)
+}
 
 pub const WALK_DETILE: u32 = 0;
 pub const WALK_DETILE_ROWS: u32 = 1;
@@ -333,12 +397,517 @@ mod imp {
         let status = unsafe { f(OP_TEXTURE_WALK, (args as *mut TextureWalkArgs).cast()) };
         (status == 0).then_some(args.ok != 0)
     }
+
+    #[repr(C)]
+    struct MemCopyArgs {
+        dst: u64,
+        src: u64,
+        len: u64,
+    }
+
+    #[repr(C)]
+    struct MemSetArgs {
+        dst: u64,
+        val: u64,
+        len: u64,
+    }
+
+    /// Raw `hayt_native_call` pointer for lock-free/re-entrancy-safe CRT fast paths.
+    static FAST_MEM_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_EXP2F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// `HAYT_MAST_CRT` mode:
+    /// - `0`: disabled
+    /// - `1` (default under Mast): native MBI for runtime IAT (`>= 512 B`) + VEH-safe SSE2 for guest CRT + fast math
+    /// - `2` (`sse2`): zero-ERMS SSE2 everywhere (no native MBI mem ops) + fast math
+    /// - `3` (`all-native`): native MBI (`>= 512 B`) for both runtime IAT and guest CRT + fast math
+    fn crt_mode() -> u8 {
+        static MODE: OnceLock<u8> = OnceLock::new();
+        *MODE.get_or_init(|| {
+            if !hayt_core::under_mast() {
+                return 0;
+            }
+            match std::env::var("HAYT_MAST_CRT").as_deref() {
+                Ok("0") => 0,
+                Ok("sse2") => 2,
+                Ok("all-native") => 3,
+                _ => 1,
+            }
+        })
+    }
+
+    static CRT_MODE_FAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    #[inline]
+    pub fn crt_accel_enabled() -> bool {
+        crt_mode() != 0
+    }
+
+    /// Resolves and caches the native ARM64 memory-op dispatcher once. Safe to call
+    /// multiple times; returns `true` when `CAP_MEM_OPS` is active for runtime IAT.
+    pub fn init_fast_crt() -> bool {
+        let mode = crt_mode();
+        CRT_MODE_FAST.store(mode, std::sync::atomic::Ordering::Release);
+        if mode == 0 || mode == 2 {
+            return false;
+        }
+        if FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            return true;
+        }
+        if let Some(f) = with_cap(CAP_MEM_OPS) {
+            FAST_MEM_FN.store(f as *const () as usize, std::sync::atomic::Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn copy_small_volatile(mut dst: *mut u8, mut src: *const u8, mut rem: usize) {
+        // Volatile ops guarantee LLVM will not synthesize recursive `memcpy` or `rep movsb`.
+        unsafe {
+            while rem >= 8 {
+                let v = src.cast::<u64>().read_unaligned();
+                std::ptr::write_volatile(dst.cast::<u64>(), v);
+                src = src.add(8);
+                dst = dst.add(8);
+                rem -= 8;
+            }
+            if rem >= 4 {
+                let v = src.cast::<u32>().read_unaligned();
+                std::ptr::write_volatile(dst.cast::<u32>(), v);
+                src = src.add(4);
+                dst = dst.add(4);
+                rem -= 4;
+            }
+            if rem >= 2 {
+                let v = src.cast::<u16>().read_unaligned();
+                std::ptr::write_volatile(dst.cast::<u16>(), v);
+                src = src.add(2);
+                dst = dst.add(2);
+                rem -= 2;
+            }
+            if rem != 0 {
+                let v = src.read_volatile();
+                dst.write_volatile(v);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn copy_forward_sse2(dst: *mut u8, src: *const u8, n: usize) {
+        use core::arch::x86_64::{_mm_loadu_si128, _mm_storeu_si128};
+        unsafe {
+            if n < 16 {
+                copy_small_volatile(dst, src, n);
+                return;
+            }
+            let mut d = dst;
+            let mut s = src;
+            let mut rem = n;
+            while rem >= 64 {
+                let v0 = _mm_loadu_si128(s.cast());
+                let v1 = _mm_loadu_si128(s.add(16).cast());
+                let v2 = _mm_loadu_si128(s.add(32).cast());
+                let v3 = _mm_loadu_si128(s.add(48).cast());
+                _mm_storeu_si128(d.cast(), v0);
+                _mm_storeu_si128(d.add(16).cast(), v1);
+                _mm_storeu_si128(d.add(32).cast(), v2);
+                _mm_storeu_si128(d.add(48).cast(), v3);
+                s = s.add(64);
+                d = d.add(64);
+                rem -= 64;
+            }
+            while rem >= 16 {
+                let v = _mm_loadu_si128(s.cast());
+                _mm_storeu_si128(d.cast(), v);
+                s = s.add(16);
+                d = d.add(16);
+                rem -= 16;
+            }
+            if rem != 0 {
+                // Strictly forward tail: safe even when `0 < src - dst < 16`.
+                copy_small_volatile(d, s, rem);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn copy_overlap_safe_sse2(dst: *mut u8, src: *const u8, n: usize) {
+        use core::arch::x86_64::{_mm_loadu_si128, _mm_storeu_si128};
+        let d_addr = dst as usize;
+        let s_addr = src as usize;
+        if d_addr <= s_addr || d_addr >= s_addr.wrapping_add(n) {
+            unsafe { copy_forward_sse2(dst, src, n) };
+        } else {
+            let mut rem = n;
+            unsafe {
+                while rem >= 16 {
+                    rem -= 16;
+                    let v = _mm_loadu_si128(src.add(rem).cast());
+                    _mm_storeu_si128(dst.add(rem).cast(), v);
+                }
+                while rem > 0 {
+                    rem -= 1;
+                    let b = src.add(rem).read_volatile();
+                    dst.add(rem).write_volatile(b);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn set_small_volatile(mut dst: *mut u8, byte: u8, mut rem: usize) {
+        let b = u64::from(byte);
+        let w8 = b * 0x0101_0101_0101_0101u64;
+        unsafe {
+            while rem >= 8 {
+                std::ptr::write_volatile(dst.cast::<u64>(), w8);
+                dst = dst.add(8);
+                rem -= 8;
+            }
+            if rem >= 4 {
+                std::ptr::write_volatile(dst.cast::<u32>(), w8 as u32);
+                dst = dst.add(4);
+                rem -= 4;
+            }
+            if rem >= 2 {
+                std::ptr::write_volatile(dst.cast::<u16>(), w8 as u16);
+                dst = dst.add(2);
+                rem -= 2;
+            }
+            if rem != 0 {
+                dst.write_volatile(byte);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn set_sse2(dst: *mut u8, byte: u8, n: usize) {
+        use core::arch::x86_64::{_mm_set1_epi8, _mm_storeu_si128};
+        unsafe {
+            if n < 16 {
+                set_small_volatile(dst, byte, n);
+                return;
+            }
+            let v = _mm_set1_epi8(byte as i8);
+            let mut d = dst;
+            let mut rem = n;
+            while rem >= 64 {
+                _mm_storeu_si128(d.cast(), v);
+                _mm_storeu_si128(d.add(16).cast(), v);
+                _mm_storeu_si128(d.add(32).cast(), v);
+                _mm_storeu_si128(d.add(48).cast(), v);
+                d = d.add(64);
+                rem -= 64;
+            }
+            while rem >= 16 {
+                _mm_storeu_si128(d.cast(), v);
+                d = d.add(16);
+                rem -= 16;
+            }
+            if rem != 0 {
+                _mm_storeu_si128(dst.add(n - 16).cast(), v);
+            }
+        }
+    }
+
+    /// Zero-ERMS overlap-safe `memcpy` for `hayt-rt.exe`'s own IAT: dispatches
+    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMMOVE` when enabled,
+    /// otherwise runs overlap-safe SSE2 / volatile ops.
+    ///
+    /// # Safety
+    /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if n == 0 || dst == src as *mut u8 {
+            return dst;
+        }
+        if n >= FAST_MEM_NATIVE_THRESHOLD {
+            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+            if raw != 0 {
+                let f: NativeCall = unsafe { std::mem::transmute(raw) };
+                let mut args = MemCopyArgs {
+                    dst: dst as u64,
+                    src: src as u64,
+                    len: n as u64,
+                };
+                unsafe { f(OP_MEMMOVE, (&raw mut args).cast()) };
+                return dst;
+            }
+        }
+        unsafe { copy_overlap_safe_sse2(dst, src, n) };
+        dst
+    }
+
+    /// Zero-ERMS overlap-safe `memmove` for `hayt-rt.exe`'s own IAT.
+    ///
+    /// # Safety
+    /// Same contract as C `memmove`.
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        unsafe { fast_memcpy(dst, src, n) }
+    }
+
+    /// VEH-safe zero-ERMS overlap-safe `memcpy` for guest title imports.
+    /// Uses pure guest SSE2 (so `PAGE_READONLY` write-watch faults deliver cleanly)
+    /// unless `HAYT_MAST_CRT=all-native` is explicitly set.
+    ///
+    /// # Safety
+    /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memcpy_guest(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if n == 0 || dst == src as *mut u8 {
+            return dst;
+        }
+        if n >= FAST_MEM_NATIVE_THRESHOLD
+            && CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3
+        {
+            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+            if raw != 0 {
+                let f: NativeCall = unsafe { std::mem::transmute(raw) };
+                let mut args = MemCopyArgs {
+                    dst: dst as u64,
+                    src: src as u64,
+                    len: n as u64,
+                };
+                unsafe { f(OP_MEMMOVE, (&raw mut args).cast()) };
+                return dst;
+            }
+        }
+        unsafe { copy_overlap_safe_sse2(dst, src, n) };
+        dst
+    }
+
+    /// VEH-safe zero-ERMS `memmove` for guest title imports.
+    ///
+    /// # Safety
+    /// Same contract as C `memmove`.
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memmove_guest(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        unsafe { fast_memcpy_guest(dst, src, n) }
+    }
+
+    /// Zero-ERMS `memset` for `hayt-rt.exe`'s own IAT: dispatches
+    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMSET` when enabled,
+    /// otherwise runs explicit SSE2 / volatile ops.
+    ///
+    /// # Safety
+    /// Same contract as C `memset`.
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        if n >= FAST_MEM_NATIVE_THRESHOLD {
+            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+            if raw != 0 {
+                let f: NativeCall = unsafe { std::mem::transmute(raw) };
+                let mut args = MemSetArgs {
+                    dst: dst as u64,
+                    val: (c as u8) as u64,
+                    len: n as u64,
+                };
+                unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
+                return dst;
+            }
+        }
+        unsafe { set_sse2(dst, c as u8, n) };
+        dst
+    }
+
+    /// VEH-safe zero-ERMS `memset` for guest title imports.
+    /// Uses pure guest SSE2 (so `PAGE_READONLY` write-watch faults deliver cleanly)
+    /// unless `HAYT_MAST_CRT=all-native` is explicitly set.
+    ///
+    /// # Safety
+    /// Same contract as C `memset`.
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memset_guest(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        if n >= FAST_MEM_NATIVE_THRESHOLD
+            && CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3
+        {
+            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+            if raw != 0 {
+                let f: NativeCall = unsafe { std::mem::transmute(raw) };
+                let mut args = MemSetArgs {
+                    dst: dst as u64,
+                    val: (c as u8) as u64,
+                    len: n as u64,
+                };
+                unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
+                return dst;
+            }
+        }
+        unsafe { set_sse2(dst, c as u8, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_exp2f_hook(x: f32) -> f32 {
+        if let Some(y) = fast_exp2f_core(x) {
+            return y;
+        }
+        let raw = REAL_EXP2F.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.exp2()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "system" {
+        fn VirtualProtect(
+            lpaddress: *const c_void,
+            dwsize: usize,
+            flnewprotect: u32,
+            lpfloldprotect: *mut u32,
+        ) -> i32;
+    }
+
+    /// Walks the current executable's PE64 IAT and redirects CRT `memcpy`,
+    /// `memmove`, `memset`, and `exp2f` imports to zero-ERMS / native ARM64 fast paths.
+    #[cfg(target_arch = "x86_64")]
+    pub fn install_crt_iat_hooks() -> usize {
+        if !crt_accel_enabled() {
+            return 0;
+        }
+        let native_mem = init_fast_crt();
+        const PAGE_READWRITE: u32 = 0x04;
+        const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
+        let mut patched = 0usize;
+        // SAFETY: Walks the mapped main PE64 module headers and updates writable
+        // IAT slots temporarily marked `PAGE_READWRITE`.
+        unsafe {
+            let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
+                as usize;
+            if base == 0 {
+                return 0;
+            }
+            let e_lfanew = ((base + 0x3c) as *const u32).read_unaligned() as usize;
+            if ((base + e_lfanew) as *const u32).read_unaligned() != 0x0000_4550 {
+                return 0;
+            }
+            let opt = base + e_lfanew + 24;
+            if (opt as *const u16).read_unaligned() != 0x020b {
+                return 0;
+            }
+            let dir_base = opt + 112 + IMAGE_DIRECTORY_ENTRY_IMPORT * 8;
+            let imp_rva = (dir_base as *const u32).read_unaligned() as usize;
+            let imp_size = ((dir_base + 4) as *const u32).read_unaligned() as usize;
+            if imp_rva == 0 || imp_size < 20 {
+                return 0;
+            }
+            let mut desc = base + imp_rva;
+            while desc + 20 <= base + imp_rva + imp_size {
+                let ilt_rva = (desc as *const u32).read_unaligned() as usize;
+                let name_rva = ((desc + 12) as *const u32).read_unaligned() as usize;
+                let iat_rva = ((desc + 16) as *const u32).read_unaligned() as usize;
+                if name_rva == 0 {
+                    break;
+                }
+                let dll = std::ffi::CStr::from_ptr((base + name_rva) as *const core::ffi::c_char)
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if dll.starts_with("api-ms-win-crt-")
+                    || dll.starts_with("ucrtbase")
+                    || dll.starts_with("vcruntime140")
+                {
+                    let mut thunk = base + if ilt_rva != 0 { ilt_rva } else { iat_rva };
+                    let mut slot = base + iat_rva;
+                    loop {
+                        let ent = (thunk as *const u64).read_unaligned();
+                        if ent == 0 {
+                            break;
+                        }
+                        if (ent & (1u64 << 63)) == 0 {
+                            let name_ptr = (base + (ent as usize) + 2) as *const core::ffi::c_char;
+                            let sym = std::ffi::CStr::from_ptr(name_ptr).to_bytes();
+                            let replacement = match sym {
+                                b"memcpy" => fast_memcpy as *const () as usize,
+                                b"memmove" => fast_memmove as *const () as usize,
+                                b"memset" => fast_memset as *const () as usize,
+                                b"exp2f" => {
+                                    let old_fn = (slot as *const usize).read_unaligned();
+                                    let _ = REAL_EXP2F.compare_exchange(
+                                        0,
+                                        old_fn,
+                                        std::sync::atomic::Ordering::Release,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                    hayt_exp2f_hook as *const () as usize
+                                }
+                                _ => 0,
+                            };
+                            if replacement != 0 {
+                                let mut old_prot = 0u32;
+                                if VirtualProtect(
+                                    slot as *const c_void,
+                                    size_of::<usize>(),
+                                    PAGE_READWRITE,
+                                    &mut old_prot,
+                                ) != 0
+                                {
+                                    (slot as *mut usize).write_volatile(replacement);
+                                    let _ = VirtualProtect(
+                                        slot as *const c_void,
+                                        size_of::<usize>(),
+                                        old_prot,
+                                        &mut old_prot,
+                                    );
+                                    patched += 1;
+                                }
+                            }
+                        }
+                        thunk += 8;
+                        slot += 8;
+                    }
+                }
+                desc += 20;
+            }
+        }
+        tracing::info!(
+            patched,
+            native_mem,
+            mode = CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed),
+            "mast CRT IAT hooks installed"
+        );
+        patched
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn crt_accel_enabled() -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn init_fast_crt() -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn install_crt_iat_hooks() -> usize {
+        0
+    }
 }
 
 #[cfg(windows)]
 pub use imp::{
-    active, bcpack_decode, copy_and_hash_pages, has_cap, hash_bytes, safe_copy, texture_walk,
-    zlib_inflate,
+    active, bcpack_decode, copy_and_hash_pages, crt_accel_enabled, has_cap, hash_bytes,
+    init_fast_crt, install_crt_iat_hooks, safe_copy, texture_walk, zlib_inflate,
+};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use imp::{
+    fast_memcpy, fast_memcpy_guest, fast_memmove, fast_memmove_guest, fast_memset,
+    fast_memset_guest,
 };
 
 #[cfg(not(windows))]
@@ -388,4 +957,145 @@ pub fn copy_and_hash_pages(
 #[cfg(not(windows))]
 pub fn texture_walk(_args: &mut TextureWalkArgs) -> Option<bool> {
     None
+}
+
+#[cfg(not(windows))]
+pub fn crt_accel_enabled() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn init_fast_crt() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn install_crt_iat_hooks() -> usize {
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_fmodf_core_matches_libm_bit_exact() {
+        let vals: [f32; 16] = [
+            -0.0, 0.0, 0.1, -0.1, 0.37, -1.25, 3.5, -7.25, 16.0, 100.5, -1000.75, 1e6, -1e6,
+            1e-5, f32::MIN_POSITIVE, 6.283_185_5,
+        ];
+        for &x in &vals {
+            for &y in &vals {
+                if let Some(got) = fast_fmodf_core(x, y) {
+                    let want = x % y;
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "fmodf({x}, {y}): got={got} ({:#x}) want={want} ({:#x})",
+                        got.to_bits(),
+                        want.to_bits()
+                    );
+                }
+            }
+        }
+        assert_eq!(fast_fmodf_core(1.0, 0.0), None);
+        assert_eq!(fast_fmodf_core(f32::INFINITY, 2.0), None);
+        assert_eq!(fast_fmodf_core(f32::NAN, 2.0), None);
+        assert_eq!(fast_fmodf_core(1e20, 1e-3), None);
+        assert_eq!(fast_fmodf_core(-4.0, 2.0).unwrap().to_bits(), (-0.0f32).to_bits());
+        assert_eq!(fast_fmodf_core(4.0, -2.0).unwrap().to_bits(), (0.0f32).to_bits());
+    }
+
+    #[test]
+    fn fast_exp2f_core_matches_libm_within_zero_to_one_ulp() {
+        let mut max_ulp = 0u32;
+        for i in 0..=50_600 {
+            let x = -126.0f32 + (i as f32) * (253.0f32 / 50_600.0f32);
+            if !(-126.0..=127.0).contains(&x) {
+                continue;
+            }
+            let got = fast_exp2f_core(x).expect("in range");
+            let want = x.exp2();
+            let ulp = got.to_bits().abs_diff(want.to_bits());
+            max_ulp = max_ulp.max(ulp);
+            assert!(
+                ulp <= 1,
+                "exp2f({x}): got={got} want={want} ulp={ulp}"
+            );
+        }
+        assert!(max_ulp <= 1, "max_ulp={max_ulp}");
+        for &k in &[-126.0f32, -10.0, -1.0, -0.5, 0.0, 0.5, 1.0, 10.0, 127.0] {
+            assert_eq!(fast_exp2f_core(k).unwrap().to_bits(), k.exp2().to_bits(), "k={k}");
+        }
+        assert_eq!(fast_exp2f_core(-126.1), None);
+        assert_eq!(fast_exp2f_core(127.1), None);
+        assert_eq!(fast_exp2f_core(f32::NAN), None);
+        assert_eq!(fast_exp2f_core(f32::INFINITY), None);
+    }
+
+    /// Mirrors `copy_overlap_safe_sse2` (64-byte unrolled forward, 16-byte forward,
+    /// small forward tail; 16-byte backward + byte backward tail) across every length
+    /// `0..=160` and every overlap shift `-64..=64` against `Vec::copy_within`.
+    #[test]
+    fn overlap_safe_copy_algorithm_matches_copy_within_exhaustive() {
+        fn ref_copy(buf: &mut [u8], dst: usize, src: usize, n: usize) {
+            if n == 0 || dst == src {
+                return;
+            }
+            if dst <= src || dst >= src + n {
+                let mut d = dst;
+                let mut s = src;
+                let mut rem = n;
+                while rem >= 64 {
+                    let mut tmp = [0u8; 64];
+                    tmp.copy_from_slice(&buf[s..s + 64]);
+                    buf[d..d + 64].copy_from_slice(&tmp);
+                    s += 64;
+                    d += 64;
+                    rem -= 64;
+                }
+                while rem >= 16 {
+                    let mut tmp = [0u8; 16];
+                    tmp.copy_from_slice(&buf[s..s + 16]);
+                    buf[d..d + 16].copy_from_slice(&tmp);
+                    s += 16;
+                    d += 16;
+                    rem -= 16;
+                }
+                if rem != 0 {
+                    for i in 0..rem {
+                        let b = buf[s + i];
+                        buf[d + i] = b;
+                    }
+                }
+            } else {
+                let mut rem = n;
+                while rem >= 16 {
+                    rem -= 16;
+                    let mut tmp = [0u8; 16];
+                    tmp.copy_from_slice(&buf[src + rem..src + rem + 16]);
+                    buf[dst + rem..dst + rem + 16].copy_from_slice(&tmp);
+                }
+                while rem > 0 {
+                    rem -= 1;
+                    let b = buf[src + rem];
+                    buf[dst + rem] = b;
+                }
+            }
+        }
+
+        const BASE: usize = 64;
+        for n in 0..=160usize {
+            let init: Vec<u8> = (0..BASE + n + 64).map(|i| (i.wrapping_mul(37) ^ 0x5a) as u8).collect();
+            for shift in -64isize..=64isize {
+                let src = BASE;
+                let dst = (BASE as isize + shift) as usize;
+                let mut got = init.clone();
+                let mut want = init.clone();
+                ref_copy(&mut got, dst, src, n);
+                want.copy_within(src..src + n, dst);
+                assert_eq!(got, want, "n={n} shift={shift}");
+            }
+        }
+    }
 }

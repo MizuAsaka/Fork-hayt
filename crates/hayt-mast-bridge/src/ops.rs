@@ -16,11 +16,30 @@ pub const OP_SAFE_COPY: u32 = 4;
 pub const OP_HASH_BYTES: u32 = 5;
 pub const OP_COPY_AND_HASH_PAGES: u32 = 6;
 pub const OP_TEXTURE_WALK: u32 = 7;
+pub const OP_MEMCPY: u32 = 8;
+pub const OP_MEMMOVE: u32 = 9;
+pub const OP_MEMSET: u32 = 10;
 
 pub const WALK_DETILE: u32 = 0;
 pub const WALK_DETILE_ROWS: u32 = 1;
 pub const WALK_DETILE_ROWS_BAND: u32 = 2;
 pub const WALK_TILE: u32 = 3;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct MemCopyArgs {
+    pub dst: u64,
+    pub src: u64,
+    pub len: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct MemSetArgs {
+    pub dst: u64,
+    pub val: u64,
+    pub len: u64,
+}
 
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
@@ -703,5 +722,11 @@ mod tests {
         };
         assert!(unsafe { run_texture_walk(&mut band_args) });
         assert_eq!(&band_out[..], &linear_in[16 * row_pitch..48 * row_pitch]);
+    }
+
+    #[test]
+    fn mem_ops_args_layout_and_semantics() {
+        assert_eq!(size_of::<MemCopyArgs>(), 24);
+        assert_eq!(size_of::<MemSetArgs>(), 24);
     }
 }

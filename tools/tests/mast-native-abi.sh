@@ -44,6 +44,14 @@ struct page_verify_req {
     uint64_t off_lo, off_hi, prev_hash, out_hash, zero_hit;
 };
 
+struct mem_copy_args {
+    uint64_t dst, src, len;
+};
+
+struct mem_set_args {
+    uint64_t dst, val, len;
+};
+
 struct copy_and_hash_pages_args {
     uint64_t src_base, dst_base, reqs_ptr, reqs_len, fast, ok;
 };
@@ -86,7 +94,7 @@ int main(int argc, char **argv) {
     assert(native_call(0u, &ver) == HAYT_MBI_OK);
     assert(ver.ok == 1);
     assert(ver.abi == 1);
-    assert((ver.flags & 0x7b) == 0x7b);
+    assert((ver.flags & 0xfb) == 0xfb);
 
     static const uint8_t hello_zlib[16] = {
         0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57,
@@ -150,6 +158,21 @@ int main(int argc, char **argv) {
     assert(ch.ok == 1);
     assert(reqs[0].out_hash == 1 && reqs[0].zero_hit == 1);
     assert(reqs[1].out_hash == hb2.hash && reqs[1].zero_hit == 0);
+
+    uint8_t mem_buf[4096];
+    struct mem_set_args ms = { (uint64_t)(uintptr_t)mem_buf, 0x3c, sizeof(mem_buf) };
+    assert(native_call(10u, &ms) == HAYT_MBI_OK);
+    for (size_t i = 0; i < sizeof(mem_buf); i++) assert(mem_buf[i] == 0x3c);
+
+    uint8_t mem_src[1024];
+    for (size_t i = 0; i < sizeof(mem_src); i++) mem_src[i] = (uint8_t)(i * 13u + 7u);
+    struct mem_copy_args mc = { (uint64_t)(uintptr_t)mem_buf, (uint64_t)(uintptr_t)mem_src, sizeof(mem_src) };
+    assert(native_call(8u, &mc) == HAYT_MBI_OK);
+    assert(memcmp(mem_buf, mem_src, sizeof(mem_src)) == 0);
+
+    struct mem_copy_args mm = { (uint64_t)(uintptr_t)(mem_buf + 17), (uint64_t)(uintptr_t)mem_buf, 512 };
+    assert(native_call(9u, &mm) == HAYT_MBI_OK);
+    assert(memcmp(mem_buf + 17, mem_src, 512) == 0);
 
     b->process_detach();
     dlclose(lib);

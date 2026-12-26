@@ -7,6 +7,27 @@ impl MetalHeap {
     pub(crate) fn sync_batches(&self, ranges: &[(u32, u32)], start: u64, step: u64) {
         static ASSIST: OnceLock<bool> = OnceLock::new();
         let assist = *ASSIST.get_or_init(|| crate::switch::on("HAYT_METAL_HEAP_ASSIST"));
+        let mast_pool = if assist && pool::get().is_some() {
+            None
+        } else {
+            pool::mast_heap_pool()
+        };
+        if let Some(pool) = mast_pool {
+            let slots: u64 = ranges
+                .iter()
+                .map(|&(first, last)| u64::from(last - first))
+                .sum();
+            if slots <= 4096 {
+                self.sync_ranges(ranges, start, step);
+                return;
+            }
+            let chunk = ranges.len().div_ceil(pool.threads() * 2);
+            pool.run(ranges.len().div_ceil(chunk), &|index| {
+                let first = index * chunk;
+                self.sync_ranges(&ranges[first..(first + chunk).min(ranges.len())], start, step);
+            });
+            return;
+        }
         dispatch(ranges, assist, pool::get, |batch| {
             self.sync_ranges(batch, start, step)
         });

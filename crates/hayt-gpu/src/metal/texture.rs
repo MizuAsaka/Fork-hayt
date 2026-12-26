@@ -1716,22 +1716,44 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         return Vec::new();
     }
     if work.len() >= 2 {
-        let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
+        let mast_pool = crate::descriptor::pool::mast_tex_pool();
+        let workers = if let Some(pool) = mast_pool {
+            work.len().min(pool.threads())
+        } else {
+            work.len().min(rayon::current_num_threads().clamp(2, 8))
+        };
         let mut buckets: Vec<Vec<&DirtyWork>> = (0..workers).map(|_| Vec::new()).collect();
         for (i, dw) in work.iter().enumerate() {
             buckets[i % workers].push(dw);
         }
-        let results: Vec<(Vec<UploadCmd>, Option<Staging>)> = buckets
-            .into_par_iter()
-            .map(|slice| {
+        let results: Vec<(Vec<UploadCmd>, Option<Staging>)> = if let Some(pool) = mast_pool {
+            let slots: Vec<std::sync::Mutex<Option<(Vec<UploadCmd>, Option<Staging>)>>> =
+                (0..buckets.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            pool.run(buckets.len(), &|idx| {
                 let mut cmds = Vec::new();
                 let mut batch = StagingBatch::default();
-                for dw in slice {
+                for dw in &buckets[idx] {
                     dw.tex.detile_dirty(dw, &mut cmds, &mut batch);
                 }
-                (cmds, batch.finish())
-            })
-            .collect();
+                *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some((cmds, batch.finish()));
+            });
+            slots
+                .into_iter()
+                .filter_map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                .collect()
+        } else {
+            buckets
+                .into_par_iter()
+                .map(|slice| {
+                    let mut cmds = Vec::new();
+                    let mut batch = StagingBatch::default();
+                    for dw in slice {
+                        dw.tex.detile_dirty(dw, &mut cmds, &mut batch);
+                    }
+                    (cmds, batch.finish())
+                })
+                .collect()
+        };
         let mut stagings = Vec::new();
         for (cmds, staging) in results {
             for c in cmds {
@@ -1996,6 +2018,17 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
             retained = Arc::new(work);
             let jobs = retained.clone();
             pool.run(workers, move |index| encode(&jobs, &buckets[index]))
+        } else if let Some(pool) = crate::descriptor::pool::mast_tex_pool() {
+            let slots: Vec<std::sync::Mutex<Option<(Vec<UploadCmd>, Option<Staging>)>>> =
+                (0..buckets.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            pool.run(buckets.len(), &|index| {
+                let out = encode(&work, &buckets[index]);
+                *slots[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
+            });
+            slots
+                .into_iter()
+                .filter_map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                .collect()
         } else {
             buckets.into_par_iter().map(|bucket| encode(&work, &bucket)).collect()
         };
@@ -5142,7 +5175,12 @@ impl MetalTexture {
                 };
                 // SAFETY: `batch.alloc(sub_bytes)` returned a unique slice of at least `sub_bytes`.
                 let linear = unsafe { std::slice::from_raw_parts_mut(ptr, sub_bytes) };
-                let detile_res = if depth == 1 && sub_bytes >= (512 << 10) && info.height >= 128 && row > 0 {
+                let detile_res = if depth == 1
+                    && sub_bytes >= (512 << 10)
+                    && info.height >= 128
+                    && row > 0
+                    && crate::descriptor::pool::mast_tex_pool().is_none()
+                {
                     // Split large 2D frames (e.g. 1920x1088 video textures) across rayon workers.
                     let band_rows = (info.height.div_ceil(4) + 1) & !1;
                     let chunk_bytes = band_rows as usize * row as usize;

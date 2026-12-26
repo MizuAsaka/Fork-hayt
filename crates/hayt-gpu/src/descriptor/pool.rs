@@ -101,11 +101,16 @@ impl Pool {
     /// A pool of `threads` threads in all: the caller of [`Pool::run`] and
     /// `threads - 1` workers (fewer if the system starts fewer).
     pub(crate) fn new(threads: usize) -> Pool {
+        Self::new_named(threads, "hayt-heap-sync")
+    }
+
+    /// Named variant of [`Pool::new`] so distinct pools can be identified in profiles.
+    pub(crate) fn new_named(threads: usize, prefix: &str) -> Pool {
         let shared = Arc::new(Shared::default());
         let mut workers = 0;
         for i in 1..threads.max(1) {
             let shared = shared.clone();
-            let started = std::thread::Builder::new().name(format!("hayt-heap-sync-{i}")).spawn(move || {
+            let started = std::thread::Builder::new().name(format!("{prefix}-{i}")).spawn(move || {
                 let mut state = shared.state();
                 // The round this thread last worked in: its indices are all
                 // taken, so it is not entered again while it stays open.
@@ -196,6 +201,56 @@ impl Drop for Pool {
         self.shared.state().ending = true;
         self.shared.opened.notify_all();
     }
+}
+
+#[inline]
+fn mast_no_rayon() -> bool {
+    #[cfg(windows)]
+    {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            hayt_core::under_mast() && std::env::var("HAYT_MAST_NO_RAYON").as_deref() != Ok("0")
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Dedicated 4-thread non-`crossbeam-epoch` pool for parallel texture uploads under Mast.
+pub(crate) fn mast_tex_pool() -> Option<&'static Pool> {
+    static POOL: OnceLock<Option<Pool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        if !mast_no_rayon() {
+            return None;
+        }
+        let pool = Pool::new_named(4, "hayt-mast-tex");
+        tracing::info!(
+            threads = pool.threads(),
+            "HAYT_MAST_NO_RAYON: using dedicated Pool for texture uploads (avoiding FlushProcessWriteBuffers)"
+        );
+        Some(pool)
+    })
+    .as_ref()
+}
+
+/// Dedicated 4-thread non-`crossbeam-epoch` pool for parallel heap syncs under Mast.
+/// Strictly separate from [`mast_tex_pool`] so they cannot nest/deadlock.
+pub(crate) fn mast_heap_pool() -> Option<&'static Pool> {
+    static POOL: OnceLock<Option<Pool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        if !mast_no_rayon() {
+            return None;
+        }
+        let pool = Pool::new_named(4, "hayt-mast-heap");
+        tracing::info!(
+            threads = pool.threads(),
+            "HAYT_MAST_NO_RAYON: using dedicated Pool for heap syncs (avoiding FlushProcessWriteBuffers)"
+        );
+        Some(pool)
+    })
+    .as_ref()
 }
 
 /// The pool heap syncs use, if `HAYT_HEAP_SYNC_THREADS` asks for one

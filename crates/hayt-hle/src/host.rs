@@ -80,7 +80,47 @@ impl HostPolicy {
         // (`hayt_gpu::heap_reports`); the host's own without it.
         #[cfg(windows)]
         if let ImportSymbol::Name { name, .. } = symbol {
-            return Some(hayt_gpu::heap_reports::import(name, address));
+            let wrapped = hayt_gpu::heap_reports::import(name, address);
+            #[cfg(target_arch = "x86_64")]
+            {
+                let lower = dll.to_ascii_lowercase();
+                if (lower.starts_with("vcruntime140")
+                    || lower.starts_with("ucrtbase")
+                    || lower.starts_with("api-ms-win-crt-"))
+                    && hayt_metal_bridge::mast_native::crt_accel_enabled()
+                {
+                    hayt_metal_bridge::mast_native::init_fast_crt();
+                    match name.as_str() {
+                        "memset" => return Some(hayt_metal_bridge::mast_native::fast_memset_guest as *const () as usize),
+                        "memcpy" if wrapped == address => {
+                            return Some(hayt_metal_bridge::mast_native::fast_memcpy_guest as *const () as usize);
+                        }
+                        "memmove" if wrapped == address => {
+                            return Some(hayt_metal_bridge::mast_native::fast_memmove_guest as *const () as usize);
+                        }
+                        "fmodf" => {
+                            let _ = imp::REAL_TITLE_FMODF.compare_exchange(
+                                0,
+                                address,
+                                std::sync::atomic::Ordering::Release,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            return Some(imp::mast_title_fmodf as *const () as usize);
+                        }
+                        "exp2f" => {
+                            let _ = imp::REAL_TITLE_EXP2F.compare_exchange(
+                                0,
+                                address,
+                                std::sync::atomic::Ordering::Release,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            return Some(imp::mast_title_exp2f as *const () as usize);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return Some(wrapped);
         }
         Some(address)
     }
@@ -100,7 +140,39 @@ pub(crate) fn function(dll: &str, name: &str) -> Option<usize> {
 mod imp {
     use std::collections::HashMap;
     use std::ffi::CString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex};
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_FMODF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_EXP2F: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_fmodf(x: f32, y: f32) -> f32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_fmodf_core(x, y) {
+            return r;
+        }
+        let raw = REAL_TITLE_FMODF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x % y
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_exp2f(x: f32) -> f32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_exp2f_core(x) {
+            return r;
+        }
+        let raw = REAL_TITLE_EXP2F.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.exp2()
+    }
 
     use hayt_pe::ImportSymbol;
     use windows_sys::Win32::System::LibraryLoader::{

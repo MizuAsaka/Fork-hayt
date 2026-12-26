@@ -550,12 +550,12 @@ type Copy = unsafe extern "system-unwind" fn(*mut u8, *const u8, usize) -> *mut 
 
 unsafe extern "system-unwind" fn copy(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
     // SAFETY: the title's copy, by the function it asked for.
-    unsafe { copied(to, from, n, REAL[0].load(Relaxed)) }
+    unsafe { copied(to, from, n, REAL[0].load(Relaxed), false) }
 }
 
 unsafe extern "system-unwind" fn shift(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
     // SAFETY: as above.
-    unsafe { copied(to, from, n, REAL[1].load(Relaxed)) }
+    unsafe { copied(to, from, n, REAL[1].load(Relaxed), true) }
 }
 
 /// The copy, then the marks: each slot of the marked heap the copy wrote
@@ -564,11 +564,28 @@ unsafe extern "system-unwind" fn shift(to: *mut u8, from: *const u8, n: usize) -
 /// # Safety
 /// `real` copies as `memcpy` does; the rest are the title's arguments.
 #[inline]
-unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8 {
-    // SAFETY: the host's function, noted by `import` before the title ran.
-    let real: Copy = unsafe { std::mem::transmute(real) };
-    // SAFETY: by the caller.
-    let out = unsafe { real(to, from, n) };
+unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize, overlap: bool) -> *mut u8 {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let out = if hayt_metal_bridge::mast_native::crt_accel_enabled() {
+        // SAFETY: caller guarantees live buffers matching memcpy/memmove semantics.
+        if overlap {
+            unsafe { hayt_metal_bridge::mast_native::fast_memmove_guest(to, from, n) }
+        } else {
+            unsafe { hayt_metal_bridge::mast_native::fast_memcpy_guest(to, from, n) }
+        }
+    } else {
+        // SAFETY: the host's function, noted by `import` before the title ran.
+        let real: Copy = unsafe { std::mem::transmute(real) };
+        unsafe { real(to, from, n) }
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let out = {
+        let _ = overlap;
+        // SAFETY: the host's function, noted by `import` before the title ran.
+        let real: Copy = unsafe { std::mem::transmute(real) };
+        // SAFETY: by the caller.
+        unsafe { real(to, from, n) }
+    };
     let len = MARKS.len.load(Acquire);
     if len != 0 && n >= 4 {
         let start = MARKS.start.load(Relaxed);
@@ -875,7 +892,7 @@ pub(crate) mod tests {
                         // SAFETY: inside `source` and inside the model's records.
                         unsafe {
                             let to = (start as *mut u8).add(slot * 32 + lead);
-                            copied(to, source.as_ptr().cast::<u8>().add(lead), bytes, plain_copy as *const () as usize);
+                            copied(to, source.as_ptr().cast::<u8>().add(lead), bytes, plain_copy as *const () as usize, false);
                         }
                     }
                     // A view made by a call of ours: made at once on both hosts.

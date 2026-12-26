@@ -162,15 +162,17 @@ fn stub(store: &[u8], at: u64, to: u64, marks: u64) -> Option<Vec<u8>> {
     out.extend(marks.to_le_bytes());
     out.extend([0x48, 0x2b, 0x02]); // sub rax, [rdx]
     out.extend([0x48, 0x3b, 0x42, 0x08]); // cmp rax, [rdx+8]
-    out.extend([0x73, 0x18]); // jae past the marks
+    out.extend([0x73, 0x1e]); // jae past the marks
     let marking = out.len();
     out.extend([0x48, 0xc1, 0xe8, 0x05]); // shr rax, 5: the slot
     out.extend([0x48, 0x8b, 0x4a, 0x10]); // mov rcx, [rdx+16]
     out.extend([0xc6, 0x04, 0x01, 0x01]); // mov byte [rcx+rax], 1
     out.extend([0x48, 0xc1, 0xe8, 0x07]); // shr rax, 7: the chunk
     out.extend([0x48, 0x8b, 0x4a, 0x18]); // mov rcx, [rdx+24]
+    out.extend([0x80, 0x3c, 0x01, 0x00]); // cmp byte ptr [rcx+rax], 0
+    out.extend([0x75, 0x04]); // jne +4 (skip redundant write)
     out.extend([0xc6, 0x04, 0x01, 0x01]); // mov byte [rcx+rax], 1
-    debug_assert_eq!(out.len() - marking, 0x18, "what the jae jumps over");
+    debug_assert_eq!(out.len() - marking, 0x1e, "what the jae jumps over");
     out.extend([0x59, 0x5a, 0x58]); // pop rcx ; pop rdx ; pop rax
     let back = at as i64 + store.len() as i64;
     let next = to as i64 + out.len() as i64 + 5;
@@ -348,9 +350,9 @@ mod tests {
             assert_eq!(code[code.len() - 5], 0xe9);
             assert_eq!((to + code.len() as u64).wrapping_add_signed(i64::from(rel)), at + s.len as u64);
             // The jump past the marks lands on the pops.
-            let jae = code.windows(2).position(|w| w == [0x73, 0x18]).expect("jae");
-            assert_eq!(jae + 2 + 0x18, code.len() - 8);
-            assert!(code.len() <= 80, "{} bytes", code.len());
+            let jae = code.windows(2).position(|w| w == [0x73, 0x1e]).expect("jae");
+            assert_eq!(jae + 2 + 0x1e, code.len() - 8);
+            assert!(code.len() <= 86, "{} bytes", code.len());
             assert!(stub(store, at, at + (3 << 30), marks).is_none(), "out of reach");
         }
     }
