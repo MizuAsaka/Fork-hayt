@@ -169,8 +169,9 @@ static void sync_arm64_metal_view(void *mv_ptr);
 // it differs (the window was resized, or moved to a screen of another scale).
 static CGSize fit_layer_main(void)
 {
-    // Frame interpolation holds two drawables at a time.
-    if (mfx_fg_enabled && layer.maximumDrawableCount < 3)
+    // Triple-buffered drawables prevent 2-drawable nextDrawable stalls with
+    // async Metal 4 presentation (and frame interpolation holds two at a time).
+    if (layer.maximumDrawableCount < 3)
         layer.maximumDrawableCount = 3;
 #if defined(__aarch64__)
     sync_arm64_metal_view(metal_view);

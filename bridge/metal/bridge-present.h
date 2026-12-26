@@ -701,6 +701,38 @@ static NTSTATUS present(void *p)
         u64 before_real = before_fg && want_fg ? now_ns() : before_fg;
         id<CAMetalDrawable> drawable = [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
+        if (a->waited_ns > 100000000ULL || !drawable) {
+            static dispatch_once_t slow_stats_once;
+            static int slow_stats_on;
+            static _Atomic u64 slow_draw_logs;
+            dispatch_once(&slow_stats_once, ^{
+                const char *s = getenv("HAYT_METAL_STATS");
+                slow_stats_on = s && strcmp(s, "0") != 0;
+            });
+            if (slow_stats_on && atomic_fetch_add(&slow_draw_logs, 1) < 8) {
+                __block unsigned long occ = 0;
+                __block int vis = -1, key = -1;
+                if (!g_mast_host && metal_view) {
+                    void *mv_raw = metal_view;
+                    hayt_on_main_thread(^{
+                        NSView *mv = (__bridge NSView *)mv_raw;
+                        NSWindow *w = [mv isKindOfClass:[NSView class]] ? mv.window : nil;
+                        if (w) {
+                            occ = (unsigned long)w.occlusionState;
+                            vis = w.isVisible ? 1 : 0;
+                            key = w.isKeyWindow ? 1 : 0;
+                        }
+                    });
+                }
+                fprintf(stderr,
+                        "hayt_metal: slow nextDrawable frame=%llu waited_ms=%.1f nil=%d max_drawables=%lu "
+                        "display_sync=%d timeout_allowed=%d mtl4_fx=%d mast=%d occ=0x%lx vis=%d key=%d\n",
+                        a->frame, (double)a->waited_ns / 1e6, drawable ? 0 : 1,
+                        (unsigned long)layer.maximumDrawableCount, (int)layer.displaySyncEnabled,
+                        (int)layer.allowsNextDrawableTimeout, mtl4_fx_enabled(), g_mast_host ? 1 : 0,
+                        occ, vis, key);
+            }
+        }
         u64 real_ns = asked + a->waited_ns - before_real;
         if (!drawable && drawable_interp && fg_drawable_fallback()) {
             drawable = drawable_interp;
