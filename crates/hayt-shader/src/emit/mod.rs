@@ -325,6 +325,7 @@ mod deltas;
 mod rect;
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
+pub use air::FusedGeom;
 pub use rect::{CONSERVATIVE_MARGIN, Culled, conservative_gs, only_flat_inputs, rectangle_gs, right_angle};
 #[cfg(all(test, windows))]
 mod memory_tests;
@@ -335,11 +336,6 @@ mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
 mod water;
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
-#[cfg(all(test, target_os = "macos"))]
-#[allow(dead_code)]
-mod msc;
-#[cfg(all(test, target_os = "macos"))]
-mod msc_tests;
 #[cfg(test)]
 mod scalar_extra_tests;
 mod sampler;
@@ -1127,6 +1123,9 @@ pub struct Options {
     /// `air_direct` is enabled instead of `locked_atomic64` spinloops (Apple 9+ only).
     /// Off by default; the shader cache keys on it when paired with `air_direct`.
     pub native_atomics: bool,
+    /// Emit dual-source fragment blend metadata (`air.render_target` `(0, 1)`)
+    /// when `air_direct` is enabled.
+    pub dual_source: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1728,11 +1727,53 @@ thread_local! {
     static FORGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Translates an input-layout-free Vertex shader fused directly with
+/// `rectangle_gs` or `conservative_gs` expansion into a single-stage
+/// Direct-AIR `"HAIR"` mesh shader payload.
+pub fn translate_fused_geom(
+    container: &[u8],
+    options: Options,
+    geom: FusedGeom,
+) -> Result<Vec<u8>, ShaderError> {
+    let prep = prepare_for(container, options.thread_counts)?;
+    if prep.native.stage != HwStage::Vs {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "fused geometry expansion requires a vertex shader",
+        });
+    }
+    let input = EmitInput {
+        c: &prep.c,
+        native: &prep.native,
+        p: &prep.p,
+        st: &prep.st,
+        io: &prep.io,
+        res: &prep.res,
+    };
+    let host = emit_form_with_fused(&input, options, None, None, Some(geom))?;
+    air::extract_hair_part(&host.dxil)
+        .map(|h| h.to_vec())
+        .ok_or(ShaderError::Unsupported {
+            offset: 0,
+            what: "vertex shader is not eligible for fused Direct-AIR mesh lowering",
+        })
+}
+
 fn emit_form_with(
     input: &EmitInput<'_>,
     options: Options,
     keep: Option<&lower::KeptOutputs>,
     lockstep: Option<&lockstep::Plan>,
+) -> Result<HostShader, ShaderError> {
+    emit_form_with_fused(input, options, keep, lockstep, None)
+}
+
+fn emit_form_with_fused(
+    input: &EmitInput<'_>,
+    options: Options,
+    keep: Option<&lower::KeptOutputs>,
+    lockstep: Option<&lockstep::Plan>,
+    fused_geom: Option<FusedGeom>,
 ) -> Result<HostShader, ShaderError> {
     #[cfg(test)]
     FORMS.set(FORMS.get() + 1);
@@ -1870,6 +1911,8 @@ fn emit_form_with(
             air_direct: options.air_direct,
             air_bounds_check: options.air_bounds_check,
             native_atomics,
+            dual_source: options.dual_source,
+            fused_geom,
             reflection_limit: options.reflection_limit,
             no_read_marks: options.no_read_marks,
             no_write_marks: options.no_write_marks,

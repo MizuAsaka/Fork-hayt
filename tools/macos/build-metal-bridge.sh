@@ -40,11 +40,6 @@ if ! /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Wall -
     echo "Temporary DualSense volume is unavailable for $out. Continuing without it." >&2
 fi
 
-msc_worker="$out/aarch64-unix/hayt-msc-worker"
-/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -Wall -Wextra -Werror \
-    "$bridge/msc-worker.c" -o "$msc_worker"
-codesign -s "${WINE_SIGNING_IDENTITY:--}" -f "$msc_worker" 2>/dev/null || codesign -s - -f "$msc_worker" 2>/dev/null
-
 so="$out/aarch64-unix/hayt_metal.so"
 dylib="$out/arm64-unix/hayt_metal.dylib"
 dll="$out/aarch64-windows/hayt_metal.dll"

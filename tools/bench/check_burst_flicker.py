@@ -33,6 +33,7 @@ PIPE_H = GRID_Y * TILE_H  # 176
 UPPER_MAX_TY = 4  # ty in 0..4 (top ~62.5% of frame: sky, far skyline, far trees/buildings)
 
 BURST_RE = re.compile(r"^(.+)-b(\d+)$")
+BURST_FG_RE = re.compile(r"^(.+)-b(\d+)-fg$")
 SSIM_RE = re.compile(r"All:([0-9.]+)")
 PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
 SIG_YAVG_RE = re.compile(r"lavfi\.signalstats\.YAVG=([0-9.]+)")
@@ -56,6 +57,35 @@ def discover_bursts(shots_dir: Path) -> dict[str, list[Path]]:
         items.sort(key=lambda t: t[0])
         if len(items) >= 3:
             out[ckpt] = [p for _, p in items]
+    return out
+
+
+def discover_interleaved_bursts(shots_dir: Path) -> dict[str, list[Path]]:
+    """Build display-order [b0-fg, b0, b1-fg, b1, ...] streams when FG shots exist."""
+    real_map: dict[str, dict[int, Path]] = defaultdict(dict)
+    fg_map: dict[str, dict[int, Path]] = defaultdict(dict)
+    for p in sorted(shots_dir.glob("*.png")):
+        mfg = BURST_FG_RE.match(p.stem)
+        if mfg:
+            fg_map[mfg.group(1)][int(mfg.group(2))] = p
+            continue
+        mr = BURST_RE.match(p.stem)
+        if mr:
+            real_map[mr.group(1)][int(mr.group(2))] = p
+    out: dict[str, list[Path]] = {}
+    for ckpt in sorted(fg_map):
+        if ckpt not in real_map:
+            continue
+        indices = sorted(set(real_map[ckpt]) | set(fg_map[ckpt]))
+        seq: list[Path] = []
+        for idx in indices:
+            # Interpolated frame is presented immediately before real frame idx.
+            if idx in fg_map[ckpt]:
+                seq.append(fg_map[ckpt][idx])
+            if idx in real_map[ckpt]:
+                seq.append(real_map[ckpt][idx])
+        if len(seq) >= 3:
+            out[ckpt] = seq
     return out
 
 
@@ -124,8 +154,7 @@ def read_rgb24_small(img: Path) -> bytes:
     return proc.stdout
 
 
-def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
-    raws = [read_rgb24_small(p) for p in frames]
+def analyze_temporal_blink_raws(raws: list[bytes]) -> dict[str, Any]:
     n_px = PIPE_W * PIPE_H
     tile_n = TILE_W * TILE_H
 
@@ -135,6 +164,10 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
     best_tile_mean = -1.0
     best_tile_p95 = 0.0
 
+    chroma_best_k = 1
+    chroma_best_tile = [0, 0]
+    chroma_best_tile_mean = -1.0
+
     upper_best_k = 1
     upper_best_tile = [0, 0]
     upper_best_mean = -1.0
@@ -142,11 +175,25 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
 
     per_k: list[dict[str, Any]] = []
 
+    first_b = raws[0]
+    last_b = raws[-1]
+    drift_luma_sum = 0.0
+    drift_chroma_sum = 0.0
+    for i in range(0, n_px * 3, 3):
+        dr0 = last_b[i] - first_b[i]
+        dg0 = last_b[i + 1] - first_b[i + 1]
+        db0 = last_b[i + 2] - first_b[i + 2]
+        drift_luma_sum += (abs(dr0) + abs(dg0) + abs(db0)) / 3.0
+        drift_chroma_sum += max(abs(dr0 - dg0), abs(dg0 - db0), abs(db0 - dr0))
+    burst_drift_luma = drift_luma_sum / n_px
+    burst_drift_chroma = drift_chroma_sum / n_px
+
     for k in range(1, len(raws) - 1):
         prev_b = raws[k - 1]
         cur_b = raws[k]
         next_b = raws[k + 1]
         tile_sum = [0.0] * (GRID_X * GRID_Y)
+        chroma_tile_sum = [0.0] * (GRID_X * GRID_Y)
         tile_vals: list[list[float]] = [[] for _ in range(GRID_X * GRID_Y)]
         total = 0.0
         for y in range(PIPE_H):
@@ -155,27 +202,35 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
             for x in range(PIPE_W):
                 tx = x // TILE_W
                 off = row_off + x * 3
-                dr = abs(cur_b[off] - 0.5 * (prev_b[off] + next_b[off]))
-                dg = abs(cur_b[off + 1] - 0.5 * (prev_b[off + 1] + next_b[off + 1]))
-                db = abs(cur_b[off + 2] - 0.5 * (prev_b[off + 2] + next_b[off + 2]))
-                d = (dr + dg + db) / 3.0
+                sr = cur_b[off] - 0.5 * (prev_b[off] + next_b[off])
+                sg = cur_b[off + 1] - 0.5 * (prev_b[off + 1] + next_b[off + 1])
+                sb = cur_b[off + 2] - 0.5 * (prev_b[off + 2] + next_b[off + 2])
+                d = (abs(sr) + abs(sg) + abs(sb)) / 3.0
+                ch = max(abs(sr - sg), abs(sg - sb), abs(sb - sr))
                 total += d
                 ti = ty * GRID_X + tx
                 tile_sum[ti] += d
+                chroma_tile_sum[ti] += ch
                 tile_vals[ti].append(d)
 
         g_mean = total / n_px
         k_best_ti = 0
         k_best_m = -1.0
+        k_ch_ti = 0
+        k_ch_m = -1.0
         k_up_ti = 0
         k_up_m = -1.0
         for ty in range(GRID_Y):
             for tx in range(GRID_X):
                 ti = ty * GRID_X + tx
                 m = tile_sum[ti] / tile_n
+                cm = chroma_tile_sum[ti] / tile_n
                 if m > k_best_m:
                     k_best_m = m
                     k_best_ti = ti
+                if cm > k_ch_m:
+                    k_ch_m = cm
+                    k_ch_ti = ti
                 if ty <= UPPER_MAX_TY and m > k_up_m:
                     k_up_m = m
                     k_up_ti = ti
@@ -191,6 +246,8 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
             "worst_tile": [k_best_ti % GRID_X, k_best_ti // GRID_X],
             "worst_tile_mean": round(k_best_m, 3),
             "worst_tile_p95": round(k_p95, 3),
+            "worst_chroma_tile": [k_ch_ti % GRID_X, k_ch_ti // GRID_X],
+            "worst_chroma_tile_mean": round(k_ch_m, 3),
             "upper_worst_tile": [k_up_ti % GRID_X, k_up_ti // GRID_X],
             "upper_worst_mean": round(k_up_m, 3),
             "upper_worst_p95": round(u_p95, 3),
@@ -203,6 +260,10 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
             best_tile_p95 = k_p95
             best_tile = [k_best_ti % GRID_X, k_best_ti // GRID_X]
             best_k = k
+        if k_ch_m > chroma_best_tile_mean:
+            chroma_best_tile_mean = k_ch_m
+            chroma_best_tile = [k_ch_ti % GRID_X, k_ch_ti // GRID_X]
+            chroma_best_k = k
         if k_up_m > upper_best_mean:
             upper_best_mean = k_up_m
             upper_best_p95 = u_p95
@@ -215,12 +276,21 @@ def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
         "worst_blink_tile": best_tile,
         "worst_blink_tile_mean": round(best_tile_mean, 3),
         "worst_blink_tile_p95": round(best_tile_p95, 3),
+        "worst_chroma_frame": chroma_best_k,
+        "worst_chroma_tile": chroma_best_tile,
+        "worst_chroma_blink_tile_mean": round(chroma_best_tile_mean, 3),
+        "burst_drift_luma": round(burst_drift_luma, 3),
+        "burst_drift_chroma": round(burst_drift_chroma, 3),
         "upper_worst_frame": upper_best_k,
         "upper_worst_tile": upper_best_tile,
         "upper_worst_mean": round(upper_best_mean, 3),
         "upper_worst_p95": round(upper_best_p95, 3),
         "per_frame": per_k,
     }
+
+
+def analyze_temporal_blink(frames: list[Path]) -> dict[str, Any]:
+    return analyze_temporal_blink_raws([read_rgb24_small(p) for p in frames])
 
 
 def make_triplet_zoom(
@@ -311,82 +381,112 @@ def main() -> int:
         return 1
 
     args.out.mkdir(parents=True, exist_ok=True)
-    records: list[dict[str, Any]] = []
 
-    for ckpt, frames in bursts.items():
-        w, h = probe_image_size(frames[0])
-        yavgs = [run_yavg(p) for p in frames]
-        max_luma_jump = 0.0
-        for i in range(1, len(yavgs)):
-            if yavgs[i - 1] is not None and yavgs[i] is not None:
-                max_luma_jump = max(max_luma_jump, abs(yavgs[i] - yavgs[i - 1]))
+    def analyze_group(burst_map: dict[str, list[Path]], suffix: str) -> list[dict[str, Any]]:
+        out_records: list[dict[str, Any]] = []
+        for ckpt, frames in burst_map.items():
+            w, h = probe_image_size(frames[0])
+            yavgs = [run_yavg(p) for p in frames]
+            max_luma_jump = 0.0
+            for i in range(1, len(yavgs)):
+                if yavgs[i - 1] is not None and yavgs[i] is not None:
+                    max_luma_jump = max(max_luma_jump, abs(yavgs[i] - yavgs[i - 1]))
 
-        adj_ssims: list[float] = []
-        adj_psnrs: list[float] = []
-        for i in range(1, len(frames)):
-            s, p = run_ssim_psnr(frames[i - 1], frames[i])
-            if s is not None:
-                adj_ssims.append(s)
-            if p is not None:
-                adj_psnrs.append(p)
+            adj_ssims: list[float] = []
+            adj_psnrs: list[float] = []
+            for i in range(1, len(frames)):
+                s, p = run_ssim_psnr(frames[i - 1], frames[i])
+                if s is not None:
+                    adj_ssims.append(s)
+                if p is not None:
+                    adj_psnrs.append(p)
 
-        blink = analyze_temporal_blink(frames)
-        wk = blink["worst_blink_frame"]
-        uk = blink["upper_worst_frame"]
+            blink = analyze_temporal_blink(frames)
+            wk = blink["worst_blink_frame"]
+            uk = blink["upper_worst_frame"]
 
-        sheet_png = args.out / f"{ckpt}-blink-sheet.png"
-        worst_zoom_png = args.out / f"{ckpt}-blink-triplet-zoom.png"
-        upper_zoom_png = args.out / f"{ckpt}-upper-triplet-zoom.png"
+            sheet_png = args.out / f"{ckpt}{suffix}-blink-sheet.png"
+            worst_zoom_png = args.out / f"{ckpt}{suffix}-blink-triplet-zoom.png"
+            upper_zoom_png = args.out / f"{ckpt}{suffix}-upper-triplet-zoom.png"
 
-        make_blink_sheet(
-            frames[wk - 1], frames[wk], frames[wk + 1],
-            blink["worst_blink_tile"], blink["upper_worst_tile"],
-            args.diff_gain, sheet_png,
-        )
-        make_triplet_zoom(frames[wk - 1], frames[wk], frames[wk + 1], w, h, blink["worst_blink_tile"], worst_zoom_png)
-        make_triplet_zoom(frames[uk - 1], frames[uk], frames[uk + 1], w, h, blink["upper_worst_tile"], upper_zoom_png)
+            make_blink_sheet(
+                frames[wk - 1], frames[wk], frames[wk + 1],
+                blink["worst_blink_tile"], blink["upper_worst_tile"],
+                args.diff_gain, sheet_png,
+            )
+            make_triplet_zoom(frames[wk - 1], frames[wk], frames[wk + 1], w, h, blink["worst_blink_tile"], worst_zoom_png)
+            make_triplet_zoom(frames[uk - 1], frames[uk], frames[uk + 1], w, h, blink["upper_worst_tile"], upper_zoom_png)
 
-        records.append({
-            "checkpoint": ckpt,
-            "frames": len(frames),
-            "size": [w, h],
-            "min_adj_ssim": round(min(adj_ssims), 5) if adj_ssims else None,
-            "min_adj_psnr": round(min(adj_psnrs), 2) if adj_psnrs else None,
-            "max_luma_jump": round(max_luma_jump, 2),
-            "yavgs": yavgs,
-            "blink": blink,
-            "sheet_image": str(sheet_png),
-            "worst_zoom_image": str(worst_zoom_png),
-            "upper_zoom_image": str(upper_zoom_png),
-        })
+            out_records.append({
+                "checkpoint": ckpt,
+                "frames": len(frames),
+                "size": [w, h],
+                "min_adj_ssim": round(min(adj_ssims), 5) if adj_ssims else None,
+                "min_adj_psnr": round(min(adj_psnrs), 2) if adj_psnrs else None,
+                "max_luma_jump": round(max_luma_jump, 2),
+                "yavgs": yavgs,
+                "blink": blink,
+                "sheet_image": str(sheet_png),
+                "worst_zoom_image": str(worst_zoom_png),
+                "upper_zoom_image": str(upper_zoom_png),
+            })
+        return out_records
+
+    records = analyze_group(bursts, "")
+    fg_bursts = discover_interleaved_bursts(shots_dir)
+    fg_records = analyze_group(fg_bursts, "-realfg") if fg_bursts else []
 
     report = {
         "shots_dir": str(shots_dir),
         "out_dir": str(args.out.resolve()),
         "diff_gain": args.diff_gain,
         "checkpoints": records,
+        "real_fg_checkpoints": fg_records,
     }
     (args.out / "blink-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    md = [
-        f"# Consecutive-Frame Blink Report — `{shots_dir.parent.name}`",
-        "",
-        "| Checkpoint | Frames | Min Adj SSIM | Max Luma Δ | Global Blink Δ | Worst Tile Blink Δ | Upper/Far-Scenery Blink Δ |",
-        "|---|---:|---:|---:|---:|---|---|",
-    ]
-    for r in records:
-        b = r["blink"]
-        md.append(
-            f"| `{r['checkpoint']}` | {r['frames']} | {r['min_adj_ssim']:.4f} | {r['max_luma_jump']:.2f} "
-            f"| {b['global_blink_mean']:.2f} | {b['worst_blink_tile_mean']:.2f} @ {tuple(b['worst_blink_tile'])} (f{b['worst_blink_frame']}) "
-            f"| {b['upper_worst_mean']:.2f} @ {tuple(b['upper_worst_tile'])} (f{b['upper_worst_frame']}) |"
-        )
+    def render_table(title: str, recs: list[dict[str, Any]]) -> list[str]:
+        lines = [
+            title,
+            "",
+            "| Checkpoint | Frames | Min Adj SSIM | Max Luma Δ | Global Blink Δ | Worst Tile Blink Δ | Worst Chroma Δ | Drift (L/C) | Upper/Far-Scenery Blink Δ |",
+            "|---|---:|---:|---:|---:|---|---|---|",
+        ]
+        for r in recs:
+            b = r["blink"]
+            lines.append(
+                f"| `{r['checkpoint']}` | {r['frames']} | {r['min_adj_ssim']:.4f} | {r['max_luma_jump']:.2f} "
+                f"| {b['global_blink_mean']:.2f} "
+                f"| {b['worst_blink_tile_mean']:.2f} @ {tuple(b['worst_blink_tile'])} (f{b['worst_blink_frame']}) "
+                f"| {b['worst_chroma_blink_tile_mean']:.2f} @ {tuple(b['worst_chroma_tile'])} (f{b['worst_chroma_frame']}) "
+                f"| {b['burst_drift_luma']:.2f}/{b['burst_drift_chroma']:.2f} "
+                f"| {b['upper_worst_mean']:.2f} @ {tuple(b['upper_worst_tile'])} (f{b['upper_worst_frame']}) |"
+            )
+        return lines
+
+    md = [f"# Consecutive-Frame Blink Report — `{shots_dir.parent.name}`", ""]
+    top_real = sorted(records, key=lambda r: r["blink"]["worst_blink_tile_mean"], reverse=True)[:5]
+    md.extend(render_table("## Top Offenders (Real Only, sorted by Worst Tile Blink Δ)", top_real))
+    md.append("")
+    md.extend(render_table("## All Checkpoints (Real Only)", records))
     md.extend(["", "## Blink Sheets & 3-Frame Triplet Zooms (`b_{k-1} | b_k | b_{k+1}`)", ""])
-    for r in records:
+    for r in top_real:
         md.append(
             f"- `{r['checkpoint']}`: [sheet]({r['sheet_image']}) | "
             f"[worst-zoom]({r['worst_zoom_image']}) | [upper-far-zoom]({r['upper_zoom_image']})"
         )
+    if fg_records:
+        top_fg = sorted(fg_records, key=lambda r: r["blink"]["worst_blink_tile_mean"], reverse=True)[:5]
+        md.append("")
+        md.extend(render_table("## Top Offenders (Real + FG Interleaved `[b0-fg, b0, ...]`, sorted by Worst Tile Blink Δ)", top_fg))
+        md.append("")
+        md.extend(render_table("## All Checkpoints (Real + FG Interleaved)", fg_records))
+        md.extend(["", "## Real + FG Interleaved Sheets & Zooms", ""])
+        for r in top_fg:
+            md.append(
+                f"- `{r['checkpoint']}` [real+fg]: [sheet]({r['sheet_image']}) | "
+                f"[worst-zoom]({r['worst_zoom_image']}) | [upper-far-zoom]({r['upper_zoom_image']})"
+            )
     md_path = args.out / "blink-report.md"
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(md_path.read_text(encoding="utf-8"))

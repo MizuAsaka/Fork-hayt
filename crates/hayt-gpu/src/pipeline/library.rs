@@ -576,25 +576,6 @@ struct MetalPrebuilt {
 
 static METAL_PREBUILT: Mutex<Option<MetalPrebuilt>> = Mutex::new(None);
 
-/// Resolves `HAYT_MSC_LIB` metadata across both Wine (`hayt.exe`, where
-/// `HAYT_MSC_LIB` holds a POSIX `/...` path) and native macOS (`hayt`).
-pub(crate) fn msc_lib_metadata() -> Option<std::fs::Metadata> {
-    let raw = std::env::var("HAYT_MSC_LIB").ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    #[cfg(windows)]
-    let path = if trimmed.starts_with('/') {
-        std::path::PathBuf::from(format!("Z:{}", trimmed.replace('/', "\\")))
-    } else {
-        std::path::PathBuf::from(trimmed)
-    };
-    #[cfg(target_os = "macos")]
-    let path = hayt_core::normalize_host_path(std::path::PathBuf::from(trimmed));
-    std::fs::metadata(&path).ok()
-}
-
 /// Normalizes a Wine `Z:\...` path or POSIX `/...` path to canonical POSIX form
 /// for cross-platform cache tag/stamp hashing.
 pub(crate) fn canonical_path_for_hash(raw: &str) -> String {
@@ -611,17 +592,9 @@ pub(crate) fn canonical_path_for_hash(raw: &str) -> String {
 
 fn metal_prebuilt_tag() -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"hayt-metal-prebuilt-v2");
+    h.update(b"hayt-metal-prebuilt-v3-air-direct");
     h.update(hayt_shader::SOURCE_HASH.as_bytes());
     h.update(crate::shader_cache::translation_build(crate::shader_cache::runtime_options()));
-    if let Some(meta) = msc_lib_metadata() {
-        h.update(&meta.len().to_le_bytes());
-        if let Ok(modified) = meta.modified()
-            && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
-        {
-            h.update(&since.as_nanos().to_le_bytes());
-        }
-    }
     for var in [
         "HAYT_METAL_CACHE",
         "HAYT_METAL_MTL4_COMPILER",

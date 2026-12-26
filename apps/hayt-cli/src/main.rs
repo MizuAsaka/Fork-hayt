@@ -404,25 +404,6 @@ fn find_llvm_mingw(repo_root: &Path) -> Option<PathBuf> {
         .find(|p| p.join("bin/arm64ec-w64-mingw32-clang").is_file())
 }
 
-fn find_msc_lib(repo_root: &Path) -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("HAYT_MSC_LIB") {
-        let p = PathBuf::from(explicit);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let candidates = [
-        repo_root.join("target/wine-arm64/lib/external/libmetalirconverter.dylib"),
-        PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/wine-arm64/lib/external/libmetalirconverter.dylib"),
-        PathBuf::from("/usr/local/lib/libmetalirconverter.dylib"),
-        PathBuf::from("/opt/homebrew/lib/libmetalirconverter.dylib"),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
-}
-
 fn select_bridge_dir(repo_root: &Path, resolved: &ResolvedConfig, bridge_override: Option<&str>) -> (PathBuf, bool) {
     if let Some(raw) = bridge_override.filter(|s| !s.trim().is_empty()) {
         let p = PathBuf::from(raw.trim());
@@ -610,7 +591,6 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
     let wine = find_arm64_wine(repo_root);
     let sdk = find_arm64ec_sdk(repo_root);
     let mingw = find_llvm_mingw(repo_root);
-    let msc = find_msc_lib(repo_root);
     let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
     let bridge_so = repo_root.join("target/metal-arm64/aarch64-unix/hayt_metal.so");
     let bridge_dll = repo_root.join("target/metal-arm64/aarch64-windows/hayt_metal.dll");
@@ -619,7 +599,7 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
 
     if as_json {
         println!(
-            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"arm64ec_sdk\": {},\n  \"arm64ec_runtime\": {},\n  \"llvm_mingw\": {},\n  \"msc_lib\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
+            "{{\n  \"host\": \"{}\",\n  \"gpu_family\": {},\n  \"ram_gb\": {},\n  \"macos_major\": {},\n  \"runtime\": \"{}\",\n  \"arm64_wine\": {},\n  \"arm64ec_sdk\": {},\n  \"arm64ec_runtime\": {},\n  \"llvm_mingw\": {},\n  \"bridge_so\": {},\n  \"bridge_dll\": {},\n  \"fsr4_installed\": {},\n  \"low_power_mode\": {},\n  \"chromium_gpu_helpers\": {}\n}}",
             host.summary(),
             host.gpu_family,
             host.ram_gb,
@@ -629,7 +609,6 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
             sdk.is_some(),
             rt_exe.is_file(),
             mingw.is_some(),
-            msc.is_some(),
             bridge_so.is_file(),
             bridge_dll.is_file(),
             host.fsr4_installed,
@@ -661,10 +640,7 @@ fn run_doctor(repo_root: &Path, as_json: bool) -> Result<()> {
             .unwrap_or_else(|| "MISSING (run ./setup.sh)".to_owned())
     );
     println!(
-        "  msc library:     {}",
-        msc.as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "MISSING (install Apple Metal Shader Converter)".to_owned())
+        "  shaders:         Direct-AIR 2.7 (built-in, no MSC required)"
     );
     println!(
         "  arm64ec runtime: {}",
@@ -876,7 +852,6 @@ fn main() -> Result<ExitCode> {
             }
             let prefix = find_wine_prefix(&repo_root, resolved.host.runtime);
             let wine = find_arm64_wine(&repo_root);
-            let msc_lib = find_msc_lib(&repo_root);
             let rt_exe = repo_root.join("target/arm64ec-pc-windows-msvc/release/hayt-rt.exe");
             let bridge_override = std::env::var("BRIDGE_DIR").ok();
             let (bridge_dir, is_fsr4) =
@@ -900,13 +875,6 @@ fn main() -> Result<ExitCode> {
                     bridge_dir.display(),
                     if bridge_needs_rebuild(&repo_root, &bridge_dir) { "would build" } else { "fresh" },
                     if is_fsr4 { ", fsr4" } else { "" }
-                );
-                println!(
-                    "msc_lib:    {}",
-                    msc_lib
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "<unset>".to_owned())
                 );
                 println!("wine_exe:   {wine_exe}");
                 println!("flags:      run --execute --console {}", resolved.get("HAYT_CONSOLE"));
@@ -971,11 +939,6 @@ fn main() -> Result<ExitCode> {
             if cache_dir.starts_with('/') {
                 cmd.env("HAYT_CACHE_DIR", to_wine_path(Path::new(cache_dir)));
             }
-            if resolved.get("HAYT_MSC_LIB").is_empty()
-                && let Some(msc) = &msc_lib
-            {
-                cmd.env("HAYT_MSC_LIB", msc);
-            }
             if let Some(saves_dir) = prepare_saves_folder(&repo_root, &resolved) {
                 let wine_saves = to_wine_path(&saves_dir);
                 cmd.env("HAYT_DATA_DIR", &wine_saves);
@@ -1030,14 +993,13 @@ fn main() -> Result<ExitCode> {
                 exe.clone()
             };
             let host_rt = repo_root.join("target/release/hayt-rt");
-            let msc_lib = find_msc_lib(&repo_root);
             let bridge_override = std::env::var("BRIDGE_DIR").ok();
             let (bridge_dir, is_fsr4) =
                 select_bridge_dir(&repo_root, &resolved, bridge_override.as_deref());
             let dylib = bridge_dir.join("arm64-unix/hayt_metal.dylib");
             if dry_run {
                 println!(
-                    "prewarm: binary={} mode={} exe={} target={} profile={} force={} compute_only={} dylib={} msc_lib={}",
+                    "prewarm: binary={} mode={} exe={} target={} profile={} force={} compute_only={} dylib={}",
                     host_rt.display(),
                     mode,
                     exe.display(),
@@ -1046,10 +1008,6 @@ fn main() -> Result<ExitCode> {
                     force,
                     compute_only,
                     dylib.display(),
-                    msc_lib
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "<missing>".to_owned())
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -1065,11 +1023,6 @@ fn main() -> Result<ExitCode> {
                 .env("HAYT_METAL_DYLIB", &dylib)
                 .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
-            if resolved.get("HAYT_MSC_LIB").is_empty()
-                && let Some(msc) = &msc_lib
-            {
-                cmd.env("HAYT_MSC_LIB", msc);
-            }
             let status = cmd.status().context("running native offline prewarm")?;
             Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
         }

@@ -6,7 +6,7 @@ Hayt runs natively on Apple Silicon via **ARM64 Wine 12 + ARM64EC** (Apple `Cros
 
 ## Key Architecture Highlights
 
-- **ARM64-Only Native Pipeline:** No Rosetta 2 or x86_64 Wine shim layers. Native `arm64` Metal bridge (`bridge/metal/`), native ARM64 Wine 12 host, and `arm64ec-pc-windows-msvc` runtime (`hayt-rt.exe`).
+- **ARM64-Only Native Pipeline:** No Rosetta 2, x86_64 Wine shim layers, or external Apple Metal Shader Converter (`libmetalirconverter.dylib`) dependency. Built-in Direct-AIR 2.7 (`MTLB`) compilation, native `arm64` Metal bridge (`bridge/metal/`), native ARM64 Wine 12 host, and `arm64ec-pc-windows-msvc` runtime (`hayt-rt.exe`).
 - **Unified Typed Configuration (`crates/hayt-core/src/run_config.rs`):**
   - 5-layer linear precedence (`Built-in Defaults → Declarative Profile → Hardware Policy → F10 settings.ini → Explicit CLI / Env Overrides`).
   - Deterministic `HardwarePolicy` covering Apple GPU families 7–10, 16 GB–64 GB+ unified memory tiers, and macOS 15/26/27+ safety clamps.

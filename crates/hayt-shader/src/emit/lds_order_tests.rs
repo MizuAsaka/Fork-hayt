@@ -58,6 +58,8 @@ const ORDER: Mac = Mac {
     air_direct: false,
     air_bounds_check: false,
     native_atomics: false,
+    dual_source: false,
+    fused_geom: None,
     reflection_limit: None,
     no_read_marks: false,
     no_write_marks: false,

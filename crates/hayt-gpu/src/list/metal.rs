@@ -2181,8 +2181,9 @@ impl Recording {
             let stage = match p.stages[i].1 {
                 Visibility::Pixel => RenderStage::Fragment,
                 Visibility::Mesh => RenderStage::Mesh,
-                // The converter's geometry emulation runs the vertex
-                // program as an object program.
+                // Geometry emulation runs the vertex program as an object
+                // program (or mesh directly when fused under Direct-AIR).
+                _ if p.fused_geom && plain.is_none() => RenderStage::Mesh,
                 _ if p.geometry.is_some() && plain.is_none() => RenderStage::Object,
                 _ => RenderStage::Vertex,
             };

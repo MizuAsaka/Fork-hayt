@@ -15,7 +15,6 @@ exe="$PWD/target/x86_64-pc-windows-gnullvm/release/hayt.exe"
 export WINEPREFIX=${WINEPREFIX:-"$PWD/target/wineprefix-play"} WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b" ROSETTA_ADVERTISE_AVX=1
 export HAYT_GPU=metal WINEDLLPATH="$PWD/target/metal" HAYT_METAL_DLL="Z:$PWD/target/metal/x86_64-windows/hayt_metal.dll"
-export HAYT_MSC_LIB=${HAYT_MSC_LIB:-"$PWD/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"}
 # Exercise the Wine path handed to the bridge by Hayt. Either cache
 # environment override would mask a missing default Metal directory.
 unset HAYT_CACHE_DIR HAYT_METAL_CACHE

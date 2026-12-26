@@ -5,8 +5,6 @@ private struct Prerequisites: Sendable {
     let brew: Bool
     let metal: Bool
     let freeGB: Int?
-    let mscArm64: Bool
-    let mscInstaller: URL?
     let autoLoader: URL?
     let signingMatch: String?
     let udid: String?
@@ -45,16 +43,6 @@ private struct Prerequisites: Sendable {
                 let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return d0 > d1
             }
-        let mscCandidates = [Settings.arm64MscLib] + Settings.crossOverPreviewMscPaths
-        let mscArm64 = mscCandidates.contains { url in
-            FileManager.default.fileExists(atPath: url.path)
-                && (output("/usr/bin/file", [url.path])?.contains("arm64") == true)
-        }
-        let mscInstaller = dlFiles.first { url in
-            let n = url.lastPathComponent.lowercased()
-            return n.contains("metal") && n.contains("shader") && n.contains("converter")
-                && (n.hasSuffix(".pkg") || n.hasSuffix(".dmg"))
-        }
         let cfgLoader = home.appendingPathComponent(".config/hayt-macos/wine.app")
         var isDir: ObjCBool = false
         let autoLoader: URL? = (FileManager.default.fileExists(atPath: cfgLoader.path, isDirectory: &isDir) && isDir.boolValue)
@@ -165,7 +153,7 @@ private struct Prerequisites: Sendable {
                     brew: Settings.baseEnvironment["PATH"]!.split(separator: ":").contains {
                         fm.isExecutableFile(atPath: String($0) + "/brew")
                     }, metal: succeeds("/usr/bin/xcrun", ["-f", "metal"]), freeGB: bytes.map { $0 >> 30 },
-                    mscArm64: mscArm64, mscInstaller: mscInstaller, autoLoader: autoLoader,
+                    autoLoader: autoLoader,
                     signingMatch: signingMatch, udid: udid, autoGptk: autoGptk)
     }
 }
@@ -273,17 +261,7 @@ struct SetupGuide: View {
                     if !info.brew { Link("Install Homebrew, then check again ↗", destination: URL(string: "https://brew.sh/")!) }
                     if let gb = info.freeGB { row("\(gb) GB available on this disk (20 GB needed)", space) }
                     Divider()
-                    row("Apple Metal Shader Converter (arm64)", info.mscArm64)
-                    if !info.mscArm64 {
-                        Text("D3DMetal’s converter is x86_64-only. Install Apple’s standalone Metal Shader Converter (.pkg asks for your macOS password to install /usr/local/lib/libmetalirconverter.dylib), then click Check again.")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Link("Download from Apple ↗", destination: URL(string: "https://developer.apple.com/metal/shader-converter/")!)
-                            if let pkg = info.mscInstaller {
-                                Button("Open \(pkg.lastPathComponent)") { NSWorkspace.shared.open(pkg) }
-                            }
-                        }
-                    }
+                    row("Shaders: Direct-AIR 2.7 (built-in, no Metal Shader Converter needed)", true)
                     Divider()
                     if let loader {
                         if loaderCheck?.url != loader {
@@ -330,7 +308,7 @@ struct SetupGuide: View {
                     HStack {
                         Button("Install Native ARM64 Wine") { confirmARM64 = true }
                             .buttonStyle(.borderedProminent)
-                            .disabled(s.running || !info.tools || !info.brew || !space || !info.mscArm64 || !hasSigning)
+                            .disabled(s.running || !info.tools || !info.brew || !space || !hasSigning)
                         Button("Skip for now") { arm64Skipped = true }
                     }
                 } else {

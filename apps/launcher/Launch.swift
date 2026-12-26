@@ -770,7 +770,7 @@ struct Settings: Codable {
             let isBridge = dir.lastPathComponent == "metal"
             for file in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
                 let input = isBridge
-                    ? file.hasSuffix(".h") || file == "msc-worker.c" || (file.hasPrefix("dualsense") && file.hasSuffix(".m"))
+                    ? file.hasSuffix(".h") || (file.hasPrefix("dualsense") && file.hasSuffix(".m"))
                     : file.hasSuffix("capture.h")
                 if input, let changed = modified(dir.appendingPathComponent(file)), changed > built { return false }
             }
@@ -806,20 +806,11 @@ struct Settings: Codable {
     static let arm64Cache = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Caches/hayt-macos-arm64")
 
-    /// Standalone universal Apple Metal Shader Converter required by native arm64 Wine.
-    static let arm64MscLib = URL(fileURLWithPath: "/usr/local/lib/libmetalirconverter.dylib")
-
-    /// Local CrossOver Preview installations whose GPTK 4.0 beta 4+ bundle includes a fat arm64 Metal Shader Converter.
+    /// Local CrossOver Preview installations whose GPTK 4.0 beta 4+ bundle includes a signed wine.app loader.
     static let crossOverPreviewApps: [URL] = [
         URL(fileURLWithPath: "/Applications/CrossOver Preview.app"),
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications/CrossOver Preview.app"),
     ]
-
-    static var crossOverPreviewMscPaths: [URL] {
-        crossOverPreviewApps.map {
-            $0.appendingPathComponent("Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib")
-        }
-    }
 
     static var crossOverPreviewLoaders: [URL] {
         crossOverPreviewApps.map {
@@ -846,11 +837,9 @@ struct Settings: Codable {
     }
 
     /// Whether Native ARM64 Wine and its ARM64 Metal bridge are ready and up to date.
-    static func arm64Installed(root: URL, cache: URL = arm64Cache, msc: URL = arm64MscLib) -> Bool {
+    static func arm64Installed(root: URL, cache: URL = arm64Cache) -> Bool {
         let fm = FileManager.default
-        let hasMsc = fm.fileExists(atPath: msc.path)
-            || (msc == arm64MscLib && crossOverPreviewMscPaths.contains { fm.fileExists(atPath: $0.path) })
-        guard arm64WineDir(root: root, cache: cache) != nil, hasMsc else { return false }
+        guard arm64WineDir(root: root, cache: cache) != nil else { return false }
         let dll = root.appendingPathComponent("target/metal-arm64/aarch64-windows/hayt_metal.dll")
         let so = root.appendingPathComponent("target/metal-arm64/aarch64-unix/hayt_metal.so")
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }

@@ -66,7 +66,10 @@ impl<'a> LowerCtx<'a> {
                     (2, 0) => "air.simd_min.s.i32",
                     (3, 1) => "air.simd_max.u.i32",
                     (3, 0) => "air.simd_max.s.i32",
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("wave_op:{fname}:op={op_k}:sop={sop}"));
+                        return None;
+                    }
                 };
                 let fn_id = self.air.declare_fn(air_name, self.i32_ty, vec![self.i32_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![a0] })))
@@ -78,7 +81,10 @@ impl<'a> LowerCtx<'a> {
                     0 => "air.simd_sum.f32",
                     2 => "air.simd_min.f32",
                     3 => "air.simd_max.f32",
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("wave_op:{fname}:op={op_k}"));
+                        return None;
+                    }
                 };
                 let fn_id = self.air.declare_fn(air_name, self.f32_ty, vec![self.f32_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.f32_ty, AirOp::Call { func: fn_id, args: vec![a0] })))
@@ -91,7 +97,10 @@ impl<'a> LowerCtx<'a> {
                     0 => "air.simd_and.u.i32",
                     1 => "air.simd_or.u.i32",
                     2 => "air.simd_xor.u.i32",
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("wave_bit:{fname}:op={op_k}"));
+                        return None;
+                    }
                 };
                 let fn_id = self.air.declare_fn(air_name, self.i32_ty, vec![self.i32_ty], 2);
                 Some(MappedVal::Val(self.air.emit(ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![a0] })))
@@ -101,6 +110,7 @@ impl<'a> LowerCtx<'a> {
                 let a0 = self.val_of(*args.get(1)?)?;
                 let op_k = self.const_u32(*args.get(2)?)?;
                 if op_k != 0 {
+                    super::super::set_why(format!("wave_prefix:{fname}:op={op_k}"));
                     return None;
                 }
                 let fn_id = self.air.declare_fn("air.simd_prefix_exclusive_sum.u.i32", self.i32_ty, vec![self.i32_ty], 2);
@@ -110,6 +120,7 @@ impl<'a> LowerCtx<'a> {
                 let a0 = self.val_of(*args.get(1)?)?;
                 let op_k = self.const_u32(*args.get(2)?)?;
                 if op_k != 0 {
+                    super::super::set_why(format!("wave_prefix:{fname}:op={op_k}"));
                     return None;
                 }
                 let fn_id = self.air.declare_fn("air.simd_prefix_exclusive_sum.f32", self.f32_ty, vec![self.f32_ty], 2);
@@ -136,7 +147,10 @@ impl<'a> LowerCtx<'a> {
                     0 => 1i16,
                     1 => 2i16,
                     2 => 3i16,
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("quad_op:{fname}:kind={kind}"));
+                        return None;
+                    }
                 };
                 let mask_v: AirV = self.air.c_i16(mask);
                 let fn_id = self.air.declare_fn("air.quad_shuffle_xor.u.i32", self.i32_ty, vec![self.i32_ty, self.i16_ty], 2);

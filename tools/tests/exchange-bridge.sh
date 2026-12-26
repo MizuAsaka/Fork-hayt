@@ -4,7 +4,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cache=${1:?Expected the verified HairOnly VSH2}
 work=$(mktemp -d "${TMPDIR:-/tmp}/exchange-test.XXXXXX")
 trap 'rm -f "$work"/{check,original,output,uniform}; rmdir "$work"' EXIT
-export HAYT_MSC_LIB="${HAYT_MSC_LIB:-$root/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib}"
 export HAYT_EXCHANGE_28=1 HAYT_METAL_NO_CACHE=1
 bridge="$root/target/metal/x86_64-unix/hayt_metal.so"
 test "$(shasum -a 256 < "$cache" | cut -d' ' -f1)" = e073d4e55f0ea3d7a8878c3fabcad3ca1f5f5a3ab4b5b92d38c2a242213100ce

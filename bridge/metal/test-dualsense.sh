@@ -10,7 +10,6 @@ if [ "${1:-}" = --wine ]; then
     sh tools/macos/build-metal-bridge.sh "$out" "${WINDOWS_CC:-/opt/homebrew/bin/x86_64-w64-mingw32-gcc}" --test-dualsense
     export HAYT_GPU=metal WINEDLLPATH="$PWD/$out"
     export HAYT_METAL_DLL="Z:$(printf '%s' "$WINEDLLPATH/x86_64-windows/hayt_metal.dll" | tr / '\\')"
-    export HAYT_MSC_LIB="${HAYT_MSC_LIB:-$PWD/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib}"
     export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b"
     test_name=dualsense::tests::scripted_pad_over_wine
     # A misspelled or renamed filter would otherwise succeed with zero tests.

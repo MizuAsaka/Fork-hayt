@@ -777,6 +777,14 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
     } else {
         key
     };
+    let key = if options.dual_source {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"dual source");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     let key = if let Some(limit) = options.reflection_limit {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&key);
@@ -903,6 +911,7 @@ pub(crate) fn runtime_options() -> hayt_shader::emit::Options {
         air_direct: crate::mac_switches::air_direct(),
         air_bounds_check: crate::mac_switches::air_bounds_check(),
         native_atomics: crate::mac_switches::native_atomics(),
+        dual_source: false,
         reflection_limit: None,
         // mac (prep115): `HAYT_READ_MARKS`, `HAYT_WRITE_MARKS`.
         no_read_marks: crate::marks::read_marks() == crate::marks::ReadMarks::Off,
@@ -1002,6 +1011,14 @@ pub(crate) fn host_shader_with(
 ) -> (Result<HostShader, String>, bool) {
     let edits = code_edits(container);
     let mut options = options;
+    let hash16 = blake3::hash(container).to_hex()[..16].to_owned();
+    if options.air_direct
+        && !options.air_bounds_check
+        && crate::mac_switches::air_bounds_for(&hash16)
+    {
+        options.air_bounds_check = true;
+        tracing::info!(hash = %hash16, "selective Direct-AIR buffer bounds check enabled");
+    }
     // One program at a time, if the switch lists hashes (mac).
     options.uav_size_level0 = crate::mac_switches::uav_size_level0_for(container);
     // A program's walks as host ray queries (mac): not a replaced program's, and one program at
@@ -2076,21 +2093,24 @@ mod tests {
     }
 
     /// The key's parts: a change to any of them (the translator's sources,
-    /// this file's encoding, the loop limit, the host's wave width) makes
-    /// another key, so no entry written before it is read.
+    /// the format version, shader options, the loop limit, the host's wave width)
+    /// makes another key, so no entry written before it is read.
     #[test]
     fn the_key_covers_translator_encoding_and_settings() {
-        let k = key("0123456789abcdef", b"encoding", 1 << 20, false);
-        assert_eq!(k, key("0123456789abcdef", b"encoding", 1 << 20, false));
-        assert_ne!(k, key("0123456789abcdee", b"encoding", 1 << 20, false));
-        assert_ne!(k, key("0123456789abcdef", b"encoding.", 1 << 20, false));
-        assert_ne!(k, key("0123456789abcdef", b"encoding", 1 << 19, false));
-        assert_ne!(k, key("0123456789abcdef", b"encoding", 1 << 20, true));
+        let k = key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION, 0, 1 << 20, false);
+        assert_eq!(k, key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION, 0, 1 << 20, false));
+        assert_ne!(k, key("0123456789abcdee", SHADER_CACHE_FORMAT_VERSION, 0, 1 << 20, false));
+        assert_ne!(k, key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION + 1, 0, 1 << 20, false));
+        assert_ne!(k, key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION, 1, 1 << 20, false));
+        assert_ne!(k, key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION, 0, 1 << 19, false));
+        assert_ne!(k, key("0123456789abcdef", SHADER_CACHE_FORMAT_VERSION, 0, 1 << 20, true));
+        let shader_opts = hayt_core::run_config::resolve_from_process(None).shader_option_bitmask();
         assert_eq!(
             *build(),
             key(
                 hayt_shader::SOURCE_HASH,
-                ENCODING,
+                SHADER_CACHE_FORMAT_VERSION,
+                shader_opts,
                 hayt_shader::emit::loop_limit(),
                 host_wave32()
             )
@@ -2112,12 +2132,6 @@ mod tests {
         assert_eq!(
             options_key(&k, false, [false; 2], false, true, [false, false]),
             *narrow.finalize().as_bytes()
-        );
-        // The encoding part is this file as built.
-        assert!(
-            std::str::from_utf8(ENCODING)
-                .unwrap()
-                .contains("fn encode(translation: &Result<HostShader, String>)")
         );
     }
 

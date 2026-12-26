@@ -5,9 +5,12 @@
 # 2. Adjacent K_PASS merge (direct + across non-render->render scoped K_BARRIER)
 #    proves tbdr merged > 0 with exact pixel outputs; render->render barrier
 #    prevents merging and preserves sampled Pass A contents.
-# 3. Indirect-compute clamp lookahead across a scoped WAR (vis_dev=0) barrier
-#    proves tbdr clamp_merged > 0 with exact atomic tallies.
-# 4. Verifies -DHAYT_HAVE_MTL4=0 still compiles cleanly.
+# 3. Indirect-compute clamp lookahead stops at K_BARRIER and never skips
+#    the pre-clamp Dispatch->Dispatch barrier (proves clamp_merged == 0,
+#    preclamp_skip == 0, and exact atomic tallies).
+# 4. K_COPY between K_END_PASS and K_DISCARD blocks StoreActionDontCare so the
+#    copied target retains its rendered pixels.
+# 5. Verifies -DHAYT_HAVE_MTL4=0 still compiles cleanly.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -45,7 +48,7 @@ HDR
         "$ROOT"/bridge/metal/heap-pools.h
     cat <<'OBJC'
 enum {
-    K_DISPATCH = 1, K_BARRIER = 2, K_PASS = 5, K_END_PASS = 6,
+    K_DISPATCH = 1, K_BARRIER = 2, K_COPY = 3, K_PASS = 5, K_END_PASS = 6,
     K_RENDER_PIPELINE = 7, K_VIEWPORTS = 9, K_SCISSORS = 10,
     K_DRAW = 14, K_DOWNLOAD = 18, K_INDIRECT = 21, K_DISCARD = 46
 };
@@ -185,6 +188,13 @@ int main(int argc, char **argv) {
         put(K_DISPATCH, (u64[]){ (u64)(uintptr_t)(__bridge void *)cps_read, 0, 0, keep(&ra, sizeof(ra)), sizeof(ra), 1, 1, 1, 1, 1, 1 }, 11);
         put_discard_all(t1.handle);
 
+        // Test 1B: Pass(clear green) -> K_COPY -> K_DISCARD => Store MUST be kept (copy sees green)!
+        put_pass(t1.handle, 1 /*Clear*/, 0 /*Store*/, 0, 1, 0, 1, 16, 16);
+        put_end_pass();
+        put_barrier_scoped(8ull | 32ull | (1ull << 8));
+        put(K_COPY, (u64[]){ b_read.handle, 512, b_sum.handle, 512, 16 }, 5);
+        put_discard_all(t1.handle);
+
         // Test 2: Adjacent K_PASS merge (direct + across dispatch->dispatch scoped barrier) preserving left=blue, right=red.
         put_pass(t2.handle, 1 /*Clear*/, 0 /*Store*/, 0, 0, 0, 1, 16, 16);
         put_vp_sc(0, 0, 8, 16);
@@ -278,7 +288,8 @@ if grep -qE 'validation|ASSERTION|MTL4CommandQueueError|mtl4 .* failed' "$TMP/lo
     echo "mtl4-tbdr-polish.sh: validation or Metal 4 error detected" >&2
     exit 1
 fi
-grep -q 'tbdr: dc_color [1-9]' "$TMP/log" || { echo "expected tbdr dc_color >= 1" >&2; exit 1; }
+grep -q 'tbdr: dc_color 1 ' "$TMP/log" || { echo "expected tbdr dc_color == 1 (K_COPY blocks DontCare)" >&2; exit 1; }
 grep -q 'merged [1-9]' "$TMP/log" || { echo "expected tbdr pass merged >= 1" >&2; exit 1; }
-grep -q 'clamp_merged [1-9]' "$TMP/log" || { echo "expected tbdr clamp_merged >= 1" >&2; exit 1; }
-echo "mtl4-tbdr-polish.sh: PASS (dc_color, merged, clamp_merged verified under MTL_DEBUG_LAYER=1)"
+grep -q 'clamp_merged 0 ' "$TMP/log" || { echo "expected tbdr clamp_merged == 0 (K_BARRIER stops lookahead)" >&2; exit 1; }
+grep -q 'preclamp_skip 0 ' "$TMP/log" || { echo "expected tbdr preclamp_skip == 0 (pre-clamp barrier always emitted)" >&2; exit 1; }
+echo "mtl4-tbdr-polish.sh: PASS (dc_color, merged, clamp_merged=0, preclamp_skip=0 verified under MTL_DEBUG_LAYER=1)"

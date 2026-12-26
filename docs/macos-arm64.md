@@ -9,7 +9,7 @@ Hayt is an **ARM64-only** native compatibility layer for Apple Silicon Macs (M1�
 | Guest runtime | `target/arm64ec-pc-windows-msvc/release/hayt-rt.exe` |
 | Host CLI | `target/release/hayt` (`hayt run`, `hayt config`, `hayt prewarm`, `hayt doctor`) |
 | Metal bridge | `target/metal-arm64/aarch64-unix/hayt_metal.so` + `aarch64-windows/hayt_metal.dll` |
-| Metal Shader Converter | Standalone Apple MSC (`/usr/local/lib/libmetalirconverter.dylib`, universal `arm64`) |
+| Shader backend | Built-in Direct-AIR 2.7 (`MTLB`, no Apple Metal Shader Converter required) |
 
 ---
 
@@ -29,17 +29,16 @@ Whenever an Apple sign-in step is missing, the script stops with exact numbered 
 
 ### What Apple requires you to download yourself
 
-1. **Standalone Apple Metal Shader Converter (universal `arm64`)**
-   - Open [developer.apple.com/metal/shader-converter/](https://developer.apple.com/metal/shader-converter/), sign in with any Apple account, download the macOS installer, and double-click it so `/usr/local/lib/libmetalirconverter.dylib` is installed.
-   - *(D3DMetal 3.x / `apple_gptk3`'s bundled `libmetalirconverter.dylib` is `x86_64`-only and cannot load inside a native `arm64` process. If you have **CrossOver Preview** installed in `/Applications` or `~/Applications`, `setup-arm64.sh`, `repro-native.sh`, and `Hayt.app` automatically detect its fat `x86_64`+`arm64` copy under `lib/apple_gptk/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib` when `/usr/local/lib/libmetalirconverter.dylib` is absent.)*
-2. **Signed ~70 KB `wine.app` loader** *(macOS 27 AMFI requires `com.apple.developer.cross-architecture-support` on the `wine.app` process stub — none of Hayt's Wine 12 patches touch `loader/main.c`, so only this tiny stub needs an Apple signature)*:
+No Apple Metal Shader Converter or GPTK `.dmg` is required to compile shaders — Hayt ships a built-in Direct-AIR 2.7 (`MTLB`) backend.
+
+1. **Signed ~70 KB `wine.app` loader** *(macOS 27 AMFI requires `com.apple.developer.cross-architecture-support` on the `wine.app` process stub — none of Hayt's Wine 12 patches touch `loader/main.c`, so only this tiny stub needs an Apple signature)*:
    - **Default — nothing to sign:** when you give no loader or profile of your own, `setup-arm64.sh` runs `tools/macos/fetch-arm64-loader.sh`. It reads a Developer ID signed and notarized `wine.app` (about 4 MB) out of a public Wine release by HTTP range requests, checks every file against pinned checksums and the bundle against its signature and signing team, and keeps it in `~/Library/Caches/hayt-macos-arm64/loader`. `HAYT_ARM64_LOADER_FETCH=0` skips the download. That loader is linked against the macOS 12 SDK and keeps the first 4 GB reserved; `wine-ntdll-macos-arm64-x18-legacy.patch` makes the Wine built here allow for both. Measured on Apple family 10 only (24 GB M5 Pro, macOS 27.2.1, 19 Dec 2026: FSR 4, hardware rays, 9 minutes played, 0 GPU errors); families 7 to 9 (M1 to M4) are not measured. If that release or its signing certificate is withdrawn, use one of the options below.
    - **Option A — Drop-in pre-signed / notarized `wine.app` (no \$99/yr Apple Developer account needed):**
      If you have a notarized ARM64 `wine.app` loader (e.g. from a companion release `wine-arm64-loader.zip`, a local **CrossOver Preview** install's `lib/wine/aarch64-unix/wine.app` — auto-detected by `setup-arm64.sh` and `Hayt.app` — or an existing signed Wine 12 / Hadron install), either place it at `~/.config/hayt-macos/wine.app`, drop `wine-arm64-loader.zip` in `~/Downloads`, or pass it directly:
      ```sh
      WINE_SIGNED_LOADER="/path/to/wine.app" tools/macos/setup-arm64.sh
      ```
-     `build-wine-arm64.sh` still compiles all of Wine 12 + Hayt's Wine 12 patches + FEX from source, validates the loader's signature and entitlements, and swaps it into `target/wine-arm64/lib/wine/aarch64-unix/wine.app` with `ditto` (preserving its signature). Because a notarized loader with `disable-library-validation` loads locally built `ntdll.so`, `hayt_metal.so`, `libarm64ecfex.so`, `/usr/local/lib/libmetalirconverter.dylib`, and `libcrossarchitecture.so`, it never needs re-notarization when Hayt updates its patches.
+     `build-wine-arm64.sh` still compiles all of Wine 12 + Hayt's Wine 12 patches + FEX from source, validates the loader's signature and entitlements, and swaps it into `target/wine-arm64/lib/wine/aarch64-unix/wine.app` with `ditto` (preserving its signature). Because a notarized loader with `disable-library-validation` loads locally built `ntdll.so`, `hayt_metal.so`, `libarm64ecfex.so`, and `libcrossarchitecture.so`, it never needs re-notarization when Hayt updates its patches.
    - **Xcode signed in to a paid Apple Developer team (no website steps), with `HAYT_AUTO_PROVISION=1`:**
      It registers an App ID and this Mac on your team, so it runs only when asked for. With `HAYT_AUTO_PROVISION=1` and no loader or profile found, `setup-arm64.sh` runs `tools/macos/provision-arm64-loader.sh`. It picks a paid team that is signed in to **Xcode → Settings → Accounts** and has an Apple Development certificate in the Keychain, and has `xcodebuild -allowProvisioningUpdates -allowProvisioningDeviceRegistration` register this Mac, the App ID `dev.hayt.wine.<team id>` with Cross-Architecture Support and a development profile, saved to `~/.config/hayt-macos/`. The team ID makes the App ID unique to each team, and the same on every run, so running setup again reuses it. `WINE_TEAM_ID` picks a team when several qualify, `WINE_BUNDLE_ID` sets an App ID of your own, and `HAYT_AUTO_PROVISION=0` turns this off. Free (Personal) teams cannot get the entitlement.
    - **Option B — Self-sign with your own Apple Developer account:**
@@ -85,15 +84,14 @@ HAYT_WINE_ARM64=1 tools/macos/test-wine.sh -p hayt-gpu --lib
 
 ### Sharing caches with an existing Rosetta prefix
 
-By default, Hayt stores its shader translation cache (`shaders/`), `early-pipelines.txt`, and Metal pipeline archive (`metal/`) under `%LOCALAPPDATA%\hayt\cache` inside `WINEPREFIX`. In addition, the Metal bridge buckets compiled IR and `MTLBinaryArchive` batches under `metal-cache-v2-f<gpu_family>-c<converter_id>` keyed on `HAYT_MSC_LIB`'s file size and mtime (Rosetta defaults to CrossOver's `x86_64`-only copy while ARM64 defaults to `/usr/local/lib/libmetalirconverter.dylib`).
+By default, Hayt stores its shader translation cache (`shaders/`), `early-pipelines.txt`, and Metal pipeline archive (`metal/`) under `%LOCALAPPDATA%\hayt\cache` inside `WINEPREFIX`. With the built-in Direct-AIR 2.7 backend, the Metal bridge buckets compiled `MTL4Archive` / `MTLBinaryArchive` batches under a stable Direct-AIR tag keyed on GPU family (no external converter library required).
 
-- **Automatic APFS seeding (`setup-arm64.sh`):** When `setup-arm64.sh` initializes a fresh ARM64 prefix and finds an existing Rosetta cache under `target/wineprefix-play`, it automatically clones `shaders/`, `early-pipelines.txt`, and `metal/` via APFS copy-on-write (`cp -cR`, zero extra disk space; set `HAYT_ARM64_SEED_CACHE=0` to skip). Re-running `setup-arm64.sh` leaves an already-populated ARM64 cache untouched and merges only new `early-pipelines.txt` lines from Rosetta.
-- **Prewarm ARM64 Metal archives from the seeded list:** run `HAYT_WINE_ARM64=1 tools/macos/hayt.sh prebuild` (or **System → Prepare recent pipelines** in `Hayt.app`).
-- **Live sharing across Rosetta and ARM64:** point `HAYT_CACHE_DIR` at a shared folder **outside the repository** (Hayt's asset policy rejects cache paths inside the checkout; `hayt.sh` automatically converts POSIX paths to Wine `Z:\...` paths for `hayt.exe`, and `build-metal-bridge.sh` reads `Z:\...` natively), and point both runtimes at the same universal (`x86_64`+`arm64`) `HAYT_MSC_LIB` to share `MTLBinaryArchive` batches too:
+- **Automatic APFS seeding (`setup-arm64.sh`):** When `setup-arm64.sh` initializes a fresh ARM64 prefix and finds an existing cache under `target/wineprefix-play`, it automatically clones `shaders/`, `early-pipelines.txt`, and `metal/` via APFS copy-on-write (`cp -cR`, zero extra disk space; set `HAYT_ARM64_SEED_CACHE=0` to skip).
+- **Prewarm ARM64 Metal archives:** run `hayt prewarm --profile seriesx-1440p-rt "/path/to/<title executable>.exe"` (or **System → Prepare recent pipelines** in `Hayt.app`).
+- **Shared cache folder:** point `HAYT_CACHE_DIR` at a folder **outside the repository** (Hayt's asset policy rejects cache paths inside the checkout; `hayt` automatically converts POSIX paths to Wine `Z:\...` paths for `hayt-rt.exe`):
   ```sh
   HAYT_WINE_ARM64=1 \
   HAYT_CACHE_DIR="$HOME/Library/Caches/hayt-shared-cache" \
-  HAYT_MSC_LIB=/usr/local/lib/libmetalirconverter.dylib \
     tools/macos/repro-native.sh "/path/to/<title executable>.exe"
   ```
 
@@ -132,7 +130,6 @@ When staging GPTK 4.0 beta 4 manually (preserving Apple code signatures with `di
 | `HAYT_BRIDGE_ARCH` | `arm64` or `x86_64` for `tools/macos/build-metal-bridge.sh` (auto-selected in `repro-native.sh`) |
 | `HAYT_ARM64EC_SDK` | Override cached ARM64EC SDK path (default `~/Library/Caches/hayt-macos-arm64/arm64ec-sdk`) |
 | `HAYT_LLVM_MINGW` | Override `llvm-mingw` root (default `target/llvm-mingw`) |
-| `HAYT_MSC_LIB` | Override Metal Shader Converter dylib (defaults to `/usr/local/lib/libmetalirconverter.dylib` on ARM64) |
 | `WINE_SIGNED_LOADER` | Path to a pre-signed/notarized ARM64 `wine.app` (or `.zip` containing `wine.app`) used by `setup-arm64.sh` and `build-wine-arm64.sh` without requiring a local Apple Developer account |
 | `HAYT_ARM64_LOADER_FETCH=0` | Do not download the signed `wine.app` loader in `setup-arm64.sh` (`HAYT_ARM64_LOADER_URL` names another release archive that holds the same loader) |
 | `HAYT_AUTO_PROVISION=1` | Let `setup-arm64.sh` create a provisioning profile with `xcodebuild -allowProvisioningUpdates` when no loader or profile is found; it registers an App ID and this Mac on your paid team (`WINE_TEAM_ID` and `WINE_BUNDLE_ID` choose the team and App ID used by `provision-arm64-loader.sh`). Off unless set |
@@ -140,7 +137,7 @@ When staging GPTK 4.0 beta 4 manually (preserving Apple code signatures with `di
 | `HAYT_AUDIO_CUSHION_MS` | `20` under `HAYT_WINE_ARM64=1` (set by `play-main-mac.sh`): a 20 ms reserve in front of CoreAudio for the title's output stream. `0` turns it off |
 | `LMISXH_AKMOCL_EFLAGS=0` | Auto-set for ARM64 Wine (required by FEX-darwin on upstream Wine 12) |
 | `FEX_MULTIBLOCK=1`, `FEX_DISKCACHE=1`, `FEX_DISABLEL2CACHE=1`, `FEX_DISKCACHEMAXFILESIZE=4294967296` | Auto-set for ARM64 Wine; disabling FEX's L2 cache prevents 2,048-page cap thrashing on large executables |
-| `HAYT_CACHE_DIR` | Override `%LOCALAPPDATA%\hayt\cache` (must be outside the repository; `hayt.sh` normalizes POSIX paths to `Z:\...`) to share the arch-independent DXIL shader cache (and, with a matching fat `HAYT_MSC_LIB`, the `metal-cache-v2-*` pipeline archive) across Rosetta and ARM64 prefixes |
+| `HAYT_CACHE_DIR` | Override `%LOCALAPPDATA%\hayt\cache` (must be outside the repository; `hayt` normalizes POSIX paths to `Z:\...`) |
 | `HAYT_ARM64_SEED_CACHE=0` | Skip automatic APFS copy-on-write seeding of a fresh ARM64 prefix cache from `target/wineprefix-play` in `setup-arm64.sh` |
 
 ### Wine 12, FEX, and ARM64 Metal notes

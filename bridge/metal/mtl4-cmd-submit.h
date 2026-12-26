@@ -106,13 +106,10 @@ static int mtl4_barrier_allows_pass_merge(u64 l, const u64 *bo)
 
 static int mtl4_clamp_scan_skippable(const u64 *w, u64 si, u64 sl, u64 skind, int compute_lookahead)
 {
+    (void)w; (void)si; (void)sl;
     if (skind == K_DISPATCH) return 1;
     if (!compute_lookahead) return 0;
     if (skind == K_DISCARD) return 1;
-    if (skind == K_BARRIER && sl == 2) {
-        u64 bf = w[si + 1];
-        return !(bf & (1ULL << 9)) && (!(bf & 16ULL) || !(bf & (1ULL << 8)));
-    }
     return 0;
 }
 
@@ -158,9 +155,7 @@ static uint32_t mtl4_lookahead_pass_store(const u64 *o, const u64 *w, u64 from_a
         u64 h = w[i], k = h & 0xffffull, l = (h >> 16) & 0xffffull;
         if (!l || l > words - i) break;
         const u64 *co = w + i + 1;
-        if (k == K_END_PASS || k == K_BARRIER || k == K_COPY || k == K_FILL
-            || k == K_BUILD_BOTTOM || k == K_BUILD_TOP || k == K_RT_COPY
-            || k == K_RT_SIZE || k == K_RT_DECODE || k == K_RT_POSITIONS) {
+        if (k == K_END_PASS || k == K_BARRIER) {
             i += l;
             continue;
         }
@@ -613,6 +608,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         unsigned cur_c_bind_mask = 7u;
         struct bound_args compute_args = {0}, render_args[4] = {{0}};
         int cur_ctlab = 0;
+        int cur_fused_geom = 0;
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
         unsigned cur_r_bind_mask[4] = {7u, 7u, 7u, 7u};
         int cur_rtlab[4] = {0}, at_r_bound[4] = {0};
@@ -1390,14 +1386,10 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 si += sl;
                             }
                             if (compute_dirty) {
-                                if (!compute_lookahead) {
-                                    [ce4 barrierAfterEncoderStages:MTLStageDispatch
-                                               beforeEncoderStages:MTLStageDispatch
-                                                 visibilityOptions:MTL4VisibilityOptionDevice];
-                                    compute_dirty = 0;
-                                } else if (profile_cpu) {
-                                    atomic_fetch_add(&tbdr_preclamp_skipped, 1);
-                                }
+                                [ce4 barrierAfterEncoderStages:MTLStageDispatch
+                                           beforeEncoderStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice];
+                                compute_dirty = 0;
                             }
                             if (profile_cpu && crossed_merged) atomic_fetch_add(&tbdr_clamp_merged, crossed_merged);
                             mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
@@ -1515,20 +1507,18 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         .index_buffer = o[0] == 5 ? o[12] : 0,
                     };
                     if (!at_r_bound[2]) { [r4 setArgumentTable:at_r2 atStages:MTLRenderStageMesh]; at_r_bound[2] = 1; }
-                    if (!at_r_bound[3]) { [r4 setArgumentTable:at_r3 atStages:MTLRenderStageObject]; at_r_bound[3] = 1; }
                     if (!reuse_args || !has_info || memcmp(&last_info, &info, sizeof(info))) {
                         uint64_t ia = M4_TLAB(&info, sizeof(info));
-                        [at_r3 setAddress:ia atIndex:5];
                         [at_r2 setAddress:ia atIndex:5];
                         last_info = info;
                         has_info = true;
                     }
                     for (u64 r = 0; r < records; r++) {
                         u64 rec = off + 32 * r;
-                        [at_r3 setAddress:sgpu + rec atIndex:4];
-                        M4_MESH_DIRTY_WAR(1);
+                        [at_r2 setAddress:sgpu + rec atIndex:4];
+                        M4_MESH_DIRTY_WAR(0);
                         [r4 drawMeshThreadgroupsWithIndirectBuffer:(sgpu + rec + 20)
-                                       threadsPerObjectThreadgroup:MTLSizeMake(vertices, 1, 1)
+                                       threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
                                          threadsPerMeshThreadgroup:MTLSizeMake(prims, 1, 1)];
                     }
                     break;
@@ -1834,14 +1824,10 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         M4_PREP_DISPATCH();
                         if (!ok) break;
                         if (compute_dirty) {
-                            if (!compute_lookahead) {
-                                [ce4 barrierAfterEncoderStages:MTLStageDispatch
-                                           beforeEncoderStages:MTLStageDispatch
-                                             visibilityOptions:MTL4VisibilityOptionDevice];
-                                compute_dirty = 0;
-                            } else if (profile_cpu) {
-                                atomic_fetch_add(&tbdr_preclamp_skipped, 1);
-                            }
+                            [ce4 barrierAfterEncoderStages:MTLStageDispatch
+                                       beforeEncoderStages:MTLStageDispatch
+                                         visibilityOptions:MTL4VisibilityOptionDevice];
+                            compute_dirty = 0;
                         }
                         mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
                         ce4_stages_dirty |= MTLStageDispatch;
@@ -2079,11 +2065,20 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         unsigned v = bm.unsignedIntValue;
                         unsigned m0 = (v & 0x80u) ? (v & 7u) : 7u;
                         unsigned m1 = ((v >> 8) & 0x80u) ? ((v >> 8) & 7u) : 7u;
+                        int next_fused = (v & 0x40u) != 0;
+                        if (next_fused != cur_fused_geom) {
+                            cur_fused_geom = next_fused;
+                            has_info = false;
+                        }
                         cur_r_bind_mask[0] = m0;
                         cur_r_bind_mask[1] = m1;
                         cur_r_bind_mask[2] = m0;
                         cur_r_bind_mask[3] = 7u;
                     } else {
+                        if (cur_fused_geom) {
+                            cur_fused_geom = 0;
+                            has_info = false;
+                        }
                         cur_r_bind_mask[0] = cur_r_bind_mask[1] = cur_r_bind_mask[2] = cur_r_bind_mask[3] = 7u;
                     }
                 }
@@ -2303,19 +2298,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     .index_buffer = o[1],
                 };
                 if (!at_r_bound[2]) { [r4 setArgumentTable:at_r2 atStages:MTLRenderStageMesh]; at_r_bound[2] = 1; }
-                if (!at_r_bound[3]) { [r4 setArgumentTable:at_r3 atStages:MTLRenderStageObject]; at_r_bound[3] = 1; }
-                [at_r3 setAddress:M4_TLAB(gargs, sizeof(gargs)) atIndex:4];
+                [at_r2 setAddress:M4_TLAB(gargs, sizeof(gargs)) atIndex:4];
                 if (!reuse_args || !has_info || memcmp(&last_info, &info, sizeof(info))) {
-                    uint64_t ia = M4_TLAB(&info, sizeof(info));
-                    [at_r3 setAddress:ia atIndex:5];
-                    [at_r2 setAddress:ia atIndex:5];
+                    [at_r2 setAddress:M4_TLAB(&info, sizeof(info)) atIndex:5];
                     last_info = info;
                     has_info = true;
                 }
-                M4_MESH_DIRTY_WAR(1);
+                M4_MESH_DIRTY_WAR(0);
                 u64 groups_x = (o[2] + vertices - 1) / vertices;
                 [r4 drawMeshThreadgroups:MTLSizeMake((NSUInteger)groups_x, (NSUInteger)o[3], 1)
-             threadsPerObjectThreadgroup:MTLSizeMake(vertices, 1, 1)
+             threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
                threadsPerMeshThreadgroup:MTLSizeMake(prims, 1, 1)];
                 break;
             }

@@ -14,8 +14,6 @@ struct converted_fn {
     uint8_t heap_mask;
 };
 
-static NSString *ir_cache_dir;
-static NSArray<NSString *> *ir_fallback_dirs;
 static NSString *archive_root;
 static NSMutableDictionary<NSString *, NSArray *> *ir_cache;
 static os_unfair_lock ir_cache_lock = OS_UNFAIR_LOCK_INIT;
@@ -50,6 +48,7 @@ static pthread_rwlock_t mtl4_slot_rwlock[ARCHIVE_KINDS][MTL4_SLOTS];
 static _Atomic int mtl4_active_slot[ARCHIVE_KINDS];
 static _Atomic uint32_t mtl4_rr[ARCHIVE_KINDS];
 static _Atomic int mtl4_next_shard_idx[ARCHIVE_KINDS];
+static _Atomic int mtl4_timer_saves[ARCHIVE_KINDS];
 static _Atomic u64 mtl4_slot_dirty[ARCHIVE_KINDS][MTL4_SLOTS];
 static _Atomic int mtl4_slot_flush_queued[ARCHIVE_KINDS][MTL4_SLOTS];
 static int mtl4_double_buffered = 0;
@@ -77,6 +76,11 @@ static int gpu_family;
 static const u64 ARCHIVE_SAVE_BATCH = 128;
 static const long long ARCHIVE_SAVE_DELAY_S = 30;
 static const long long MTL4_ARCHIVE_SAVE_DELAY_S = 120;
+// Persist the first few new pipelines created during live play promptly so short
+// or interrupted sessions do not recompile them on the next launch.
+static const long long MTL4_EARLY_SAVE_DELAY_S = 20;
+static const int MTL4_EARLY_SAVES = 8;
+static const int MTL4_EARLY_SAVE_MAX_SHARDS = 200;
 static const int ARCHIVE_MAX_SHARDS = 999;
 
 static u64 host_physical_mem_bytes(void)
@@ -270,13 +274,26 @@ static u64 mtl4_flush_batch(void)
     return prebuild_mode() ? 512ull : 256ull;
 }
 
-static u64 mtl4_timer_min_pipelines(void)
+static int mtl4_early_save_active(int kind)
 {
+    return !prebuild_mode()
+        && atomic_load_explicit(&mtl4_timer_saves[kind], memory_order_relaxed) < MTL4_EARLY_SAVES
+        && atomic_load_explicit(&mtl4_next_shard_idx[kind], memory_order_relaxed) < MTL4_EARLY_SAVE_MAX_SHARDS;
+}
+
+static u64 mtl4_timer_min_pipelines(int kind)
+{
+    if (mtl4_early_save_active(kind)) return 1;
     u64 b = mtl4_flush_batch();
     u64 m = b / 4;
     if (m < 1) m = 1;
     if (m > 64) m = 64;
     return m;
+}
+
+static long long mtl4_save_delay_s(int kind)
+{
+    return mtl4_early_save_active(kind) ? MTL4_EARLY_SAVE_DELAY_S : MTL4_ARCHIVE_SAVE_DELAY_S;
 }
 
 static int mtl4_pick_slot(int kind)
@@ -376,17 +393,10 @@ static int posix_folder(const char *raw, char *buf, size_t size)
     return buf[0] == '/';
 }
 
-// What names the converter: its file's size and time, so a converter of another D3DMetal never reads IR the old
-// one wrote.
+// Stable Direct-AIR archive tag (replaces legacy MSC library stat hash).
 static u64 converter_id(void)
 {
-    struct stat st;
-    const char *path = getenv("HAYT_MSC_LIB");
-    if (!path || stat(path, &st) != 0) return 0;
-    u64 h = 0xcbf29ce484222325ull;
-    u64 parts[3] = {(u64)st.st_size, (u64)st.st_mtimespec.tv_sec, (u64)st.st_mtimespec.tv_nsec};
-    for (int i = 0; i < 3; i++) { h ^= parts[i]; h *= 0x100000001b3ull; }
-    return h;
+    return 0x484149525f414952ull;
 }
 
 static NSString *archive_shard_path(int kind, int idx)
@@ -751,7 +761,6 @@ static void init_cache(const char *given, BOOL archive_write)
         ? m3_default_tag
         : [NSString stringWithFormat:@"metal-cache-v2-f%d-c%016llx-h%x", gpu_family, cid, htag];
     NSString *m4_tag = [NSString stringWithFormat:@"metal-cache-m4-v2-f%d-c%016llx-h%x%s", gpu_family, cid, htag, mtl4_flex_pso_on() ? "-flx1" : ""];
-    NSString *m4_default_tag = [NSString stringWithFormat:@"metal-cache-m4-v2-f%d-c%016llx-h1", gpu_family, cid];
 
     // Preserve existing warm Metal 3 caches on gameplay launches and shader-only
     // `auto`/`1`/`only` prewarms (which only warm .ir + compute PSOs).
@@ -778,28 +787,15 @@ static void init_cache(const char *given, BOOL archive_write)
 
     NSString *tag = mtl4_compiler_active ? m4_tag : m3_tag;
     NSString *root = [base stringByAppendingPathComponent:tag];
-    NSString *ir_dir = [root stringByAppendingPathComponent:@"ir"];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSError *err = nil;
-    if (!external_cache_path(ir_dir) || ![fm createDirectoryAtPath:ir_dir withIntermediateDirectories:YES attributes:nil error:&err]) {
+    if (!external_cache_path(root) || ![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&err]) {
         fprintf(stderr, "hayt_metal: no shader cache at %s: %s\n",
                 root.UTF8String ?: "?", err ? err.localizedDescription.UTF8String ?: "?" : "inside the source tree");
         if (mtl4_compiler_active) mtl4_compiler_active = init_mtl4_compilers(0);
         return;
     }
-    ir_cache_dir = ir_dir;
     archive_root = root;
-
-    NSMutableArray<NSString *> *fb_dirs = [NSMutableArray new];
-    for (NSString *cand_tag in @[m3_tag, m3_default_tag, m4_default_tag, m4_tag]) {
-        if ([cand_tag isEqualToString:tag]) continue;
-        NSString *cand_ir = [[base stringByAppendingPathComponent:cand_tag] stringByAppendingPathComponent:@"ir"];
-        BOOL is_dir = NO;
-        if ([fm fileExistsAtPath:cand_ir isDirectory:&is_dir] && is_dir && ![fb_dirs containsObject:cand_ir]) {
-            [fb_dirs addObject:cand_ir];
-        }
-    }
-    ir_fallback_dirs = fb_dirs.count ? [fb_dirs copy] : nil;
 
     dispatch_qos_class_t qos = prebuild_mode() ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY;
     dispatch_queue_attr_t qa = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0);
@@ -1142,7 +1138,8 @@ static void save_archive_kind_on_queue_ex(int kind, int force)
     if (mtl4_compiler_active) {
         int n = mtl4_slot_count > 0 ? mtl4_slot_count : 1;
         int cur = mtl4_double_buffered ? (atomic_load_explicit(&mtl4_active_slot[kind], memory_order_acquire) % n) : 0;
-        u64 min_dirty = force ? 1 : mtl4_timer_min_pipelines();
+        u64 min_dirty = force ? 1 : mtl4_timer_min_pipelines(kind);
+        u64 shards_before = atomic_load_explicit(&archive_shards_written, memory_order_relaxed);
         for (int s = 0; s < n; s++) {
             if (s != cur && atomic_load_explicit(&mtl4_slot_dirty[kind][s], memory_order_acquire) >= min_dirty) {
                 save_mtl4_slot_on_queue(kind, s);
@@ -1150,6 +1147,9 @@ static void save_archive_kind_on_queue_ex(int kind, int force)
         }
         if (atomic_load_explicit(&mtl4_slot_dirty[kind][cur], memory_order_acquire) >= min_dirty) {
             save_mtl4_slot_on_queue(kind, cur);
+        }
+        if (!force && atomic_load_explicit(&archive_shards_written, memory_order_relaxed) > shards_before) {
+            atomic_fetch_add_explicit(&mtl4_timer_saves[kind], 1, memory_order_relaxed);
         }
         return;
     }
@@ -1215,6 +1215,35 @@ static void enqueue_archive_add(int kind, void (^add_fn)(id<MTLBinaryArchive>, N
 }
 
 #if HAYT_HAVE_MTL4
+static void mtl4_rearm_timer_if_dirty(void)
+{
+    if (prebuild_mode() || !archive_write_enabled()) return;
+    int rearm_kind = -1;
+    long long min_delay = MTL4_ARCHIVE_SAVE_DELAY_S;
+    int n = mtl4_slot_count > 0 ? mtl4_slot_count : 1;
+    for (int kind = 0; kind < ARCHIVE_KINDS; kind++) {
+        u64 min_dirty = mtl4_timer_min_pipelines(kind);
+        for (int s = 0; s < n; s++) {
+            if (atomic_load_explicit(&mtl4_slot_dirty[kind][s], memory_order_acquire) >= min_dirty) {
+                long long d = mtl4_save_delay_s(kind);
+                if (rearm_kind < 0 || d < min_delay) {
+                    rearm_kind = kind;
+                    min_delay = d;
+                }
+            }
+        }
+    }
+    if (rearm_kind >= 0 && atomic_exchange(&archive_save_scheduled, 1) == 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, min_delay * NSEC_PER_SEC), archive_save_queue, ^{
+            @autoreleasepool {
+                save_archive_on_queue_ex(0);
+            }
+            atomic_store(&archive_save_scheduled, 0);
+            mtl4_rearm_timer_if_dirty();
+        });
+    }
+}
+
 static void schedule_mtl4_archive_flush(int kind, int slot, u64 dirty_after)
 {
     if (!archive_write_enabled() || !mtl4_serializers[kind][slot]) return;
@@ -1233,13 +1262,15 @@ static void schedule_mtl4_archive_flush(int kind, int slot, u64 dirty_after)
         }
         return;
     }
-    if (!prebuild_mode() && dirty_after >= mtl4_timer_min_pipelines()
+    if (!prebuild_mode() && dirty_after >= mtl4_timer_min_pipelines(kind)
         && atomic_exchange(&archive_save_scheduled, 1) == 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, MTL4_ARCHIVE_SAVE_DELAY_S * NSEC_PER_SEC), archive_save_queue, ^{
+        long long delay_s = mtl4_save_delay_s(kind);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_s * NSEC_PER_SEC), archive_save_queue, ^{
             @autoreleasepool {
                 save_archive_on_queue_ex(0);
             }
             atomic_store(&archive_save_scheduled, 0);
+            mtl4_rearm_timer_if_dirty();
         });
     }
 }

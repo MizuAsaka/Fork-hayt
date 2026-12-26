@@ -777,10 +777,31 @@ impl Shader {
     }
 
     pub fn finish_with_air(
+        self,
+        user_data_dwords: u32,
+        air_direct: bool,
+        air_bounds_check: bool,
+    ) -> Vec<u8> {
+        self.finish_with_air_opts(user_data_dwords, air_direct, air_bounds_check, false)
+    }
+
+    pub fn finish_with_air_opts(
+        self,
+        user_data_dwords: u32,
+        air_direct: bool,
+        air_bounds_check: bool,
+        dual_source: bool,
+    ) -> Vec<u8> {
+        self.finish_with_air_full(user_data_dwords, air_direct, air_bounds_check, dual_source, None)
+    }
+
+    pub fn finish_with_air_full(
         mut self,
         user_data_dwords: u32,
         air_direct: bool,
         air_bounds_check: bool,
+        dual_source: bool,
+        fused_geom: Option<super::air::FusedGeom>,
     ) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
@@ -1154,7 +1175,26 @@ impl Shader {
         self.m.named_md("dx.entryPoints", vec![entry]);
 
         // Optional direct SSA -> AIR 2.7 (`HAIR` FourCC part) for eligible compute, vertex, fragment, and mesh shaders.
-        let hair = if air_direct && self.gs.is_none() {
+        let hair = if let Some(geom) = fused_geom
+            && self.threads.is_none()
+            && !self.pixel
+            && self.gs.is_none()
+        {
+            let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
+            let s: Vec<u8> = self.root_srvs.iter().chain(&self.structures).map(|&(s, _)| s).collect();
+            let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
+            let marks_pair = self.view_writes.is_some();
+            let extra = super::air::ComputeExtraSlots {
+                memory: self.memory.is_some(),
+                memory_dirty: self.memory_dirty.is_some(),
+                view_addresses: self.view_addresses.is_some(),
+                view_marks: marks_pair,
+                view_writes: marks_pair,
+                static_samplers: self.samplers > 0,
+            };
+            let slots = super::air::canonical_compute_top_ab(user_data_dwords.next_multiple_of(4), &c, &s, &u, extra);
+            super::air::emit_fused_geom_hair(&self.m, &self.inputs, &self.outputs, &slots, air_bounds_check, geom)
+        } else if air_direct && self.gs.is_none() {
             let c: Vec<u8> = self.root_cbvs.iter().map(|&(s, _)| s).collect();
             let s: Vec<u8> = self.root_srvs.iter().chain(&self.structures).map(|&(s, _)| s).collect();
             let u: Vec<u8> = self.root_uavs.iter().map(|&(s, _, _)| s).collect();
@@ -1188,10 +1228,14 @@ impl Shader {
                     mesh: self.mesh,
                     threads: self.threads,
                     early_depth: (self.flags & flags::EARLY_DEPTH_STENCIL) != 0,
+                    dual_source,
                 };
                 super::air::emit_graphics_hair(&self.m, &spec, &slots, air_bounds_check)
             }
         } else {
+            if air_direct && self.gs.is_some() {
+                super::air::record_reject("gs", "geometry_stage".to_owned());
+            }
             None
         };
 

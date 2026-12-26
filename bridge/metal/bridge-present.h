@@ -1254,8 +1254,10 @@ static NTSTATUS present(void *p)
         NSString *vshot_path = nil;
         u64 vshot_frame = a->frame;
         if (pipeline && (scaled || plane)) {
+            id<MTLTexture> ov_shot = (a->overlay && overlay_pipeline) ? OBJ(a->overlay) : nil;
             visual_shot_encode_m3(commands, fence, scaled ?: plane,
                 (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
+                ov_shot, overlay_pipeline,
                 vshot_frame, &vshot_tex, &vshot_path);
         }
         NSMutableArray<id<MTLAllocation>> *pres_defer_unres = defer_unresident_take();

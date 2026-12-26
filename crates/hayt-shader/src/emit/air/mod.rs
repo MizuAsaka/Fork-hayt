@@ -13,7 +13,91 @@ pub mod lower;
 pub mod metallib;
 mod opt;
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+
+pub use lower::FusedGeom;
 pub use metallib::HAIR_MAGIC;
+
+/// Enables diagnostic fallback reason tracking (`HAYT_AIR_WHY=1`).
+pub fn why_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HAYT_AIR_WHY").as_deref() == Ok("1"))
+}
+
+static WHY_OK: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+static WHY_REJECT: Mutex<BTreeMap<(String, String), usize>> = Mutex::new(BTreeMap::new());
+
+std::thread_local! {
+    static LAST_WHY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn clear_why() {
+    if why_on() {
+        LAST_WHY.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+pub(crate) fn set_why(reason: impl Into<String>) {
+    if why_on() {
+        LAST_WHY.with(|c| {
+            let mut slot = c.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(reason.into());
+            }
+        });
+    }
+}
+
+fn take_why() -> String {
+    LAST_WHY.with(|c| c.borrow_mut().take()).unwrap_or_else(|| "unknown".to_owned())
+}
+
+pub fn record_ok(stage: &'static str) {
+    if why_on() {
+        *WHY_OK.lock().unwrap_or_else(|e| e.into_inner()).entry(stage.to_owned()).or_default() += 1;
+    }
+}
+
+pub fn record_reject(stage: &'static str, reason: String) {
+    if why_on() {
+        *WHY_REJECT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((stage.to_owned(), reason))
+            .or_default() += 1;
+    }
+}
+
+/// Prints per-stage Direct-AIR OK/reject totals and sorted fallback histogram to stderr.
+pub fn dump_why_summary() {
+    if !why_on() {
+        return;
+    }
+    let ok = WHY_OK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let rej = WHY_REJECT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut rej_by_stage: BTreeMap<String, usize> = BTreeMap::new();
+    for ((st, _), n) in &rej {
+        *rej_by_stage.entry(st.clone()).or_default() += n;
+    }
+    eprintln!("=== HAYT_AIR_WHY SUMMARY ===");
+    let mut stages: Vec<String> = ok.keys().chain(rej_by_stage.keys()).cloned().collect();
+    stages.sort();
+    stages.dedup();
+    for st in stages {
+        eprintln!(
+            "  stage={st:<10} ok={:<6} reject={}",
+            ok.get(&st).copied().unwrap_or(0),
+            rej_by_stage.get(&st).copied().unwrap_or(0)
+        );
+    }
+    let mut rows: Vec<_> = rej.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    eprintln!("--- REJECT HISTOGRAM ({} distinct reasons) ---", rows.len());
+    for ((st, reason), n) in rows {
+        eprintln!("  {n:>6}  [{st}] {reason}");
+    }
+}
 
 /// Root descriptor kind for collision-free lookup inside `top_level_global_ab`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,8 +129,14 @@ pub(crate) fn emit_compute_hair(
     top_ab_slots: &[TopAbSlot],
     bounds_check: bool,
 ) -> Option<Vec<u8>> {
-    let (air_bc, extra_json) =
-        lower::lower_compute_module_with_meta(m, tg_size, top_ab_slots, bounds_check)?;
+    clear_why();
+    let Some((air_bc, extra_json)) =
+        lower::lower_compute_module_with_meta(m, tg_size, top_ab_slots, bounds_check)
+    else {
+        record_reject("compute", take_why());
+        return None;
+    };
+    record_ok("compute");
     let mtlb = metallib::build_mtlb(&air_bc, "main");
     Some(metallib::wrap_hair_for("main", metallib::StageKind::Compute, &extra_json, &mtlb))
 }
@@ -59,10 +149,45 @@ pub(crate) fn emit_graphics_hair(
     top_ab_slots: &[TopAbSlot],
     bounds_check: bool,
 ) -> Option<Vec<u8>> {
-    let (air_bc, extra_json) =
-        lower::lower_graphics_module_opts(m, spec, top_ab_slots, bounds_check)?;
+    clear_why();
+    let st = match spec.stage {
+        metallib::StageKind::Vertex => "vertex",
+        metallib::StageKind::Fragment => "fragment",
+        metallib::StageKind::Mesh => "mesh",
+        metallib::StageKind::Compute => "compute",
+    };
+    let Some((air_bc, extra_json)) =
+        lower::lower_graphics_module_opts(m, spec, top_ab_slots, bounds_check)
+    else {
+        record_reject(st, take_why());
+        return None;
+    };
+    record_ok(st);
     let mtlb = metallib::build_mtlb_for(&air_bc, "main", spec.stage);
     Some(metallib::wrap_hair_for("main", spec.stage, &extra_json, &mtlb))
+}
+
+/// Attempts to lower an input-layout-free Vertex `bitcode::Module` fused with
+/// `Rectangle` or `Conservative` geometry expansion directly into a `"HAIR"`
+/// `MTLB` v2.8 mesh payload.
+pub(crate) fn emit_fused_geom_hair(
+    m: &crate::emit::bitcode::Module,
+    inputs: &[crate::emit::container::SigElement],
+    outputs: &[crate::emit::container::SigElement],
+    top_ab_slots: &[TopAbSlot],
+    bounds_check: bool,
+    geom: FusedGeom,
+) -> Option<Vec<u8>> {
+    clear_why();
+    let Some((air_bc, extra_json)) =
+        lower::lower_fused_geom_mesh(m, inputs, outputs, top_ab_slots, bounds_check, geom)
+    else {
+        record_reject("fused_geom", take_why());
+        return None;
+    };
+    record_ok("fused_geom");
+    let mtlb = metallib::build_mtlb_for(&air_bc, "main", metallib::StageKind::Mesh);
+    Some(metallib::wrap_hair_for("main", metallib::StageKind::Mesh, &extra_json, &mtlb))
 }
 
 /// Extra memory-space / static-sampler flags matching `hayt-gpu`'s `layout::layout`.

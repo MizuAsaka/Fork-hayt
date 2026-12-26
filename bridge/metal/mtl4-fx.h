@@ -1618,6 +1618,8 @@ static BOOL present_mtl4_body_impl(
         [ienc setArgumentTable:at_f atStages:MTLRenderStageFragment];
         id<MTLRenderPipelineState> guard_pso = split ? fg_guard_split_pipeline : fg_guard_pipeline;
         id<MTLRenderPipelineState> edge_pso = split ? fg_edge_split_pipeline : fg_edge_pipeline;
+        uint64_t linear_addr = 0;
+        uint64_t params_addr = 0;
         if (guard_pso && disp_prev_c && !disp_reset_fg && !disp_settled && (!split || src)) {
             BOOL edge = edge_pso && disp_risky && !disp_projected && disp_depth_tex && disp_motion_tex;
             uint32_t linear = (filter == 1);
@@ -1627,7 +1629,8 @@ static BOOL present_mtl4_body_impl(
                 [at_f setTexture:disp_motion_tex.gpuResourceID atIndex:3];
                 [at_f setTexture:disp_depth_tex.gpuResourceID atIndex:4];
                 if (split) [at_f setTexture:src.gpuResourceID atIndex:5];
-                [at_f setAddress:mtl4_pres_push(iubuf, &iuused, params, sizeof(params), disp_i_retain, &disp_i_unres) atIndex:1];
+                params_addr = mtl4_pres_push(iubuf, &iuused, params, sizeof(params), disp_i_retain, &disp_i_unres);
+                [at_f setAddress:params_addr atIndex:1];
                 [disp_i_retain addObject:disp_depth_tex];
                 [disp_i_retain addObject:disp_motion_tex];
                 static dispatch_once_t m4_edge_notice;
@@ -1639,7 +1642,8 @@ static BOOL present_mtl4_body_impl(
             }
             [at_f setTexture:disp_prev_c.gpuResourceID atIndex:1];
             [at_f setTexture:disp_cur_c.gpuResourceID atIndex:2];
-            [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &linear, sizeof(linear), disp_i_retain, &disp_i_unres) atIndex:0];
+            linear_addr = mtl4_pres_push(iubuf, &iuused, &linear, sizeof(linear), disp_i_retain, &disp_i_unres);
+            [at_f setAddress:linear_addr atIndex:0];
         } else {
             [ienc setRenderPipelineState:(filter == 1 && present_linear_pipeline) ? present_linear_pipeline : pipeline];
         }
@@ -1686,9 +1690,22 @@ static BOOL present_mtl4_body_impl(
                 if (isenc) {
                     [isenc setArgumentTable:at_v atStages:MTLRenderStageVertex];
                     [isenc setArgumentTable:at_f atStages:MTLRenderStageFragment];
+                    // Re-bind all fragment inputs explicitly; fps_hud_pipeline, overlay, and panels in ienc overwrite at_f.
+                    [at_f setTexture:isrc.gpuResourceID atIndex:0];
                     if (guard_pso && disp_prev_c && !disp_reset_fg && !disp_settled && (!split || src)) {
                         BOOL edge = edge_pso && disp_risky && !disp_projected && disp_depth_tex && disp_motion_tex;
                         [isenc setRenderPipelineState:edge ? edge_pso : guard_pso];
+                        [at_f setTexture:disp_prev_c.gpuResourceID atIndex:1];
+                        [at_f setTexture:disp_cur_c.gpuResourceID atIndex:2];
+                        [at_f setAddress:linear_addr atIndex:0];
+                        if (edge) {
+                            [at_f setTexture:disp_motion_tex.gpuResourceID atIndex:3];
+                            [at_f setTexture:disp_depth_tex.gpuResourceID atIndex:4];
+                            if (split) [at_f setTexture:src.gpuResourceID atIndex:5];
+                            [at_f setAddress:params_addr atIndex:1];
+                        } else if (split) {
+                            [at_f setTexture:src.gpuResourceID atIndex:3];
+                        }
                     } else {
                         [isenc setRenderPipelineState:(filter == 1 && present_linear_pipeline) ? present_linear_pipeline : pipeline];
                     }
@@ -1863,13 +1880,16 @@ static BOOL present_mtl4_body_impl(
     id<MTLTexture> vshot_tex = nil;
     NSString *vshot_path = nil;
     if (pipeline && (scaled || plane)) {
+        id<MTLTexture> ov_shot = (a->overlay && overlay_pipeline) ? OBJ(a->overlay) : nil;
         if (paired_shot_path) {
             visual_shot_encode_mtl4_path(cb_r4, at_v, at_f, scaled ?: plane,
                 (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
+                ov_shot, overlay_pipeline,
                 frame_id, paired_shot_path, real_retain, &real_unres, &vshot_tex, &vshot_path);
         } else if (!visual_shot_fg_enabled()) {
             visual_shot_encode_mtl4(cb_r4, at_v, at_f, scaled ?: plane,
                 (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline,
+                ov_shot, overlay_pipeline,
                 frame_id, real_retain, &real_unres, &vshot_tex, &vshot_path);
         }
     }

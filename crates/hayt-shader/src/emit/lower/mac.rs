@@ -305,6 +305,11 @@ pub(crate) struct Mac {
     /// Use native hardware 64-bit typed texture `umax`/`umin` atomics when
     /// `air_direct` is enabled instead of `locked_atomic64` spinloops (Apple 9+ only).
     pub native_atomics: bool,
+    /// Emit dual-source fragment blend metadata (`air.render_target` `(0, 1)`)
+    /// when `air_direct` is enabled.
+    pub dual_source: bool,
+    /// Optional fused Direct-AIR geometry expansion (not part of shader cache key).
+    pub fused_geom: Option<super::super::air::FusedGeom>,
     pub reflection_limit: Option<u32>,
     /// With [`Parts::view_marks`](super::Parts): image reads of texture
     /// views taken from the heap set no read marks

@@ -67,7 +67,8 @@ static NTSTATUS submit(void *p)
         struct bound_args compute_args = {0}, render_args[4] = {0};
         const u64 *vertex_slots[25] = {0};
         struct draw_info last_info = {0};
-        bool has_info = false, object_scratch = false;
+        bool has_info = false;
+        int cur_fused_geom = 0;
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
         unsigned cur_r_bind_mask[4] = {7u, 7u, 7u, 7u};
         u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
@@ -150,7 +151,7 @@ static NTSTATUS submit(void *p)
 #define CLEAR_PASS_O() do {} while (0)
 #endif
 #define RESET_COMPUTE_CACHE() do { previous_indirect_buffer = 0; cur_cpipe = 0; cur_ch0 = 0; cur_ch1 = 0; cur_ctlab = 0; cur_c_bind_mask = 7u; } while (0)
-#define RESET_RENDER_CACHE() do { if (reuse_args) { has_info = object_scratch = false; memset(vertex_slots, 0, sizeof vertex_slots); } \
+#define RESET_RENDER_CACHE() do { if (reuse_args) { has_info = false; memset(vertex_slots, 0, sizeof vertex_slots); } \
     cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); cur_r_bind_mask[0] = cur_r_bind_mask[1] = cur_r_bind_mask[2] = cur_r_bind_mask[3] = 7u; memset(cur_rtlab, 0, sizeof(cur_rtlab)); cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; fg_pipe_writes = 0; fg_pipe_rev_z = -1; RESET_RENDER_SPLIT_STATE(); } while (0)
 #define END_COMPUTE if (compute) { if (compute_need_barrier && profile_cpu) atomic_fetch_add(&bar_skipped, 1); [compute updateFence:fence]; [compute endEncoding]; compute = nil; rt_run.buffer = 0; enc_is_decode = 0; compute_dirty = 0; compute_need_barrier = 0; compute_conc = 0; compute_wrote_since_enc = 0; ind_c_saw_barrier = 0; RESET_COMPUTE_CACHE(); }
 #define END_BLIT if (blit) { [blit updateFence:fence]; [blit endEncoding]; blit = nil; }
@@ -561,21 +562,15 @@ static NTSTATUS submit(void *p)
                         .index_buffer = o[0] == 5 ? o[12] : 0,
                     };
                     if (!reuse_args || !has_info || memcmp(&last_info, &info, sizeof(info))) {
-                        [render setObjectBytes:&info length:sizeof(info) atIndex:5];
                         [render setMeshBytes:&info length:sizeof(info) atIndex:5];
                         last_info = info;
                         has_info = true;
                     }
                     for (u64 r = 0; r < records; r++) {
                         u64 rec = off + 32 * r;
-                        if (reuse_args && object_scratch) {
-                            [render setObjectBufferOffset:rec atIndex:4];
-                        } else {
-                            [render setObjectBuffer:scratch offset:rec atIndex:4];
-                            object_scratch = true;
-                        }
+                        [render setMeshBuffer:scratch offset:rec atIndex:4];
                         [render drawMeshThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:rec + 20
-                                           threadsPerObjectThreadgroup:MTLSizeMake(vertices, 1, 1)
+                                           threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
                                              threadsPerMeshThreadgroup:MTLSizeMake(prims, 1, 1)];
                     }
                     break;
@@ -1624,11 +1619,20 @@ static NTSTATUS submit(void *p)
                         unsigned v = bm.unsignedIntValue;
                         unsigned m0 = (v & 0x80u) ? (v & 7u) : 7u;
                         unsigned m1 = ((v >> 8) & 0x80u) ? ((v >> 8) & 7u) : 7u;
+                        int next_fused = (v & 0x40u) != 0;
+                        if (next_fused != cur_fused_geom) {
+                            cur_fused_geom = next_fused;
+                            has_info = false;
+                        }
                         cur_r_bind_mask[0] = m0;
                         cur_r_bind_mask[1] = m1;
                         cur_r_bind_mask[2] = m0;
                         cur_r_bind_mask[3] = 7u;
                     } else {
+                        if (cur_fused_geom) {
+                            cur_fused_geom = 0;
+                            has_info = false;
+                        }
                         cur_r_bind_mask[0] = cur_r_bind_mask[1] = cur_r_bind_mask[2] = cur_r_bind_mask[3] = 7u;
                     }
                 }
@@ -1972,10 +1976,8 @@ static NTSTATUS submit(void *p)
                     .mesh_group_primitives = (uint16_t)prims, .geometry_instances = (uint16_t)(o[9] ? o[9] : 1),
                     .index_buffer = o[1],
                 };
-                [render setObjectBytes:args length:sizeof(args) atIndex:4];
-                object_scratch = false;
+                [render setMeshBytes:args length:sizeof(args) atIndex:4];
                 if (!reuse_args || !has_info || memcmp(&last_info, &info, sizeof(info))) {
-                    [render setObjectBytes:&info length:sizeof(info) atIndex:5];
                     [render setMeshBytes:&info length:sizeof(info) atIndex:5];
                     last_info = info;
                     has_info = true;
@@ -1983,7 +1985,7 @@ static NTSTATUS submit(void *p)
                 FLUSH_RENDER_BARRIER();
                 render_dirty = 1;
                 [render drawMeshThreadgroups:MTLSizeMake((count + vertices - 1) / vertices, instances, 1)
-                 threadsPerObjectThreadgroup:MTLSizeMake(vertices, 1, 1)
+                 threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
                    threadsPerMeshThreadgroup:MTLSizeMake(prims, 1, 1)];
                 break;
             }

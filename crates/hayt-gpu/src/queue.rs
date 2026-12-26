@@ -733,11 +733,16 @@ fn log_planes(frame: u64, planes: u32, found: &[Vec<This>], shown: usize) {
             plane
                 .iter()
                 .map(|&r| {
-                    crate::resource::host_resource(r).map_or((0, 0, -1), |t| {
-                        // SAFETY: a live resource.
-                        let d = unsafe { t.GetDesc() };
-                        (d.Width, d.Height, d.Format.0)
-                    })
+                    if crate::metal::on() {
+                        crate::resource::texture_kind(r)
+                            .map_or((0, 0, -1), |(w, h, fmt)| (w, h, fmt as i32))
+                    } else {
+                        crate::resource::host_resource(r).map_or((0, 0, -1), |t| {
+                            // SAFETY: a live resource.
+                            let d = unsafe { t.GetDesc() };
+                            (d.Width, d.Height, d.Format.0)
+                        })
+                    }
                 })
                 .collect()
         })
@@ -831,17 +836,32 @@ fn shown_plane(found: &[Vec<This>]) -> usize {
             })
         })
         .collect();
-    pick_plane(want, &areas)
+    pick_plane_for_console(
+        want,
+        &areas,
+        crate::console::current() == crate::console::Console::SeriesS,
+    )
 }
 
 /// The plane to show given an override and each plane's first resource
 /// area (0 when unknown): the override when in range, else the largest.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn pick_plane(want: Option<usize>, areas: &[u64]) -> usize {
+    pick_plane_for_console(want, areas, false)
+}
+
+/// Console-aware variant of [`pick_plane`]. On Series S with two planes,
+/// plane 0 holds the scene (at output resolution) and plane 1 holds the 4K
+/// UI overlay (composited on top when `HAYT_PRESENT_COMPOSITE` is enabled).
+#[cfg(any(windows, test))]
+fn pick_plane_for_console(want: Option<usize>, areas: &[u64], series_s: bool) -> usize {
     if let Some(w) = want
         && w < areas.len()
     {
         return w;
+    }
+    if series_s && areas.len() == 2 {
+        return 0;
     }
     let mut best = 0;
     for (i, &a) in areas.iter().enumerate() {
@@ -1246,12 +1266,17 @@ mod tests {
     /// host.
     #[test]
     fn the_largest_plane_is_shown_unless_one_is_named() {
-        // Series S: a 1080p overlay, then the 4K picture.
-        let series_s = [1920 * 1080, 3840 * 2160];
-        assert_eq!(pick_plane(None, &series_s), 1);
-        assert_eq!(pick_plane(Some(0), &series_s), 0);
+        // Non-Series-S: largest plane wins unless overridden.
+        let two = [1920 * 1080, 3840 * 2160];
+        assert_eq!(pick_plane(None, &two), 1);
+        assert_eq!(pick_plane(Some(0), &two), 0);
         // An override past the planes found falls back to the largest.
-        assert_eq!(pick_plane(Some(5), &series_s), 1);
+        assert_eq!(pick_plane(Some(5), &two), 1);
+        // Series S with 2 planes picks plane 0 (scene) over plane 1 (4K UI overlay).
+        assert_eq!(pick_plane_for_console(None, &two, true), 0);
+        assert_eq!(pick_plane_for_console(Some(1), &two, true), 1);
+        assert_eq!(pick_plane_for_console(Some(5), &two, true), 0);
+        assert_eq!(pick_plane_for_console(None, &[3840 * 2160], true), 0);
         // Series X: one plane. Ties and unknown sizes keep the first.
         assert_eq!(pick_plane(None, &[3840 * 2160]), 0);
         assert_eq!(pick_plane(None, &[0, 0]), 0);

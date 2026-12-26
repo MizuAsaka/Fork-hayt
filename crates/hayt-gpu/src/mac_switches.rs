@@ -367,17 +367,15 @@ pub(crate) fn agx_fast_valu() -> bool {
     })
 }
 
-/// Opt-in direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 backend for eligible
-/// Tier-1 compute shaders (`HAYT_AIR_DIRECT=1`). Default off (`false`).
+/// Direct SSA -> Apple AIR 2.7 / `MTLB` v2.8 backend is now the sole Metal backend.
 pub(crate) fn air_direct() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = setting(std::env::var("HAYT_AIR_DIRECT").ok().as_deref(), false);
-        if on {
-            tracing::info!("HAYT_AIR_DIRECT=1: direct SSA -> AIR 2.7 compute backend enabled");
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    LOGGED.get_or_init(|| {
+        if std::env::var("HAYT_AIR_DIRECT").ok().as_deref() == Some("0") {
+            tracing::warn!("HAYT_AIR_DIRECT=0 ignored: legacy MSC backend has been retired; using Direct-AIR");
         }
-        on
-    })
+    });
+    true
 }
 
 /// Whether Direct-AIR emits explicit per-access heap buffer bounds checks.
@@ -393,13 +391,65 @@ pub(crate) fn air_bounds_check() -> bool {
     })
 }
 
+/// Known title shaders that rely on D3D12/console zero-on-out-of-bounds buffer reads:
+/// - Two irradiance-cache compute shaders reading a sentinel out-of-range probe index
+///   (avoids uninitialized memory polluting indirect bounce light in night/shaded scenes).
+/// - Two separable blur pixel shaders reading variable tap counts past the view end.
+const AIR_BOUNDS_DEFAULT_HASHES: [&str; 4] = [
+    "24da8a76ee9d2bda",
+    "655606bde02cfb00",
+    "fd67a8f1ed9dbd52",
+    "99c77b686a2d332c",
+];
+
+/// Parses `HAYT_AIR_BOUNDS_FOR`:
+/// - Unset or `"1"` -> [`AIR_BOUNDS_DEFAULT_HASHES`].
+/// - `"0"` / `"off"` / `"false"` -> empty set.
+/// - Otherwise comma-separated lowercase 16-hex shader container hashes.
+pub(crate) fn parse_air_bounds_for(raw: Option<&str>) -> std::collections::HashSet<String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("1") => AIR_BOUNDS_DEFAULT_HASHES
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        Some(v)
+            if v == "0"
+                || v.eq_ignore_ascii_case("off")
+                || v.eq_ignore_ascii_case("false") =>
+        {
+            std::collections::HashSet::new()
+        }
+        Some(list) => list
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect(),
+    }
+}
+
+/// Whether the shader with 16-hex BLAKE3 prefix `hash` enables selective Direct-AIR
+/// buffer bounds checks (`HAYT_AIR_BOUNDS_FOR`, default `"1"`).
+pub(crate) fn air_bounds_for(hash: &str) -> bool {
+    static SET: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    let set = SET.get_or_init(|| {
+        let raw = std::env::var("HAYT_AIR_BOUNDS_FOR").ok();
+        let parsed = parse_air_bounds_for(raw.as_deref());
+        tracing::info!(
+            count = parsed.len(),
+            "HAYT_AIR_BOUNDS_FOR: selective Direct-AIR buffer bounds checks"
+        );
+        parsed
+    });
+    set.contains(&hash.to_ascii_lowercase())
+}
+
 /// Whether Direct-AIR uses native hardware 64-bit typed texture `umax`/`umin`
 /// atomics instead of `locked_atomic64` spinloops (Apple 9+ only).
-/// Controlled by `HAYT_NATIVE_ATOMICS=1`; default off (`false`).
+/// Controlled by `HAYT_NATIVE_ATOMICS=1`; default on (`true`).
 pub(crate) fn native_atomics() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("HAYT_NATIVE_ATOMICS").ok().as_deref(), false);
+        let on = setting(std::env::var("HAYT_NATIVE_ATOMICS").ok().as_deref(), true);
         if on {
             tracing::info!(
                 "HAYT_NATIVE_ATOMICS=1: native 64-bit texture umax/umin atomics enabled for Direct-AIR"
@@ -2838,5 +2888,24 @@ mod metal_rt_tests {
         assert!(!metal_rt_setting(Some("0"), Some("1")));
         assert!(metal_rt_setting(Some("only"), Some("1")));
         assert!(metal_rt_setting(Some(" only"), None));
+    }
+
+    #[test]
+    fn air_bounds_for_parses_default_off_and_explicit_lists() {
+        let def = super::parse_air_bounds_for(None);
+        assert_eq!(def.len(), 4);
+        assert!(def.contains("24da8a76ee9d2bda"));
+        assert!(def.contains("655606bde02cfb00"));
+        assert!(def.contains("fd67a8f1ed9dbd52"));
+        assert!(def.contains("99c77b686a2d332c"));
+        assert_eq!(super::parse_air_bounds_for(Some(" 1 ")), def);
+        assert!(super::parse_air_bounds_for(Some("0")).is_empty());
+        assert!(super::parse_air_bounds_for(Some("off")).is_empty());
+        assert!(super::parse_air_bounds_for(Some("FALSE")).is_empty());
+        let custom = super::parse_air_bounds_for(Some("24DA8A76EE9D2BDA, 0123456789abcdef "));
+        assert_eq!(custom.len(), 2);
+        assert!(custom.contains("24da8a76ee9d2bda"));
+        assert!(custom.contains("0123456789abcdef"));
+        assert!(!custom.contains("655606bde02cfb00"));
     }
 }

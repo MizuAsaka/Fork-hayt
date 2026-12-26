@@ -78,8 +78,10 @@ pub(crate) struct MetalPipeline {
     pub(crate) plans: Vec<std::sync::OnceLock<Option<crate::list::metal::plan::StagePlan>>>,
     pub(crate) stages: Vec<(Arc<Shader>, Visibility)>,
     /// A pipeline with a geometry program: its draw sizes. Its vertex
-    /// program's arguments go to the object stage.
+    /// program's arguments go to the object stage (or mesh when `fused_geom`).
     pub(crate) geometry: Option<GeometrySizes>,
+    /// True when geometry emulation runs as a single-stage fused Direct-AIR mesh shader.
+    pub(crate) fused_geom: bool,
     /// `HAYT_CONSERVATIVE_GRID`: the geometry program stands in for conservative rasterization
     /// ([`conservative_grid`]). The same pipeline without it, for draws that are no triangle lists
     /// or run in a pass without the grid's layers.
@@ -624,6 +626,21 @@ fn dump_compute(hash: &str, container: &[u8], host: &hayt_shader::emit::HostShad
 const STATIC_GLASS_PIXEL: &str = "b37565055f2f7d3b";
 const STATIC_GLASS_MESH: &str = "ba8d52f4ea1a1bac";
 
+fn is_dual_blend(b: u64) -> bool {
+    (b & 1) != 0 && [1, 6, 14, 19].iter().any(|&s| (15..=18).contains(&((b >> s) & 31)))
+}
+
+fn hair_has_dual_source(hair: &[u8]) -> bool {
+    if hair.len() < 16 {
+        return false;
+    }
+    let elen = u32::from_le_bytes([hair[4], hair[5], hair[6], hair[7]]) as usize;
+    let jlen = u32::from_le_bytes([hair[8], hair[9], hair[10], hair[11]]) as usize;
+    hair.get(16 + elen..16 + elen + jlen)
+        .and_then(|j| std::str::from_utf8(j).ok())
+        .is_some_and(|s| s.contains("\"dual\":1"))
+}
+
 fn parse_glass_limit(value: &str) -> Option<f32> {
     value.trim().parse::<f32>().ok().filter(|limit| (0.0001..=64.0).contains(limit))
 }
@@ -844,10 +861,13 @@ impl MetalPipeline {
         }
         // Mesh outputs over Metal's 32 KiB: translated again together with
         // the pixel shader, as the D3D12 path does.
+        let linked_dual = g
+            .and_then(|gs| graphics(gs).ok())
+            .is_some_and(|(t, _, _, _)| is_dual_blend(t.blend[0]));
         if let Some(ms) = mesh.filter(|_| super::link_mesh_outputs())
             && let Some(bytes) = hayt_shader::emit::mesh_outputs(&ms.translated()?.host.dxil).map(|o| o.bytes())
             && bytes > super::link_mesh_over()
-            && let Some((ms, ps)) = super::translate_linked(ms, find("pixel").map(Arc::as_ref))
+            && let Some((ms, ps)) = super::translate_linked(ms, find("pixel").map(Arc::as_ref), linked_dual)
         {
             stages = vec![(ms, Visibility::Mesh)];
             stages.extend(ps.map(|ps| (ps, Visibility::Pixel)));
@@ -862,7 +882,7 @@ impl MetalPipeline {
         }
         let host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
             stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
-        let mut layout = super::layout::layout(&host, compute.is_some(), true);
+        let layout = super::layout::layout(&host, compute.is_some(), true);
         let stage_samplers = |lay: &Layout, v: Visibility| {
             if prebuild {
                 return 0;
@@ -879,76 +899,24 @@ impl MetalPipeline {
             }
         };
         if compute.is_some() {
-            let mut c = match with_root_signature(&host[0].0.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
+            let c = match with_root_signature(&host[0].0.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: a translated container would not take its root signature");
                     return refuse(2, "container", shaders);
                 }
             };
-            let mut compute_samplers = vec![stage_samplers(&layout, Visibility::All)];
+            let compute_samplers = vec![stage_samplers(&layout, Visibility::All)];
             dump_compute(&shaders[0].hash, &c, host[0].0);
-            let direct_res = if crate::mac_switches::air_direct()
-                && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&c)
-            {
-                match m.compute_pipeline(hair) {
-                    Ok(p) => Some(Ok(p)),
-                    Err(e) => {
-                        tracing::warn!(error = %e, ?shaders, "metal: direct AIR refused; falling back to DXIL/MSC");
-                        None
-                    }
-                }
-            } else {
-                None
+            let Some(hair) = hayt_shader::emit::air::extract_hair_part(&c) else {
+                tracing::warn!(?shaders, "metal: compute shader missing Direct-AIR HAIR payload");
+                return refuse(2, "missing direct AIR compute shader", shaders);
             };
-            let (final_res, heap_ray_queries, heap_only_rtas) = match direct_res {
-                Some(res) => {
-                    let hrq = host[0].0.heap && host[0].0.uses_ray_queries();
-                    let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
-                        ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
-                    let hora = hrq && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
-                    (res, hrq, hora)
-                }
-                None => {
-                    if crate::mac_switches::native_atomics() && hayt_shader::emit::uses_atomic64_typed(&c) {
-                        let mut opts = stages[0].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
-                        opts.native_atomics = false;
-                        match stages[0].0.retranslate_with(opts) {
-                            Ok(rep) => {
-                                stages[0].0 = rep;
-                                let Some(tr) = stages[0].0.translated() else {
-                                    return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
-                                };
-                                let fb_host = &tr.host;
-                                layout = super::layout::layout(&[(fb_host, Visibility::All)], true, true);
-                                c = match with_root_signature(&fb_host.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
-                                    Ok(c) => c,
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, ?shaders, "metal: fallback container would not take its root signature");
-                                        return refuse(2, "container", shaders);
-                                    }
-                                };
-                                compute_samplers = vec![stage_samplers(&layout, Visibility::All)];
-                                let hrq = fb_host.heap && fb_host.uses_ray_queries();
-                                let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
-                                    ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
-                                let hora = hrq && !fb_host.root_srvs.iter().any(|s| structure_slots.contains(s));
-                                (m.compute_pipeline(&c), hrq, hora)
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
-                                return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
-                            }
-                        }
-                    } else {
-                        let hrq = host[0].0.heap && host[0].0.uses_ray_queries();
-                        let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
-                            ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
-                        let hora = hrq && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
-                        (m.compute_pipeline(&c), hrq, hora)
-                    }
-                }
-            };
+            let final_res = m.compute_pipeline(hair);
+            let heap_ray_queries = host[0].0.heap && host[0].0.uses_ray_queries();
+            let structure_slots = hayt_shader::emit::queries::SLOT_STRUCTURE
+                ..hayt_shader::emit::queries::SLOT_STRUCTURE + hayt_shader::emit::queries::STRUCTURES;
+            let heap_only_rtas = heap_ray_queries && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
             return match final_res {
                 Ok(p) => {
                     // Compute fault notes also name handles, even without GPU timing.
@@ -971,6 +939,7 @@ impl MetalPipeline {
                     plans: stages.iter().map(|_| Default::default()).collect(),
                     stages,
                     geometry: None,
+                    fused_geom: false,
                     grid_plain: None,
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
@@ -1002,7 +971,7 @@ impl MetalPipeline {
         // those whose pixel shader reads non-provoking vertex values too).
         // Rectangle lists with input layouts run as plain vertex pipelines and
         // expand rectangles into triangles at submission (`primitive::expand_rects`).
-        let geometry = if rect_list(g, &inputs) {
+        let (geometry, fused_kind) = if rect_list(g, &inputs) {
             if stages[0].1 != Visibility::Vertex {
                 return refuse(1, "a rectangle list without a vertex shader", shaders);
             }
@@ -1010,14 +979,14 @@ impl MetalPipeline {
                 return refuse(1, "non-provoking vertex values in a rectangle list", shaders);
             }
             match hayt_shader::emit::rectangle_gs(&host[0].0.dxil) {
-                Ok(gs) => Some(gs),
+                Ok(gs) => (Some(gs), Some(hayt_shader::emit::FusedGeom::Rectangle)),
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: no rectangle geometry shader");
                     return refuse(1, "no rectangle geometry shader", shaders);
                 }
             }
         } else {
-            None
+            (None, None)
         };
         let (mut targets, depth_args, depth_used, raster) = match graphics(g) {
             Ok(t) => t,
@@ -1043,17 +1012,24 @@ impl MetalPipeline {
                 inputs.len(),
                 host.get(1).map(|(ps, _)| ps.dxil.as_slice()),
             );
-        let geometry = if grid {
+        let (geometry, fused_kind) = if grid {
             let culled = match raster.cull {
                 1 => hayt_shader::emit::Culled::Front,
                 2 => hayt_shader::emit::Culled::Back,
                 _ => hayt_shader::emit::Culled::None,
             };
-            hayt_shader::emit::conservative_gs(&host[0].0.dxil, culled, raster.winding == 1, grid_layers())
+            let layers = grid_layers();
+            let gs = hayt_shader::emit::conservative_gs(&host[0].0.dxil, culled, raster.winding == 1, layers)
                 .inspect_err(|e| tracing::warn!(error = %e, ?shaders, "HAYT_CONSERVATIVE_GRID: no geometry shader; drawn as before"))
-                .ok()
+                .ok();
+            let fk = gs.as_ref().map(|_| hayt_shader::emit::FusedGeom::Conservative {
+                culled,
+                ccw: raster.winding == 1,
+                layers,
+            });
+            (gs, fk)
         } else {
-            geometry
+            (geometry, fused_kind)
         };
         let containers: Option<Vec<Vec<u8>>> = host
             .iter()
@@ -1063,66 +1039,71 @@ impl MetalPipeline {
             return refuse(2, "container", shaders);
         };
         let is_mesh = stages[0].1 == Visibility::Mesh;
-        let dual_blend = {
-            let b = targets.blend[0];
-            (b & 1) != 0 && [1, 6, 14, 19].iter().any(|&s| (15..=18).contains(&((b >> s) & 31)))
+        let dual_blend = is_dual_blend(targets.blend[0]);
+        let mut has_geometry = geometry.is_some();
+        let fused_geom_hair: Option<Vec<u8>> = if has_geometry
+            && crate::mac_switches::air_direct()
+            && let Some(fk) = fused_kind
+            && let Some(vs_bytes) = stages[0].0.raw_container()
+        {
+            let opts = stages[0].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
+            hayt_shader::emit::translate_fused_geom(&vs_bytes, opts, fk).ok()
+        } else {
+            None
         };
-        // Guard against MSC ever receiving a 64-bit typed texture atomic if a
-        // graphics pairing (`geometry`, `dual_blend`, or `layout.marks` ABI shift)
-        // skips Direct-AIR for that stage: re-translate the stage with
-        // `native_atomics: false` and rebuild the layout/container for MSC.
-        let mut replacements: Vec<(usize, Arc<Shader>)> = Vec::new();
-        if crate::mac_switches::native_atomics() && crate::mac_switches::air_direct() {
-            for i in 0..containers.len() {
-                let will_use_hair = geometry.is_none()
-                    && !(i == 1 && dual_blend)
-                    && (layout.marks.is_none() || host[i].0.view_marks || host[i].0.static_samplers.is_empty())
-                    && hayt_shader::emit::air::extract_hair_part(&containers[i]).is_some();
-                if !will_use_hair && hayt_shader::emit::uses_atomic64_typed(&containers[i]) {
-                    let mut opts = stages[i].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
-                    opts.native_atomics = false;
-                    match stages[i].0.retranslate_with(opts) {
-                        Ok(rep) => replacements.push((i, rep)),
-                        Err(e) => {
-                            tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
-                            return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
-                        }
-                    }
-                }
-            }
-        }
-        let fallback_needed = !replacements.is_empty();
-        if fallback_needed {
-            for (i, rep) in replacements {
-                stages[i].0 = rep;
+        let mut geometry_bytes = if fused_geom_hair.is_some() { Some(Vec::new()) } else { geometry.clone() };
+        let geom_direct = !has_geometry || fused_geom_hair.is_some();
+        // When `dual_blend` is active under Direct-AIR, re-translate the pixel
+        // shader with `dual_source: true` so its `HAIR` emits `(0, 1)` blend metadata
+        // (unless a linked mesh+pixel pair already produced a `dual:1` `HAIR`).
+        if dual_blend
+            && geom_direct
+            && let Some((ps_shader, _)) = stages.get(1)
+            && let Some(h) = hayt_shader::emit::air::extract_hair_part(&containers[1])
+            && !hair_has_dual_source(h)
+        {
+            let mut opts = ps_shader.options.unwrap_or_else(crate::shader_cache::runtime_options);
+            opts.dual_source = true;
+            if let Ok(rep) = ps_shader.retranslate_with(opts)
+                && let Some(tr) = rep.translated()
+                && let Ok(c1) = with_root_signature(&tr.host.dxil, &layout.root.for_stage(Visibility::Pixel).serialize())
+                && hayt_shader::emit::air::extract_hair_part(&c1).is_some_and(hair_has_dual_source)
+            {
+                stages[1].0 = rep;
+                containers[1] = c1;
             }
         }
         let host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
             stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
-        if fallback_needed {
-            layout = super::layout::layout(&host, false, true);
-            let rebuilt: Option<Vec<Vec<u8>>> = host
-                .iter()
-                .map(|&(s, v)| with_root_signature(&s.dxil, &layout.root.for_stage(v).serialize()).ok())
-                .collect();
-            let Some(rebuilt) = rebuilt else {
-                return refuse(2, "container", shaders);
-            };
-            containers = rebuilt;
-        }
-        // Guard graphics Direct-AIR against `layout.marks` ABI shift: when a
-        // paired stage enables `view_marks`, `layout::layout` appends the
-        // `Visibility::All` marks pair right before static samplers, shifting
-        // `StaticSamplersTable` by +16 bytes for a stage without `view_marks`.
         let mut use_hair = [false, false];
         for i in 0..containers.len().min(2) {
-            use_hair[i] = geometry.is_none()
-                && !(i == 1 && dual_blend)
+            let has_hair = hayt_shader::emit::air::extract_hair_part(&containers[i]).is_some();
+            let dual_ok = !(i == 1 && dual_blend) || {
+                // Verify the embedded HAIR actually carries `"dual":1`.
+                hayt_shader::emit::air::extract_hair_part(&containers[i])
+                    .is_some_and(hair_has_dual_source)
+            };
+            let stage_geom_ok = if i == 0 { geometry.is_none() } else { geom_direct };
+            use_hair[i] = stage_geom_ok
                 && crate::mac_switches::air_direct()
-                && (layout.marks.is_none() || host[i].0.view_marks || host[i].0.static_samplers.is_empty())
-                && hayt_shader::emit::air::extract_hair_part(&containers[i]).is_some();
+                && dual_ok
+                && has_hair;
+            if crate::mac_switches::air_direct() && !use_hair[i] && has_hair {
+                let st = if i == 1 { "pair_ps" } else if is_mesh { "pair_ms" } else { "pair_vs" };
+                let why = if !stage_geom_ok {
+                    "geometry"
+                } else if !dual_ok {
+                    "dual_blend"
+                } else {
+                    "other"
+                };
+                if !(i == 0 && fused_geom_hair.is_some()) {
+                    hayt_shader::emit::air::record_reject(st, why.to_owned());
+                }
+            }
         }
         let used_hair = use_hair[0] || use_hair[1];
+        let _ = used_hair;
         fn pick_slice<'a>(cs: &'a [Vec<u8>], uh: [bool; 2], i: usize) -> &'a [u8] {
             if uh[i] {
                 hayt_shader::emit::air::extract_hair_part(&cs[i]).unwrap_or(&cs[i])
@@ -1138,35 +1119,58 @@ impl MetalPipeline {
         {
             let mut options = ps.options.unwrap_or_else(crate::shader_cache::runtime_options);
             options.reflection_limit = Some(limit.to_bits());
-            let bytes = ps.container.lock().unwrap_or_else(|error| error.into_inner()).clone();
-            let variant = super::translate("pixel", &bytes, Some(options)).0.ok()
+            let variant = ps
+                .raw_container()
+                .and_then(|bytes| super::translate("pixel", &bytes, Some(options)).0.ok())
                 .filter(|changed| changed.host.dxil != host[1].0.dxil)
-                .and_then(|changed| with_root_signature(&changed.host.dxil, &layout.root.for_stage(Visibility::Pixel).serialize()).ok());
+                .and_then(|changed| {
+                    if options.air_direct
+                        && let Some(hair) = hayt_shader::emit::air::extract_hair_part(&changed.host.dxil)
+                    {
+                        return Some(hair.to_vec());
+                    }
+                    with_root_signature(&changed.host.dxil, &layout.root.for_stage(Visibility::Pixel).serialize()).ok()
+                });
             tracing::info!(limit, ready = variant.is_some(), "HAYT_GLASS_LIMIT: static glass pixel shader");
             variant
         } else {
             None
         };
-        let mut has_geometry = geometry.is_some();
-        let mut geometry_bytes = geometry.clone();
+        let make_hair_vsrc = |cs: &[Vec<u8>], uh: [bool; 2], fh: &Option<Vec<u8>>, gbytes: &Option<Vec<u8>>| VariantSource {
+            containers: cs
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i == 0 && let Some(f) = fh {
+                        return f.clone();
+                    }
+                    if i < 2 && uh[i] {
+                        hayt_shader::emit::air::extract_hair_part(c)
+                            .map(Vec::from)
+                            .unwrap_or_else(|| c.clone())
+                    } else {
+                        c.clone()
+                    }
+                })
+                .collect(),
+            glass: glass.clone(),
+            geometry: gbytes.clone(),
+            mesh: is_mesh,
+            targets,
+            inputs: inputs.clone(),
+        };
         let share = shared_pso();
         let mut kind = if has_geometry { 3 } else if is_mesh { 2 } else { 1 };
         let mut use_glass_frag = false;
         let result = match glass.as_deref() {
             Some(bytes) => {
-                let first = match &geometry {
-                    Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
-                    None if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
-                    None => Program::Vertex(pick_slice(&containers, use_hair, 0)),
+                let first = match (&fused_geom_hair, &geometry) {
+                    (Some(fh), _) => Program::Geometry { vertex: fh, geometry: &[] },
+                    (None, Some(gs)) => Program::Geometry { vertex: &containers[0], geometry: gs },
+                    (None, None) if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
+                    (None, None) => Program::Vertex(pick_slice(&containers, use_hair, 0)),
                 };
-                let make_vsrc = || VariantSource {
-                    containers: containers.clone(),
-                    glass: glass.clone(),
-                    geometry: geometry_bytes.clone(),
-                    mesh: is_mesh,
-                    targets,
-                    inputs: inputs.clone(),
-                };
+                let make_vsrc = || make_hair_vsrc(&containers, use_hair, &fused_geom_hair, &geometry_bytes);
                 use_glass_frag = true;
                 render_shared(m, share, first, Some(bytes), &targets, &inputs, make_vsrc).or_else(|error| {
                     // An early cache-only miss is retried at first use. The caller
@@ -1181,73 +1185,15 @@ impl MetalPipeline {
                 })
             }
             None => {
-                let res = {
-                    let first = match &geometry {
-                        Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
-                        None if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
-                        None => Program::Vertex(pick_slice(&containers, use_hair, 0)),
-                    };
-                    let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
-                    let make_vsrc = || VariantSource {
-                        containers: containers.clone(),
-                        glass: glass.clone(),
-                        geometry: geometry_bytes.clone(),
-                        mesh: is_mesh,
-                        targets,
-                        inputs: inputs.clone(),
-                    };
-                    render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc)
+                let first = match (&fused_geom_hair, &geometry) {
+                    (Some(fh), _) => Program::Geometry { vertex: fh, geometry: &[] },
+                    (None, Some(gs)) => Program::Geometry { vertex: &containers[0], geometry: gs },
+                    (None, None) if is_mesh => Program::Mesh(pick_slice(&containers, use_hair, 0)),
+                    (None, None) => Program::Vertex(pick_slice(&containers, use_hair, 0)),
                 };
-                match res {
-                    Err(error) if used_hair && !crate::metal::not_cached() => {
-                        tracing::warn!(%error, ?shaders, "metal: direct AIR render refused; falling back to DXIL/MSC");
-                        let mut fb_repls = Vec::new();
-                        if crate::mac_switches::native_atomics() {
-                            for i in 0..containers.len() {
-                                if hayt_shader::emit::uses_atomic64_typed(&containers[i]) {
-                                    let mut opts = stages[i].0.options.unwrap_or_else(crate::shader_cache::runtime_options);
-                                    opts.native_atomics = false;
-                                    match stages[i].0.retranslate_with(opts) {
-                                        Ok(rep) => fb_repls.push((i, rep)),
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, ?shaders, "metal: native 64-bit texture atomic fallback failed");
-                                            return refuse(2, "native 64-bit texture atomic fallback failed", shaders);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !fb_repls.is_empty() {
-                            for (i, rep) in fb_repls {
-                                stages[i].0 = rep;
-                            }
-                            let fb_host: Vec<(&hayt_shader::emit::HostShader, Visibility)> =
-                                stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
-                            layout = super::layout::layout(&fb_host, false, true);
-                            let rebuilt: Option<Vec<Vec<u8>>> = fb_host
-                                .iter()
-                                .map(|&(s, v)| with_root_signature(&s.dxil, &layout.root.for_stage(v).serialize()).ok())
-                                .collect();
-                            let Some(rebuilt) = rebuilt else {
-                                return refuse(2, "container", shaders);
-                            };
-                            containers = rebuilt;
-                        }
-                        use_hair = [false, false];
-                        let fb_first = if is_mesh { Program::Mesh(&containers[0]) } else { Program::Vertex(&containers[0]) };
-                        let fb_frag = containers.get(1).map(Vec::as_slice);
-                        let make_vsrc = || VariantSource {
-                            containers: containers.clone(),
-                            glass: glass.clone(),
-                            geometry: geometry_bytes.clone(),
-                            mesh: is_mesh,
-                            targets,
-                            inputs: inputs.clone(),
-                        };
-                        render_shared(m, share, fb_first, fb_frag, &targets, &inputs, make_vsrc)
-                    }
-                    other => other,
-                }
+                let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
+                let make_vsrc = || make_hair_vsrc(&containers, use_hair, &fused_geom_hair, &geometry_bytes);
+                render_shared(m, share, first, fragment, &targets, &inputs, make_vsrc)
             }
         };
         // Same pipeline without the grid's geometry shader: for draws that are not triangle lists,
@@ -1287,7 +1233,8 @@ impl MetalPipeline {
         } else {
             result
         };
-        let _ = geometry_bytes;
+        let is_fused = fused_geom_hair.is_some();
+        let _ = (geometry_bytes, is_fused);
         let (render, shared) = match result {
             Ok((render, shared)) => {
                 if shared {
@@ -1320,7 +1267,7 @@ impl MetalPipeline {
         });
         let raster = Raster { scene_wire: raster.scene_wire && !writes, ..raster };
         let overlay_src = (raster.scene_wire && wire_overlay_on() && !has_geometry && inputs.is_empty() && !prebuild)
-            .then(|| Box::new(OverlaySrc { first: containers[0].clone(), mesh: is_mesh, topology: targets.topology }));
+            .then(|| Box::new(OverlaySrc { first: pick_slice(&containers, use_hair, 0).to_vec(), mesh: is_mesh, topology: targets.topology }));
         let handle = render.handle;
         let threads = render.threads;
         #[cfg(feature = "diagnostics")]
@@ -1354,6 +1301,7 @@ impl MetalPipeline {
             plans: stages.iter().map(|_| Default::default()).collect(),
             stages,
             geometry: has_geometry.then_some(threads),
+            fused_geom: has_geometry && fused_geom_hair.is_some(),
             grid_plain,
             vertex_slots,
             rect_inputs,

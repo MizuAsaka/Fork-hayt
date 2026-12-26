@@ -476,7 +476,7 @@ pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<
         if bytes <= super::link_mesh_over() {
             return None;
         }
-        super::translate_linked(ms, find("pixel").map(Arc::as_ref))
+        super::translate_linked(ms, find("pixel").map(Arc::as_ref), false)
     });
     shaders
         .iter()
@@ -557,7 +557,7 @@ impl HostPipeline {
             if bytes <= super::link_mesh_over() {
                 return None;
             }
-            super::translate_linked(ms, find("pixel").map(Arc::as_ref))
+            super::translate_linked(ms, find("pixel").map(Arc::as_ref), false)
         });
         let stages: Vec<(&Arc<Shader>, D3D12_SHADER_VISIBILITY)> = match &linked {
             Some((ms, ps)) => {

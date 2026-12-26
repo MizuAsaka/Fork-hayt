@@ -114,7 +114,10 @@ impl<'a> LowerCtx<'a> {
     /// (`ptr addrspace(1) %struct._texture_*`), lazily loading `ResourceMinLODClamp`
     /// (`Entry + 16`) only when `need_min_lod` is true.
     pub(super) fn resolve_tex_ex(&mut self, h: Handle, ptr_ty: AirTy, need_min_lod: bool) -> Option<(AirV, Option<AirV>)> {
-        let Handle::Heap { def_ab, idx, .. } = h else { return None };
+        let Handle::Heap { def_ab, idx, .. } = h else {
+            super::super::set_why("resolve_tex_non_heap");
+            return None;
+        };
         let target_ab = if self.air.const_int(idx).is_some() { self.entry_ab } else { def_ab };
         let key = (target_ab, idx, ptr_ty);
         if let Some(&(tex, lod)) = self.tex_desc_cache.get(&key) {
@@ -232,18 +235,61 @@ impl<'a> LowerCtx<'a> {
                 self.static_sampler_cache.insert(reg, (smp, bias));
                 Some((smp, bias))
             }
-            _ => None,
+            Handle::StaticSamplerDyn { def_ab, idx } => {
+                let off_bytes = self.static_samplers_off?;
+                let tbl_i8 = if let Some(t) = self.static_tbl_ptr {
+                    t
+                } else {
+                    let top_i8 = self.top_ab_i8()?;
+                    let slot_i8 = if off_bytes == 0 {
+                        top_i8
+                    } else {
+                        let slot_off = self.air.c_i64(i64::from(off_bytes));
+                        self.air.emit(
+                            self.entry_ab,
+                            self.i8_p2,
+                            AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: top_i8, indices: vec![slot_off] },
+                        )
+                    };
+                    let i8_p2_p2 = self.air.ptr(self.i8_p2, 2);
+                    let slot_p = self.air.emit(self.entry_ab, i8_p2_p2, AirOp::Cast { op: CastOp::Bitcast, v: slot_i8 });
+                    let t = self.air.emit(self.entry_ab, self.i8_p2, AirOp::Load { ptr: slot_p, align_log2: 3, volatile: false });
+                    self.static_tbl_ptr = Some(t);
+                    t
+                };
+                let idx64 = self.air.emit(def_ab, self.i64_ty, AirOp::Cast { op: CastOp::ZExt, v: idx });
+                let c24 = self.air.c_i64(24);
+                let ent_off = self.air.emit(def_ab, self.i64_ty, AirOp::Bin { op: BinOp::Mul, a: idx64, b: c24, fast_math: 0 });
+                let entry_i8 = self.air.emit(
+                    def_ab,
+                    self.i8_p2,
+                    AirOp::Gep { inbounds: false, pointee: self.i8_ty, ptr: tbl_i8, indices: vec![ent_off] },
+                );
+                let smp_p2 = self.air.ptr(self.sampler_p, 2);
+                let smp_slot = self.air.emit(def_ab, smp_p2, AirOp::Cast { op: CastOp::Bitcast, v: entry_i8 });
+                let smp = self.air.emit(def_ab, self.sampler_p, AirOp::Load { ptr: smp_slot, align_log2: 3, volatile: false });
+                let bias = need_bias.then(|| self.emit_entry_lod_f32(def_ab, entry_i8));
+                Some((smp, bias))
+            }
+            _ => {
+                super::super::set_why("sampler_handle_unsupported");
+                None
+            }
         }
     }
 
     fn tex_ptr_ty(&self, kind: u8) -> Option<AirTy> {
         match kind {
-            2 => Some(self.tex2d_p),
+            // `hayt-gpu` backs Texture1D/1DArray with height-1 2D/2DArray Metal textures.
+            1 | 2 => Some(self.tex2d_p),
             4 => Some(self.tex3d_p),
             5 => Some(self.texcube_p),
-            7 => Some(self.tex2d_arr_p),
+            6 | 7 => Some(self.tex2d_arr_p),
             10 => Some(self.tbuf_p),
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
@@ -287,7 +333,13 @@ impl<'a> LowerCtx<'a> {
         match v {
             None => Some(0),
             Some(&x) if self.is_undef(x) => Some(0),
-            Some(&x) => Some(self.const_u32(x)? as i32),
+            Some(&x) => match self.const_u32(x) {
+                Some(n) => Some(n as i32),
+                None => {
+                    super::super::set_why("tex_nonconst_offset");
+                    None
+                }
+            },
         }
     }
 
@@ -297,7 +349,10 @@ impl<'a> LowerCtx<'a> {
             Some(&x) if self.is_undef(x) => Some(self.air.c_i32(0)),
             Some(&x) => {
                 // MSC expects constant texel offsets.
-                let n = self.const_u32(x)?;
+                let Some(n) = self.const_u32(x) else {
+                    super::super::set_why("tex_nonconst_offset");
+                    return None;
+                };
                 Some(self.air.c_u32(n))
             }
         }
@@ -322,10 +377,13 @@ impl<'a> LowerCtx<'a> {
         MappedVal::Fields(fields)
     }
 
-    /// Lowers `dx.op.textureLoad.{f32,i32}` (66) for 2D, 2D-array, and 3D textures.
+    /// Lowers `dx.op.textureLoad.{f32,i32}` (66) for 1D, 1D-array, 2D, 2D-array, and 3D textures.
     pub(super) fn lower_texture_load(&mut self, ab: usize, is_i32: bool, args: &[DxV]) -> Option<MappedVal> {
         let h = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind, uav, .. } = h else { return None };
+        let Handle::Heap { kind, uav, .. } = h else {
+            super::super::set_why("tex_load_non_heap");
+            return None;
+        };
         // Constant texel offsets (`o0..o2`) are folded into integer coordinates.
         let o0 = self.opt_i32_offset_or_zero(ab, args.get(6))?;
         let o1 = self.opt_i32_offset_or_zero(ab, args.get(7))?;
@@ -344,10 +402,40 @@ impl<'a> LowerCtx<'a> {
             (self.read_f32_ret, self.v4f32_ty, self.f32_ty, "v4f32")
         };
         match kind {
+            1 => {
+                // Texture1D backed by height-1 MTLTextureType2D.
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let mut cx = self.val_of(*args.get(3)?)?;
+                if has_o0 {
+                    cx = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::Add, a: cx, b: o0, fast_math: 0 });
+                }
+                let cy = self.air.c_i32(0);
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.read_texture_2d.{sfx}");
+                let fn_id = self.air.declare_fn(&name, rty, vec![self.tex2d_p, self.v2i32_ty, self.i32_ty, self.i32_ty], 4);
+                let res = self.air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tex, coord, mip, acc] });
+                Some(self.unpack_res_vec4(ab, res, vty, ety))
+            }
+            6 => {
+                // Texture1DArray backed by height-1 MTLTextureType2DArray.
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let mut cx = self.val_of(*args.get(3)?)?;
+                let slice = self.val_of(*args.get(4)?)?;
+                if has_o0 {
+                    cx = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::Add, a: cx, b: o0, fast_math: 0 });
+                }
+                let cy = self.air.c_i32(0);
+                let coord = self.mk_v2i32(ab, cx, cy);
+                let name = format!("air.read_texture_2d_array.{sfx}");
+                let fn_id = self.air.declare_fn(&name, rty, vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.i32_ty, self.i32_ty], 4);
+                let res = self.air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, mip, acc] });
+                Some(self.unpack_res_vec4(ab, res, vty, ety))
+            }
             2 => {
                 if let Some(&c2) = args.get(5)
                     && !self.is_undef(c2)
                 {
+                    super::super::set_why("tex_load_2d_has_c2");
                     return None;
                 }
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
@@ -402,14 +490,20 @@ impl<'a> LowerCtx<'a> {
                 let res = self.air.emit(ab, rty, AirOp::Call { func: fn_id, args: vec![tex, coord, mip, acc] });
                 Some(self.unpack_res_vec4(ab, res, vty, ety))
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
-    /// Lowers `dx.op.textureStore.{f32,i32}` (67) for 2D, 2D-array, and 3D textures.
+    /// Lowers `dx.op.textureStore.{f32,i32}` (67) for 1D, 1D-array, 2D, 2D-array, and 3D textures.
     pub(super) fn lower_texture_store(&mut self, ab: usize, is_i32: bool, args: &[DxV]) -> Option<MappedVal> {
         let h = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind, .. } = h else { return None };
+        let Handle::Heap { kind, .. } = h else {
+            super::super::set_why("tex_store_non_heap");
+            return None;
+        };
         let (vty, sfx) = if is_i32 { (self.v4i32_ty, "s.v4i32") } else { (self.v4f32_ty, "v4f32") };
         let mut val_vec = self.air.c_undef(vty);
         for k in 0..4usize {
@@ -420,10 +514,30 @@ impl<'a> LowerCtx<'a> {
         let c0 = self.air.c_i32(0);
         let c3 = self.air.c_i32(3); // read_write access flag (matches MSC)
         match kind {
+            1 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.write_texture_2d.{sfx}");
+                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_p, self.v2i32_ty, vty, self.i32_ty, self.i32_ty], 6);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c3] });
+                Some(MappedVal::Val(c0))
+            }
+            6 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let slice = self.val_of(*args.get(3)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.write_texture_2d_array.{sfx}");
+                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, vty, self.i32_ty, self.i32_ty], 6);
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, val_vec, c0, c3] });
+                Some(MappedVal::Val(c0))
+            }
             2 => {
                 if let Some(&c2) = args.get(4)
                     && !self.is_undef(c2)
                 {
+                    super::super::set_why("tex_store_2d_has_c2");
                     return None;
                 }
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
@@ -457,14 +571,20 @@ impl<'a> LowerCtx<'a> {
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c3] });
                 Some(MappedVal::Val(c0))
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
     /// Lowers typed 1D `bufferLoad` (68) / `bufferStore` (69).
     pub(super) fn lower_tbuf_load(&mut self, ab: usize, is_i32: bool, args: &[DxV]) -> Option<MappedVal> {
         let h = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind: 10, uav, .. } = h else { return None };
+        let Handle::Heap { kind: 10, uav, .. } = h else {
+            super::super::set_why(format!("tbuf_load_handle:{h:?}"));
+            return None;
+        };
         let tbuf = self.resolve_tex_ptr(h, self.tbuf_p)?;
         let idx = self.val_of(*args.get(2)?)?;
         let (name, rty, vty, ety) = if is_i32 {
@@ -480,7 +600,10 @@ impl<'a> LowerCtx<'a> {
 
     pub(super) fn lower_tbuf_store(&mut self, ab: usize, is_i32: bool, args: &[DxV]) -> Option<MappedVal> {
         let h = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind: 10, .. } = h else { return None };
+        let Handle::Heap { kind: 10, .. } = h else {
+            super::super::set_why(format!("tbuf_store_handle:{h:?}"));
+            return None;
+        };
         let tbuf = self.resolve_tex_ptr(h, self.tbuf_p)?;
         let idx = self.val_of(*args.get(2)?)?;
         let (name, vty) = if is_i32 {
@@ -505,12 +628,16 @@ impl<'a> LowerCtx<'a> {
     /// `sampleGrad` (63), `sampleCmp` (64), `sampleCmpLevelZero` (65).
     pub(super) fn lower_sample(&mut self, ab: usize, opcode: u32, args: &[DxV]) -> Option<MappedVal> {
         let th = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind, .. } = th else { return None };
+        let Handle::Heap { kind, .. } = th else {
+            super::super::set_why("sample_non_heap_tex");
+            return None;
+        };
         let sh = self.handle_of(*args.get(2)?)?;
-        let need_bias = matches!(opcode, 60 | 61 | 62 | 64);
+        let need_bias = matches!(opcode, 60 | 61 | 64);
         let (smp, smp_bias) = self.resolve_sampler_ex(sh, need_bias)?;
         let tex_ty = self.tex_ptr_ty(kind)?;
         if kind == 10 {
+            super::super::set_why("sample_tbuf");
             return None;
         }
         let (tex, tex_min_lod) = self.resolve_tex_with_min_lod(th, tex_ty)?;
@@ -535,12 +662,13 @@ impl<'a> LowerCtx<'a> {
         let is_frag = self.gfx.as_ref().is_some_and(|g| g.stage == StageKind::Fragment);
         match opcode {
             60 | 61 | 62 => {
-                let smp_bias = smp_bias?;
                 let (is_lod_v, lod, clamp) = if is_frag && opcode == 60 {
+                    let smp_bias = smp_bias?;
                     let dx_clamp = self.opt_f32_or_zero(args.get(10))?;
                     let c = self.air.emit(ab, self.f32_ty, AirOp::Call { func: fmax_fn, args: vec![tex_min_lod, dx_clamp] });
                     (self.air.c_i1(false), smp_bias, c)
                 } else if is_frag && opcode == 61 {
+                    let smp_bias = smp_bias?;
                     let b = self.val_of(*args.get(10)?)?;
                     let sum = self.air.emit(ab, self.f32_ty, AirOp::Bin { op: BinOp::Add, a: smp_bias, b, fast_math: self.fast_math });
                     let dx_clamp = self.opt_f32_or_zero(args.get(11))?;
@@ -549,18 +677,20 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     let raw_lod = match opcode {
                         60 => {
+                            let smp_bias = smp_bias?;
                             let dx_clamp = self.opt_f32_or_zero(args.get(10))?;
                             self.air.emit(ab, self.f32_ty, AirOp::Call { func: fmax_fn, args: vec![dx_clamp, smp_bias] })
                         }
                         61 => {
+                            let smp_bias = smp_bias?;
                             let b = self.val_of(*args.get(10)?)?;
                             let sum = self.air.emit(ab, self.f32_ty, AirOp::Bin { op: BinOp::Add, a: smp_bias, b, fast_math: self.fast_math });
                             let dx_clamp = self.opt_f32_or_zero(args.get(11))?;
                             self.air.emit(ab, self.f32_ty, AirOp::Call { func: fmax_fn, args: vec![dx_clamp, sum] })
                         }
                         62 => {
-                            let l = self.val_of(*args.get(10)?)?;
-                            self.air.emit(ab, self.f32_ty, AirOp::Bin { op: BinOp::Add, a: l, b: smp_bias, fast_math: self.fast_math })
+                            // D3D12 SampleLevel uses explicit LOD without sampler MipLODBias.
+                            self.val_of(*args.get(10)?)?
                         }
                         _ => unreachable!(),
                     };
@@ -568,6 +698,44 @@ impl<'a> LowerCtx<'a> {
                     (t_true, l, zf)
                 };
                 match kind {
+                    1 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_2d.v4f32",
+                            self.read_f32_ret,
+                            vec![self.tex2d_p, self.sampler_p, self.v2f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uv, t_true, off, is_lod_v, lod, clamp, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
+                    6 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let s_f = self.val_of(*args.get(4)?)?;
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let slice = f_to_slice(self, s_f);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_2d_array.v4f32",
+                            self.read_f32_ret,
+                            vec![self.tex2d_arr_p, self.sampler_p, self.v2f32_ty, self.i32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uv, slice, t_true, off, is_lod_v, lod, clamp, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
                     2 => {
                         let u = self.val_of(*args.get(3)?)?;
                         let v = self.val_of(*args.get(4)?)?;
@@ -646,7 +814,10 @@ impl<'a> LowerCtx<'a> {
                         });
                         Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
                     }
-                    _ => None,
+                    _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
                 }
             }
             63 => {
@@ -654,6 +825,52 @@ impl<'a> LowerCtx<'a> {
                 let dx_clamp = self.opt_f32_or_zero(args.get(16))?;
                 let clamp = self.air.emit(ab, self.f32_ty, AirOp::Call { func: fmax_fn, args: vec![tex_min_lod, dx_clamp] });
                 match kind {
+                    1 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let ddx_x = self.val_of(*args.get(10)?)?;
+                        let ddx = self.mk_v2f32(ab, ddx_x, zf);
+                        let ddy_x = self.val_of(*args.get(13)?)?;
+                        let ddy = self.mk_v2f32(ab, ddy_x, zf);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_2d_grad.v4f32",
+                            self.read_f32_ret,
+                            vec![self.tex2d_p, self.sampler_p, self.v2f32_ty, self.v2f32_ty, self.v2f32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uv, ddx, ddy, clamp, t_true, off, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
+                    6 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let s_f = self.val_of(*args.get(4)?)?;
+                        let slice = f_to_slice(self, s_f);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let ddx_x = self.val_of(*args.get(10)?)?;
+                        let ddx = self.mk_v2f32(ab, ddx_x, zf);
+                        let ddy_x = self.val_of(*args.get(13)?)?;
+                        let ddy = self.mk_v2f32(ab, ddy_x, zf);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_2d_array_grad.v4f32",
+                            self.read_f32_ret,
+                            vec![self.tex2d_arr_p, self.sampler_p, self.v2f32_ty, self.i32_ty, self.v2f32_ty, self.v2f32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uv, slice, ddx, ddy, clamp, t_true, off, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
                     2 => {
                         let u = self.val_of(*args.get(3)?)?;
                         let v = self.val_of(*args.get(4)?)?;
@@ -735,7 +952,10 @@ impl<'a> LowerCtx<'a> {
                         });
                         Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
                     }
-                    _ => None,
+                    _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
                 }
             }
             64 | 65 => {
@@ -756,7 +976,46 @@ impl<'a> LowerCtx<'a> {
                     let l = self.air.emit(ab, self.f32_ty, AirOp::Call { func: fmax_fn, args: vec![tex_min_lod, raw_lod] });
                     (t_true, l, zf)
                 };
+                let c1 = self.air.c_i32(1);
                 let res = match kind {
+                    1 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let dep = self.air.emit(ab, self.depth2d_p, AirOp::Cast { op: CastOp::Bitcast, v: tex });
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_compare_depth_2d.f32",
+                            self.cmp_f32_ret,
+                            vec![self.depth2d_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        self.air.emit(ab, self.cmp_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![dep, smp, c1, uv, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
+                        })
+                    }
+                    6 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.air.c_f32(0.5f32.to_bits());
+                        let uv = self.mk_v2f32(ab, u, v);
+                        let s_f = self.val_of(*args.get(4)?)?;
+                        let slice = f_to_slice(self, s_f);
+                        let ox = self.opt_const_i32_offset(args.get(7))?;
+                        let off = self.air.c_v2i32(ox, 0);
+                        let dep = self.air.emit(ab, self.depth2d_arr_p, AirOp::Cast { op: CastOp::Bitcast, v: tex });
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_compare_depth_2d_array.f32",
+                            self.cmp_f32_ret,
+                            vec![self.depth2d_arr_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.i32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        self.air.emit(ab, self.cmp_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![dep, smp, c1, uv, slice, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
+                        })
+                    }
                     2 => {
                         let u = self.val_of(*args.get(3)?)?;
                         let v = self.val_of(*args.get(4)?)?;
@@ -764,15 +1023,16 @@ impl<'a> LowerCtx<'a> {
                         let ox = self.opt_const_i32_offset(args.get(7))?;
                         let oy = self.opt_const_i32_offset(args.get(8))?;
                         let off = self.air.c_v2i32(ox, oy);
+                        let dep = self.air.emit(ab, self.depth2d_p, AirOp::Cast { op: CastOp::Bitcast, v: tex });
                         let fn_id = self.air.declare_fn(
                             "air.sample_compare_depth_2d.f32",
                             self.cmp_f32_ret,
-                            vec![self.tex2d_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            vec![self.depth2d_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
                             5,
                         );
                         self.air.emit(ab, self.cmp_f32_ret, AirOp::Call {
                             func: fn_id,
-                            args: vec![tex, smp, c0, uv, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
+                            args: vec![dep, smp, c1, uv, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
                         })
                     }
                     7 => {
@@ -784,30 +1044,114 @@ impl<'a> LowerCtx<'a> {
                         let ox = self.opt_const_i32_offset(args.get(7))?;
                         let oy = self.opt_const_i32_offset(args.get(8))?;
                         let off = self.air.c_v2i32(ox, oy);
+                        let dep = self.air.emit(ab, self.depth2d_arr_p, AirOp::Cast { op: CastOp::Bitcast, v: tex });
                         let fn_id = self.air.declare_fn(
                             "air.sample_compare_depth_2d_array.f32",
                             self.cmp_f32_ret,
-                            vec![self.tex2d_arr_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.i32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            vec![self.depth2d_arr_p, self.sampler_p, self.i32_ty, self.v2f32_ty, self.i32_ty, self.f32_ty, self.i1_ty, self.v2i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
                             5,
                         );
                         self.air.emit(ab, self.cmp_f32_ret, AirOp::Call {
                             func: fn_id,
-                            args: vec![tex, smp, c0, uv, slice, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
+                            args: vec![dep, smp, c1, uv, slice, cmp_val, t_true, off, is_lod_v, lod_or_bias, clamp, c0],
                         })
                     }
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("sample_cmp_kind:{kind}"));
+                        return None;
+                    }
                 };
                 let r0 = self.air.emit(ab, self.f32_ty, AirOp::ExtractValue { agg: res, idx: 0 });
                 Some(MappedVal::Fields(vec![r0, zf, zf, zf, c0]))
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
-    /// Lowers `dx.op.textureGather.f32` (73) for 2D and 2D-array textures.
+    /// Lowers `dx.op.calculateLOD.f32` (81) for fragment shaders on 1D/1D-array/2D/2D-array/3D/cube textures.
+    pub(super) fn lower_calculate_lod(&mut self, ab: usize, args: &[DxV]) -> Option<MappedVal> {
+        if !self.gfx.as_ref().is_some_and(|g| g.stage == StageKind::Fragment) {
+            super::super::set_why("calc_lod_non_frag");
+            return None;
+        }
+        let th = self.handle_of(*args.get(1)?)?;
+        let Handle::Heap { kind, .. } = th else {
+            super::super::set_why("calc_lod_non_heap_tex");
+            return None;
+        };
+        let sh = self.handle_of(*args.get(2)?)?;
+        let (smp, _) = self.resolve_sampler_ex(sh, false)?;
+        let tex_ty = self.tex_ptr_ty(kind)?;
+        if kind == 10 {
+            super::super::set_why("calc_lod_tbuf");
+            return None;
+        }
+        let tex = self.resolve_tex_ptr(th, tex_ty)?;
+        let c0 = self.air.c_i32(0);
+        let half = self.air.c_f32(0.5f32.to_bits());
+        let (suffix, coord, coord_ty) = match kind {
+            1 => {
+                let u = self.val_of(*args.get(3)?)?;
+                ("2d", self.mk_v2f32(ab, u, half), self.v2f32_ty)
+            }
+            2 => {
+                let u = self.val_of(*args.get(3)?)?;
+                let v = self.val_of(*args.get(4)?)?;
+                ("2d", self.mk_v2f32(ab, u, v), self.v2f32_ty)
+            }
+            6 => {
+                let u = self.val_of(*args.get(3)?)?;
+                ("2d_array", self.mk_v2f32(ab, u, half), self.v2f32_ty)
+            }
+            7 => {
+                let u = self.val_of(*args.get(3)?)?;
+                let v = self.val_of(*args.get(4)?)?;
+                ("2d_array", self.mk_v2f32(ab, u, v), self.v2f32_ty)
+            }
+            4 => {
+                let u = self.val_of(*args.get(3)?)?;
+                let v = self.val_of(*args.get(4)?)?;
+                let w = self.val_of(*args.get(5)?)?;
+                ("3d", self.mk_v3f32(ab, u, v, w), self.v3f32_ty)
+            }
+            5 => {
+                let u = self.val_of(*args.get(3)?)?;
+                let v = self.val_of(*args.get(4)?)?;
+                let w = self.val_of(*args.get(5)?)?;
+                ("cube", self.mk_v3f32(ab, u, v, w), self.v3f32_ty)
+            }
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                return None;
+            }
+        };
+        let emit_lod = |s: &mut Self, clamped: bool| -> AirV {
+            let mode = if clamped { "clamped" } else { "unclamped" };
+            let name = format!("air.calculate_{mode}_lod_texture_{suffix}");
+            let fn_id = s.air.declare_fn(&name, s.f32_ty, vec![tex_ty, s.sampler_p, coord_ty, s.i32_ty], 5);
+            s.air.emit(ab, s.f32_ty, AirOp::Call { func: fn_id, args: vec![tex, smp, coord, c0] })
+        };
+        let val = if let Some(cl) = self.const_u32(*args.get(6)?) {
+            emit_lod(self, cl != 0)
+        } else {
+            let cond = self.val_of(*args.get(6)?)?;
+            let clamped = emit_lod(self, true);
+            let unclamped = emit_lod(self, false);
+            self.air.emit(ab, self.f32_ty, AirOp::Select { cond, t: clamped, f: unclamped })
+        };
+        Some(MappedVal::Val(val))
+    }
+
+    /// Lowers `dx.op.textureGather.f32` (73) for 1D, 1D-array, 2D, and 2D-array textures.
     pub(super) fn lower_gather(&mut self, ab: usize, args: &[DxV]) -> Option<MappedVal> {
         let th = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind, .. } = th else { return None };
+        let Handle::Heap { kind, .. } = th else {
+            super::super::set_why("gather_non_heap_tex");
+            return None;
+        };
         let sh = self.handle_of(*args.get(2)?)?;
         let (smp, _) = self.resolve_sampler_ex(sh, false)?;
         let tex_ty = self.tex_ptr_ty(kind)?;
@@ -852,14 +1196,21 @@ impl<'a> LowerCtx<'a> {
                 });
                 Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
-    /// Lowers `dx.op.getDimensions` (72) guarded by `air.is_null_texture_*`.
+    /// Lowers `dx.op.getDimensions` (72) guarded by `air.is_null_texture_*` or
+    /// reading descriptor buffer byte size from `Entry + 16`.
     pub(super) fn lower_get_dimensions(&mut self, ab: usize, args: &[DxV]) -> Option<MappedVal> {
         let h = self.handle_of(*args.get(1)?)?;
-        let Handle::Heap { kind, .. } = h else { return None };
+        let Handle::Heap { def_ab, idx, kind, stride, .. } = h else {
+            super::super::set_why("getdim_non_heap");
+            return None;
+        };
         let mip = match args.get(2).copied()? {
             x if self.is_undef(x) => self.air.c_i32(0),
             other => self.val_of(other)?,
@@ -869,6 +1220,81 @@ impl<'a> LowerCtx<'a> {
             s.air.emit(ab, s.i32_ty, AirOp::Select { cond: is_null, t: c0, f: v })
         };
         match kind {
+            1 => {
+                // Texture1D backed by height-1 MTLTextureType2D.
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let null_fn = self.air.declare_fn("air.is_null_texture_2d", self.i1_ty, vec![self.tex2d_p], 4);
+                let is_null = self.air.emit(ab, self.i1_ty, AirOp::Call { func: null_fn, args: vec![tex] });
+                let wf = self.air.declare_fn("air.get_width_texture_2d", self.i32_ty, vec![self.tex2d_p, self.i32_ty], 4);
+                let mf = self.air.declare_fn("air.get_num_mip_levels_texture_2d", self.i32_ty, vec![self.tex2d_p], 4);
+                let wr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: wf, args: vec![tex, mip] });
+                let mr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: mf, args: vec![tex] });
+                let w = guard_null(self, is_null, wr);
+                let m = guard_null(self, is_null, mr);
+                Some(MappedVal::Fields(vec![w, c0, c0, m]))
+            }
+            6 => {
+                // Texture1DArray backed by height-1 MTLTextureType2DArray.
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let null_fn = self.air.declare_fn("air.is_null_texture_2d_array", self.i1_ty, vec![self.tex2d_arr_p], 4);
+                let is_null = self.air.emit(ab, self.i1_ty, AirOp::Call { func: null_fn, args: vec![tex] });
+                let wf = self.air.declare_fn("air.get_width_texture_2d_array", self.i32_ty, vec![self.tex2d_arr_p, self.i32_ty], 4);
+                let af = self.air.declare_fn("air.get_array_size_texture_2d_array", self.i32_ty, vec![self.tex2d_arr_p], 4);
+                let mf = self.air.declare_fn("air.get_num_mip_levels_texture_2d_array", self.i32_ty, vec![self.tex2d_arr_p], 4);
+                let wr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: wf, args: vec![tex, mip] });
+                let ar = self.air.emit(ab, self.i32_ty, AirOp::Call { func: af, args: vec![tex] });
+                let mr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: mf, args: vec![tex] });
+                let w = guard_null(self, is_null, wr);
+                let arr = guard_null(self, is_null, ar);
+                let m = guard_null(self, is_null, mr);
+                Some(MappedVal::Fields(vec![w, arr, c0, m]))
+            }
+            10 => {
+                let tbuf = self.resolve_tex_ptr(h, self.tbuf_p)?;
+                let null_fn = self.air.declare_fn("air.is_null_texture_buffer_1d", self.i1_ty, vec![self.tbuf_p], 4);
+                let is_null = self.air.emit(ab, self.i1_ty, AirOp::Call { func: null_fn, args: vec![tbuf] });
+                let wf = self.air.declare_fn("air.get_width_texture_buffer_1d", self.i32_ty, vec![self.tbuf_p], 4);
+                let wr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: wf, args: vec![tbuf] });
+                let w = guard_null(self, is_null, wr);
+                Some(MappedVal::Fields(vec![w, c0, c0, c0]))
+            }
+            11 => {
+                let target_ab = if self.air.const_int(idx).is_some() { self.entry_ab } else { def_ab };
+                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx)?;
+                let c16 = self.air.c_i64(16);
+                let sz_i8 = self.air.emit(
+                    target_ab,
+                    self.i8_p2,
+                    AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: entry_i8, indices: vec![c16] },
+                );
+                let i64_p2 = self.air.ptr(self.i64_ty, 2);
+                let sz_p = self.air.emit(target_ab, i64_p2, AirOp::Cast { op: CastOp::Bitcast, v: sz_i8 });
+                let sz_u64 = self.air.emit(target_ab, self.i64_ty, AirOp::Load { ptr: sz_p, align_log2: 3, volatile: false });
+                let sz_u32 = self.air.emit(target_ab, self.i32_ty, AirOp::Cast { op: CastOp::Trunc, v: sz_u64 });
+                Some(MappedVal::Fields(vec![sz_u32, c0, c0, c0]))
+            }
+            12 => {
+                if stride == 0 {
+                    super::super::set_why("getdim_struct_stride0");
+                    return None;
+                }
+                let target_ab = if self.air.const_int(idx).is_some() { self.entry_ab } else { def_ab };
+                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx)?;
+                let c16 = self.air.c_i64(16);
+                let sz_i8 = self.air.emit(
+                    target_ab,
+                    self.i8_p2,
+                    AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: entry_i8, indices: vec![c16] },
+                );
+                let i64_p2 = self.air.ptr(self.i64_ty, 2);
+                let sz_p = self.air.emit(target_ab, i64_p2, AirOp::Cast { op: CastOp::Bitcast, v: sz_i8 });
+                let sz_u64 = self.air.emit(target_ab, self.i64_ty, AirOp::Load { ptr: sz_p, align_log2: 3, volatile: false });
+                let st64 = self.air.c_i64(i64::from(stride));
+                let cnt64 = self.air.emit(target_ab, self.i64_ty, AirOp::Bin { op: BinOp::UDiv, a: sz_u64, b: st64, fast_math: 0 });
+                let cnt32 = self.air.emit(target_ab, self.i32_ty, AirOp::Cast { op: CastOp::Trunc, v: cnt64 });
+                let st32 = self.air.c_u32(stride);
+                Some(MappedVal::Fields(vec![cnt32, st32, c0, c0]))
+            }
             2 => {
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
                 let null_fn = self.air.declare_fn("air.is_null_texture_2d", self.i1_ty, vec![self.tex2d_p], 4);
@@ -936,7 +1362,10 @@ impl<'a> LowerCtx<'a> {
                 let c1 = self.air.c_i32(1);
                 Some(MappedVal::Fields(vec![w, ht, c1, m]))
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
@@ -961,19 +1390,55 @@ impl<'a> LowerCtx<'a> {
         atom_op: u32,
         args: &[DxV],
     ) -> Option<()> {
-        let Handle::Heap { kind, uav: true, .. } = h else { return None };
+        let Handle::Heap { kind, uav: true, .. } = h else {
+            super::super::set_why("tex_atomic64_not_uav_heap");
+            return None;
+        };
         let op_str = match atom_op {
             6 => "min",
             7 => "max",
-            _ => return None,
+            _ => {
+                super::super::set_why(format!("tex_atomic64_op:{atom_op}"));
+                return None;
+            }
         };
         let val = self.val_of(*args.get(6)?)?;
         let data = self.mk_v4i64_lane0(ab, val);
         let c0 = self.air.c_i32(0);
         let c3 = self.air.c_i32(3); // access::read_write
         match kind {
+            1 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.atomic_{op_str}_explicit_texture_2d.u.v4i64");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.void_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
+                Some(())
+            }
+            6 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let slice = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.atomic_{op_str}_explicit_texture_2d_array.u.v4i64");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.void_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] });
+                Some(())
+            }
             2 => {
                 if !self.is_undef(*args.get(5)?) {
+                    super::super::set_why("tex_atomic64_2d_has_c2");
                     return None;
                 }
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
@@ -1022,7 +1487,10 @@ impl<'a> LowerCtx<'a> {
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
                 Some(())
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("tex_kind:{kind}"));
+                None
+            }
         }
     }
 
@@ -1053,8 +1521,36 @@ impl<'a> LowerCtx<'a> {
         let c0 = self.air.c_i32(0);
         let c3 = self.air.c_i32(3); // access::read_write
         let res = match kind {
+            1 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.{op_name}_explicit_texture_2d.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] })
+            }
+            6 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(3)?)?;
+                let slice = self.val_of(*args.get(4)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let name = format!("air.{op_name}_explicit_texture_2d_array.{sgn}.v4i32");
+                let fn_id = self.air.declare_fn(
+                    &name,
+                    self.v4i32_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] })
+            }
             2 => {
                 if !self.is_undef(*args.get(5)?) {
+                    super::super::set_why("tex_atomic32_2d_has_c2");
                     return None;
                 }
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
@@ -1144,8 +1640,34 @@ impl<'a> LowerCtx<'a> {
         );
         self.air.emit(ab, self.void_ty, AirOp::Store { ptr: slot, val: cmp_vec, align_log2: 4, volatile: false });
         match kind {
+            1 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_2d.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tex2d_p, self.v2i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slot, new_vec, c0, c0, c3] });
+            }
+            6 => {
+                let tex = self.resolve_tex_ptr(h, self.tex2d_arr_p)?;
+                let cx = self.val_of(*args.get(2)?)?;
+                let slice = self.val_of(*args.get(3)?)?;
+                let coord = self.mk_v2i32(ab, cx, c0);
+                let fn_id = self.air.declare_fn(
+                    "air.atomic_compare_exchange_weak_explicit_texture_2d_array.u.v4i32",
+                    self.i1_ty,
+                    vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
+                    6,
+                );
+                let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, slot, new_vec, c0, c0, c3] });
+            }
             2 => {
                 if !self.is_undef(*args.get(4)?) {
+                    super::super::set_why("tex_cas32_2d_has_c2");
                     return None;
                 }
                 let tex = self.resolve_tex_ptr(h, self.tex2d_p)?;

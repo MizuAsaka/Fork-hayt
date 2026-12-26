@@ -1,11 +1,11 @@
 # Shader pipeline
 
 ## Today
-`hayt-shader`: gfx10 decode → `ir` (SSA) → `structure` (EXEC removed, per-lane booleans) → `range` → `resource` (descriptors traced to root parameters) → `emit::lower` (IR to `dx.op` LLVM 3.7 bitcode) → `emit::shader`/`container` (DXIL SM 6.6, `ResourceDescriptorHeap[]`, static samplers). D3DMetal compiles the DXIL. Wave64 programs run in two 32-lane halves (`host_wave32`, `halves_*`).
+Hayt compiles shaders directly from lowered SSA IR to **Apple AIR 2.7 (`MTLB` v2.8)** inside `crates/hayt-shader/src/emit/air/`, packaged in `HAIR` envelopes and loaded directly via `[device newLibraryWithData:]`. No external Apple Metal Shader Converter (`libmetalirconverter.dylib`) or GPTK `.dmg` is required.
 
-Reusable for Metal as is: gfx10, ir, structure, range, resource, native, io, and the `HostShader` binding contract (`emit/mod.rs`). DXIL-specific (about 16k lines): `emit/lower.rs`, `bitcode.rs`, `shader.rs`, `container.rs`, `validator.rs`.
+The legacy Route 1 (MSC) notes below are retained for historical measurement context only; `msc.rs`, `msc-pool.h`, `msc-worker.c`, and non-fused `IRRuntime` Object+Mesh emulation have been retired.
 
-## Route 1: Apple Metal Shader Converter (MSC)
+## Historical Route 1: Apple Metal Shader Converter (MSC, retired)
 Our DXIL into MSC (`libmetalirconverter`, metallib). No new emitter. What is known about this route:
 - MSC refuses `WaveSize(64)`: every console wave is split into two 32-lane host waves; divergent cross-lane code is refused, and refused shaders skip their draws (the world renders dark).
 - Unverified for us: whether MSC accepts our hand-written bitcode, mesh shaders and 64-bit heap atomics. Needs a probe (MSC must be installed: developer.apple.com/metal/shader-converter).

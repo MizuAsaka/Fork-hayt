@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ab_pr  # noqa: E402
+import check_burst_flicker  # noqa: E402
+import run_bench  # noqa: E402
 import score_log  # noqa: E402
 
 
@@ -284,6 +286,73 @@ log_lines = [
             summary = json.loads((out_dir / "ab-summary.json").read_text(encoding="utf-8"))
             self.assertFalse(summary["passed"])
             self.assertEqual(len(summary["baseline_failures"]), 2, summary["baseline_failures"])
+
+    def test_interleaved_fg_burst_discovery_order(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-fg-burst-") as td:
+            shots = Path(td)
+            for name in ("t002s-b0.png", "t002s-b0-fg.png", "t002s-b1.png", "t002s-b2.png", "t002s-b2-fg.png"):
+                (shots / name).write_bytes(b"png")
+            real = check_burst_flicker.discover_bursts(shots)
+            self.assertEqual([p.name for p in real["t002s"]], ["t002s-b0.png", "t002s-b1.png", "t002s-b2.png"])
+            inter = check_burst_flicker.discover_interleaved_bursts(shots)
+            self.assertEqual(
+                [p.name for p in inter["t002s"]],
+                ["t002s-b0-fg.png", "t002s-b0.png", "t002s-b1.png", "t002s-b2-fg.png", "t002s-b2.png"],
+            )
+
+    def test_chroma_blink_and_drift_metrics(self) -> None:
+        px = check_burst_flicker.PIPE_W * check_burst_flicker.PIPE_H
+        f0 = bytearray([100, 100, 100] * px)
+        # Middle frame shifts R up by +40 and B down by -40 (constant luma ~100, strong chroma flash!)
+        f1 = bytearray([100, 100, 100] * px)
+        for y in range(check_burst_flicker.TILE_H):
+            for x in range(check_burst_flicker.TILE_W):
+                off = (y * check_burst_flicker.PIPE_W + x) * 3
+                f1[off] = 140
+                f1[off + 2] = 60
+        f2 = bytearray([110, 110, 110] * px)
+        res = check_burst_flicker.analyze_temporal_blink_raws([bytes(f0), bytes(f1), bytes(f2)])
+        self.assertEqual(res["worst_chroma_tile"], [0, 0])
+        self.assertGreater(res["worst_chroma_blink_tile_mean"], 75.0)
+        self.assertAlmostEqual(res["burst_drift_luma"], 10.0, places=2)
+        self.assertAlmostEqual(res["burst_drift_chroma"], 0.0, places=2)
+
+    def test_run_bench_dry_run_supports_visual_interval_and_fg(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hayt-rb-dry-") as td:
+            tmp = Path(td)
+            (tmp / "virage.dll").write_bytes(b"MZ")
+            tracks = tmp / "tracks" / "zones"
+            tracks.mkdir(parents=True)
+            (tracks / "demo.toml").write_text(
+                '[route]\nmotion = "actor"\nstart = [0, 0, 0]\nend = [10, 0, 0]\n\n[[passes]]\nname = "p1"\nseconds = 20\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "run_bench.py",
+                    "--repo", str(tmp),
+                    "--game", str(tmp / "game.exe"),
+                    "--mods-dir", str(tmp),
+                    "--tracks-dir", str(tmp / "tracks"),
+                    "--track", "demo",
+                    "--visual-shots",
+                    "--visual-capture", "metal",
+                    "--visual-interval", "5",
+                    "--visual-burst", "6",
+                    "--visual-burst-stride", "1",
+                    "--visual-fg",
+                    "--dry-run",
+                ]
+                with redirect_stdout(buf):
+                    rc = run_bench.main()
+            finally:
+                sys.argv = old_argv
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue().split("\n\nCommand:", 1)[0])
+            self.assertEqual(payload["env_overrides"].get("HAYT_VISUAL_SHOT_FG"), "1")
+            self.assertIn("HAYT_VISUAL_SHOT_DIR", payload["env_overrides"])
 
 
 if __name__ == "__main__":

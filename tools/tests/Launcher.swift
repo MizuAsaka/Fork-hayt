@@ -87,9 +87,7 @@ struct LauncherTests {
 
         // 5. ARM64 Wine + CrossArchitecture + bridge install detection
         let arm64Cache = temp.appendingPathComponent("arm64-cache")
-        let fakeMsc = temp.appendingPathComponent("libmetalirconverter.dylib")
-        precondition(!Settings.arm64Installed(root: repo, cache: arm64Cache, msc: fakeMsc))
-        try Data().write(to: fakeMsc)
+        precondition(!Settings.arm64Installed(root: repo, cache: arm64Cache))
         let arm64Wine = arm64Cache.appendingPathComponent("target/wine-arm64")
         for exeRel in ["bin/wine", "lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine"] {
             let f = arm64Wine.appendingPathComponent(exeRel)
@@ -97,13 +95,13 @@ struct LauncherTests {
             try "#!/bin/sh\n".write(to: f, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
         }
-        precondition(!Settings.arm64Installed(root: repo, cache: arm64Cache, msc: fakeMsc))
+        precondition(!Settings.arm64Installed(root: repo, cache: arm64Cache))
         for part in ["aarch64-windows/hayt_metal.dll", "aarch64-unix/hayt_metal.so"] {
             let f = repo.appendingPathComponent("target/metal-arm64/" + part)
             try fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: f)
         }
-        precondition(Settings.arm64Installed(root: repo, cache: arm64Cache, msc: fakeMsc))
+        precondition(Settings.arm64Installed(root: repo, cache: arm64Cache))
         precondition(!Settings.arm64CrossArchInstalled(root: repo, cache: arm64Cache))
         try fm.createDirectory(
             at: arm64Wine.appendingPathComponent("lib/external/CrossArchitecture.framework"),

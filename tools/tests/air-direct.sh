@@ -143,7 +143,7 @@ let fbPtr = resBuf.contents().bindMemory(to: Int32.self, capacity: inputs.count 
 for i in 0..<inputs.count {
     let x = inputs[i]
     let expLo: Int32 = x == 0 ? -1 : Int32(x.trailingZeroBitCount)
-    let expHi: Int32 = x == 0 ? -1 : Int32(31 - x.leadingZeroBitCount)
+    let expHi: Int32 = x == 0 ? -1 : Int32(x.leadingZeroBitCount)
     precondition(fbPtr[i * 2] == expLo && fbPtr[i * 2 + 1] == expHi,
                  "firstbit[\(i)] x=\(String(x, radix: 16)): got (\(fbPtr[i*2]), \(fbPtr[i*2+1])), expected (\(expLo), \(expHi))")
 }
@@ -365,7 +365,7 @@ if device.supportsRaytracing {
     precondition(buildCb.status == .completed, "AS build failed: \(String(describing: buildCb.error))")
 
     let metaBuf = device.makeBuffer(length: 16, options: .storageModeShared)!
-    metaBuf.contents().storeBytes(of: UInt32(0x1234), toByteOffset: 0, as: UInt32.self)
+    metaBuf.contents().storeBytes(of: UInt32(0xAB00_1234), toByteOffset: 0, as: UInt32.self)
     let hdrBuf = device.makeBuffer(length: 16, options: .storageModeShared)!
     hdrBuf.contents().storeBytes(of: tlas.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
     hdrBuf.contents().storeBytes(of: metaBuf.gpuAddress, toByteOffset: 8, as: UInt64.self)
@@ -401,7 +401,7 @@ if device.supportsRaytracing {
     precondition(abs(rf[2] - 0.25) < 1e-4 && abs(rf[3] - 0.25) < 1e-4, "hit bary got (\(rf[2]), \(rf[3])) exp (0.25, 0.25)")
     precondition(ri[5] == 0, "hit inst_idx got \(ri[5]) exp 0")
     precondition(ri[6] == 77, "hit inst_id got \(ri[6]) exp 77")
-    precondition(ri[7] == 0x1234, "hit contrib got \(String(ri[7], radix: 16)) exp 1234")
+    precondition(ri[7] == 0xAB00_1234, "hit contrib got \(String(ri[7], radix: 16)) exp ab001234")
     precondition(ri[8] == 0, "miss status got \(ri[8]) exp 0")
     print("air-direct: tier3_ray_query PASS (hit t=\(rf[1]) bary=(\(rf[2]),\(rf[3])) id=\(ri[6]) contrib=0x\(String(ri[7], radix: 16)), miss=0)")
 } else {
@@ -817,6 +817,326 @@ if device.supportsFamily(.apple9) {
         precondition(m8BarPtr[32 + i] == 230, "m8 bar post[\(i)] got \(m8BarPtr[32 + i]) exp 230")
     }
     print("air-direct: m8_live_range_shrink_barrier PASS (32/32 bit-exact, maxTG=\(m8BarPso.maxTotalThreadsPerThreadgroup))")
+}
+
+// 20. Phase C2: FirstbitHi (33, MSB), FirstbitShi (34), dot4AddPacked.i32 (163).
+do {
+    let c2BitsLib = try loadLib("c2_bits_dot4.metallib")
+    let c2BitsPso = try device.makeComputePipelineState(function: c2BitsLib.makeFunction(name: "main")!)
+    let vals: [UInt32] = [0, 1, 0x8000_0000, 0xffff_ffff, 0xffff_fffe, 0x0010_0000, 0x0102_0304, 0xfe01_00ff]
+    let inB = device.makeBuffer(bytes: vals, length: vals.count * 4, options: .storageModeShared)!
+    let outB = device.makeBuffer(length: vals.count * 12, options: .storageModeShared)!
+    memset(outB.contents(), 0xaa, vals.count * 12)
+    let topB = device.makeBuffer(length: 16, options: .storageModeShared)!
+    topB.contents().storeBytes(of: inB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 8, as: UInt64.self)
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(c2BitsPso)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(inB, usage: .read)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: vals.count, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "c2_bits_dot4 failed: \(String(describing: cb.error))")
+    let op = outB.contents().bindMemory(to: Int32.self, capacity: vals.count * 3)
+    for i in 0..<vals.count {
+        let x = vals[i]
+        let expHi: Int32 = x == 0 ? -1 : Int32(x.leadingZeroBitCount)
+        let sx = Int32(bitPattern: x)
+        let adj = x ^ UInt32(bitPattern: sx >> 31)
+        let expShi: Int32 = adj == 0 ? -1 : Int32(adj.leadingZeroBitCount)
+        var acc: Int32 = 8
+        let b: [Int32] = [4, 3, 2, 1]
+        for k in 0..<4 {
+            let byte = Int32(Int8(bitPattern: UInt8((x >> (k * 8)) & 0xff)))
+            acc &+= byte &* b[k]
+        }
+        precondition(op[i * 3 + 0] == expHi && op[i * 3 + 1] == expShi && op[i * 3 + 2] == acc,
+                     "c2_bits_dot4[\(i)] x=\(String(x, radix: 16)): got (\(op[i*3]), \(op[i*3+1]), \(op[i*3+2])) exp (\(expHi), \(expShi), \(acc))")
+    }
+    print("air-direct: c2_bits_dot4 PASS (8/8 bit-exact: FirstbitHi MSB, FirstbitShi, dot4AddPacked)")
+}
+
+// 21. Phase C2: Texture1D (height-1 2D) load+getDimensions, TypedBuffer/RawBuffer/StructuredBuffer getDimensions.
+do {
+    let lib = try loadLib("c2_tex1d_getdim.metallib")
+    let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
+    let t1dDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: 8, height: 1, mipmapped: false)
+    t1dDesc.usage = [.shaderRead]
+    let t1d = device.makeTexture(descriptor: t1dDesc)!
+    var t1dData = [Float](repeating: 0, count: 8 * 4)
+    t1dData[2 * 4 + 0] = 0.625
+    t1d.replace(region: MTLRegionMake2D(0, 0, 8, 1), mipmapLevel: 0, withBytes: t1dData, bytesPerRow: 8 * 16)
+
+    let tbBack = device.makeBuffer(length: 12 * 16, options: .storageModeShared)!
+    memset(tbBack.contents(), 0, 12 * 16)
+    let tbDesc = MTLTextureDescriptor.textureBufferDescriptor(with: .rgba32Float, width: 12, resourceOptions: .storageModeShared, usage: [.shaderRead])
+    let tbuf = tbBack.makeTexture(descriptor: tbDesc, offset: 0, bytesPerRow: 12 * 16)!
+
+    let heap = device.makeBuffer(length: 24 * 4, options: .storageModeShared)!
+    memset(heap.contents(), 0, 24 * 4)
+    // slot 0: Texture1D (width 8)
+    heap.contents().storeBytes(of: t1d.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+    // slot 1: TypedBuffer (width 12)
+    heap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: 24 + 8, as: UInt64.self)
+    // slot 2: RawBuffer (byte size 1024)
+    heap.contents().storeBytes(of: UInt64(1024), toByteOffset: 48 + 16, as: UInt64.self)
+    // slot 3: StructuredBuffer (byte size 160, stride 16 -> count 10)
+    heap.contents().storeBytes(of: UInt64(160), toByteOffset: 72 + 16, as: UInt64.self)
+
+    let outB = device.makeBuffer(length: 32, options: .storageModeShared)!
+    memset(outB.contents(), 0, 32)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(heap, offset: 0, index: 0)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(t1d, usage: .read)
+    enc.useResource(tbuf, usage: .read)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "c2_tex1d_getdim failed: \(String(describing: cb.error))")
+    let oi = outB.contents().bindMemory(to: UInt32.self, capacity: 8)
+    let of = outB.contents().bindMemory(to: Float.self, capacity: 8)
+    precondition(oi[0] == 8 && oi[1] == 12 && oi[2] == 1024 && oi[3] == 10 && oi[4] == 16 && abs(of[5] - 0.625) < 1e-4,
+                 "c2_tex1d_getdim got (\(oi[0]), \(oi[1]), \(oi[2]), \(oi[3]), \(oi[4]), \(of[5])) exp (8, 12, 1024, 10, 16, 0.625)")
+    print("air-direct: c2_tex1d_getdim PASS (t1d_w=8, tbuf_w=12, raw=1024, str=10x16, texel=0.625)")
+}
+
+// 22. Phase C2: Fragment calculateLOD.f32 (81) + dual-source blend (target 0 + target 1).
+do {
+    let psLib = try loadLib("c2_frag_lod_dual.metallib")
+    let vsSrc = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct VOut { float4 pos [[position]]; float2 uv [[user(texcoord0)]]; };
+    vertex VOut v_lod(uint vid [[vertex_id]]) {
+        float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+        return { float4(p, 0.0, 1.0), p * 0.5 + 0.5 };
+    }
+    """
+    let vsLib = try device.makeLibrary(source: vsSrc, options: nil)
+    let lodTexDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: true)
+    lodTexDesc.usage = [.shaderRead]
+    let lodTex = device.makeTexture(descriptor: lodTexDesc)!
+    let sd = MTLSamplerDescriptor()
+    sd.minFilter = .linear; sd.magFilter = .linear; sd.mipFilter = .linear
+    sd.supportArgumentBuffers = true
+    let smp = device.makeSamplerState(descriptor: sd)!
+    let resHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(resHeap.contents(), 0, 24)
+    resHeap.contents().storeBytes(of: lodTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+    let stTbl = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(stTbl.contents(), 0, 24)
+    stTbl.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: stTbl.gpuAddress, toByteOffset: 0, as: UInt64.self)
+
+    let rtDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 4, height: 4, mipmapped: false)
+    rtDesc.usage = [.renderTarget, .shaderRead]
+    rtDesc.storageMode = .shared
+    let rt = device.makeTexture(descriptor: rtDesc)!
+    let rpd = MTLRenderPipelineDescriptor()
+    rpd.vertexFunction = vsLib.makeFunction(name: "v_lod")!
+    rpd.fragmentFunction = psLib.makeFunction(name: "main")!
+    let ca = rpd.colorAttachments[0]!
+    ca.pixelFormat = .rgba8Unorm
+    ca.isBlendingEnabled = true
+    ca.sourceRGBBlendFactor = .source1Color
+    ca.destinationRGBBlendFactor = .oneMinusSource1Color
+    ca.sourceAlphaBlendFactor = .source1Alpha
+    ca.destinationAlphaBlendFactor = .oneMinusSource1Alpha
+    let pso = try device.makeRenderPipelineState(descriptor: rpd)
+
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = rt
+    pass.colorAttachments[0].loadAction = .clear
+    // Clear to (0.0, 0.0, 0.0, 0.0); dual-source src1 = 0.5 blends src0 with dst (0).
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+    pass.colorAttachments[0].storeAction = .store
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
+    enc.setRenderPipelineState(pso)
+    enc.setFragmentBuffer(resHeap, offset: 0, index: 0)
+    enc.setFragmentBuffer(topB, offset: 0, index: 2)
+    enc.useResource(lodTex, usage: .read, stages: .fragment)
+    enc.useResource(stTbl, usage: .read, stages: .fragment)
+    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "c2_frag_lod_dual failed: \(String(describing: cb.error))")
+    var outPx = [UInt8](repeating: 0, count: 4 * 4 * 4)
+    rt.getBytes(&outPx, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+    // With 4x4 target & 16x16 texture, LOD = log2(16/4) = 2.0 (clamped to >=1.0 in rgba8Unorm) and alpha = 1.0 * 0.5 = 128.
+    precondition(outPx[0] >= 120 && outPx[1] >= 120 && abs(Int(outPx[3]) - 128) <= 3,
+                 "c2_frag_lod_dual pixel got (\(outPx[0]), \(outPx[1]), \(outPx[2]), \(outPx[3])) exp (>=120, >=120, 0, ~128)")
+    print("air-direct: c2_frag_lod_dual PASS (pixel=(\(outPx[0]),\(outPx[1]),\(outPx[2]),\(outPx[3])))")
+}
+
+// 23. Phase C2: Fused single-stage Direct-AIR Mesh shader for rectangle_gs (non-indexed AND 16-bit indexed).
+do {
+    let msLib = try loadLib("c2_fused_rect_mesh.metallib")
+    let psSrc = """
+    #include <metal_stdlib>
+    using namespace metal;
+    fragment float4 p_solid() { return float4(0.25, 0.75, 0.5, 1.0); }
+    """
+    let psLib = try device.makeLibrary(source: psSrc, options: nil)
+    let md = MTLMeshRenderPipelineDescriptor()
+    md.meshFunction = msLib.makeFunction(name: "main")!
+    md.fragmentFunction = psLib.makeFunction(name: "p_solid")!
+    md.colorAttachments[0].pixelFormat = .rgba8Unorm
+    md.maxTotalThreadsPerMeshThreadgroup = 24
+    let (pso, _) = try device.makeRenderPipelineState(descriptor: md, options: [])
+
+    struct DrawInfo {
+        var indexType: UInt16 = 0
+        var topology: UInt8 = 3
+        var threadsPerPatch: UInt8 = 0
+        var primsPerMesh: UInt16 = 24
+        var objVerts: UInt16 = 24
+        var meshPrims: UInt16 = 24
+        var geomInst: UInt16 = 1
+        var patchesPerObj: UInt16 = 0
+        var controlPoints: UInt16 = 0
+        var indexBuffer: UInt64 = 0
+    }
+    precondition(MemoryLayout<DrawInfo>.size == 24)
+
+    let rtDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+    rtDesc.usage = [.renderTarget, .shaderRead]
+    rtDesc.storageMode = .shared
+
+    func runRect(indexed: Bool) -> [UInt8] {
+        let rt = device.makeTexture(descriptor: rtDesc)!
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = rt
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+        let cb = queue.makeCommandBuffer()!
+        let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
+        enc.setRenderPipelineState(pso)
+        var gargs: [UInt32] = [3, 1, 0, 0, 0]
+        var info = DrawInfo()
+        let ib = device.makeBuffer(bytes: [UInt16(24), UInt16(25), UInt16(26)], length: 6, options: .storageModeShared)!
+        if indexed {
+            info.indexType = 1
+            info.indexBuffer = ib.gpuAddress
+            enc.useResource(ib, usage: .read, stages: .mesh)
+        }
+        enc.setMeshBytes(&gargs, length: gargs.count * 4, index: 4)
+        enc.setMeshBytes(&info, length: 24, index: 5)
+        enc.drawMeshThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                 threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1),
+                                 threadsPerMeshThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        precondition(cb.status == .completed, "c2_fused_rect_mesh indexed=\(indexed) failed: \(String(describing: cb.error))")
+        var px = [UInt8](repeating: 0, count: 16 * 16 * 4)
+        rt.getBytes(&px, bytesPerRow: 16 * 4, from: MTLRegionMake2D(0, 0, 16, 16), mipmapLevel: 0)
+        return px
+    }
+
+    // Non-indexed rect spans NDC [-0.5, 0.5] x [-0.5, 0.5] -> pixels x in [4..11], y in [4..11].
+    // Check lower-left triangle (5, 10) AND completed upper-right triangle (10, 5), plus outside (1, 1).
+    let ni = runRect(indexed: false)
+    func at(_ buf: [UInt8], _ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
+        let i = (y * 16 + x) * 4; return (buf[i], buf[i + 1], buf[i + 2])
+    }
+    let niTri0 = at(ni, 5, 10)
+    let niTri1 = at(ni, 10, 5)
+    let niOut = at(ni, 1, 1)
+    precondition(abs(Int(niTri0.0) - 64) <= 2 && abs(Int(niTri0.1) - 191) <= 2, "rect NI tri0 got \(niTri0)")
+    precondition(abs(Int(niTri1.0) - 64) <= 2 && abs(Int(niTri1.1) - 191) <= 2, "rect NI tri1 (completed quad corner!) got \(niTri1)")
+    precondition(niOut == (0, 0, 0), "rect NI outside got \(niOut)")
+
+    // 16-bit indexed rect reads indices [24,25,26] -> shifted +0.5 in X -> NDC [0.0, 1.0] x [-0.5, 0.5] -> x in [8..15], y in [4..11].
+    let ix = runRect(indexed: true)
+    let ixTri0 = at(ix, 9, 10)
+    let ixTri1 = at(ix, 14, 5)
+    let ixLeft = at(ix, 5, 10)
+    precondition(abs(Int(ixTri0.0) - 64) <= 2 && abs(Int(ixTri0.1) - 191) <= 2, "rect IX tri0 got \(ixTri0)")
+    precondition(abs(Int(ixTri1.0) - 64) <= 2 && abs(Int(ixTri1.1) - 191) <= 2, "rect IX tri1 (completed quad corner!) got \(ixTri1)")
+    precondition(ixLeft == (0, 0, 0), "rect IX left-outside got \(ixLeft)")
+    print("air-direct: c2_fused_rect_mesh PASS (non-indexed + 16-bit indexed, both triangles bit-exact)")
+}
+
+// 24. Phase C2: Constant global array lookup table (addrspace(2) constant + !invariant.load).
+do {
+    let lib = try loadLib("c2_const_table.metallib")
+    let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
+    let outB = device.makeBuffer(length: 8 * 4, options: .storageModeShared)!
+    memset(outB.contents(), 0, 8 * 4)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 8, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "c2_const_table failed: \(String(describing: cb.error))")
+    let op = outB.contents().bindMemory(to: UInt32.self, capacity: 8)
+    for i in 0..<8 {
+        let exp = UInt32(0x1000_0000) &+ UInt32(i) &* UInt32(0x0102_0304)
+        precondition(op[i] == exp, "c2_const_table[\(i)] got \(String(op[i], radix: 16)) exp \(String(exp, radix: 16))")
+    }
+    print("air-direct: c2_const_table PASS (8/8 bit-exact addrspace(2) constant LUT)")
+}
+
+// 25. Phase C2: dx.types.Handle Phi selecting between two resource heap buffer slots.
+do {
+    let lib = try loadLib("c2_handle_phi.metallib")
+    let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
+    let b0 = device.makeBuffer(bytes: [UInt32(0xaaaa_1111)], length: 4, options: .storageModeShared)!
+    let b1 = device.makeBuffer(bytes: [UInt32(0xbbbb_2222)], length: 4, options: .storageModeShared)!
+    let heap = device.makeBuffer(length: 48, options: .storageModeShared)!
+    memset(heap.contents(), 0, 48)
+    heap.contents().storeBytes(of: b0.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 16, as: UInt64.self)
+    heap.contents().storeBytes(of: b1.gpuAddress, toByteOffset: 24, as: UInt64.self)
+    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 40, as: UInt64.self)
+    let outB = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(outB.contents(), 0, 16)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(heap, offset: 0, index: 0)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(b0, usage: .read)
+    enc.useResource(b1, usage: .read)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 4, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "c2_handle_phi failed: \(String(describing: cb.error))")
+    let op = outB.contents().bindMemory(to: UInt32.self, capacity: 4)
+    for i in 0..<4 {
+        let exp: UInt32 = (i & 1) == 1 ? 0xbbbb_2222 : 0xaaaa_1111
+        precondition(op[i] == exp, "c2_handle_phi[\(i)] got \(String(op[i], radix: 16)) exp \(String(exp, radix: 16))")
+    }
+    print("air-direct: c2_handle_phi PASS (4/4 bit-exact dx.types.Handle Phi)")
 }
 SWIFT
 

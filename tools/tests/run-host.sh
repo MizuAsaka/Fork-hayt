@@ -82,7 +82,6 @@ for test_script in \
     tools/tests/residency-partition.sh \
     tools/tests/fg-spacing.sh \
     tools/tests/archive-batch.sh \
-    tools/tests/msc-pool.sh \
     tools/tests/placed-atomic.sh \
     tools/tests/matmul-dispatch.sh \
     tools/tests/game-app.sh \

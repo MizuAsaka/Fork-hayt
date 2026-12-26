@@ -411,21 +411,6 @@ def wait_for_gpu_memory(timeout_s: float = 45.0) -> int | None:
     return last
 
 
-def is_arm64_macho(path: Path) -> bool:
-    if not path.is_file():
-        return False
-    try:
-        out = subprocess.check_output(
-            ["file", "-bL", str(path)],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return False
-    first_line = out.splitlines()[0] if out else ""
-    return "arm64" in first_line
-
-
 def resolve_hayt_cli(repo: Path) -> list[str]:
     """Locate the native `hayt` host CLI binary (release -> debug -> PATH -> cargo)."""
     for cand in (repo / "target/release/hayt", repo / "target/debug/hayt"):
@@ -448,29 +433,6 @@ def extract_hayt_manifest(log_path: Path) -> str | None:
                 return m.group(0)
     except OSError:
         return None
-    return None
-
-
-def find_arm64_msc_lib(
-    caller_value: str | None = None,
-    repo: Path | None = None,
-) -> Path | None:
-    candidates: list[Path] = []
-    if caller_value:
-        candidates.append(Path(caller_value))
-    if repo is not None:
-        candidates.append(repo / "target/wine-arm64/lib/external/libmetalirconverter.dylib")
-    home = os.environ.get("HOME")
-    if home:
-        for cache_root in ("hayt-macos-arm64", "winmac-macos-arm64"):
-            candidates.append(
-                Path(home) / "Library/Caches" / cache_root / "target/wine-arm64/lib/external/libmetalirconverter.dylib"
-            )
-    candidates.append(Path("/usr/local/lib/libmetalirconverter.dylib"))
-    candidates.append(Path("/opt/homebrew/lib/libmetalirconverter.dylib"))
-    for cand in candidates:
-        if is_arm64_macho(cand):
-            return cand
     return None
 
 
@@ -572,17 +534,6 @@ def run_offline_prewarm(
     base_env: dict[str, str],
 ) -> bool:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    msc_lib = find_arm64_msc_lib(
-        base_env.get("HAYT_MSC_LIB") or os.environ.get("HAYT_MSC_LIB"),
-        repo=repo,
-    )
-    if msc_lib is None:
-        print(
-            "[bench-mac] error: no arm64-capable libmetalirconverter.dylib found for offline prewarm",
-            file=sys.stderr,
-        )
-        return False
-
     strip_keys = {
         "HAYT_MODS_DIR",
         "VIRAGE_FLIGHT",
@@ -598,12 +549,11 @@ def run_offline_prewarm(
             if k in strip_keys or k.startswith("BENCHMARK_"):
                 pre_env.pop(k, None)
         pre_env["HAYT_CACHE_DIR"] = str(cache_dir)
-        pre_env["HAYT_MSC_LIB"] = str(msc_lib)
         pre_env["HAYT_PREWARM"] = mode
         pre_env["HAYT_PREWARM_WINDOW"] = "0"
         log_file = run_dir / f"prewarm-{mode}.log"
         print(
-            f"[bench-mac] offline prewarm mode={mode} msc={msc_lib} cache={cache_dir}",
+            f"[bench-mac] offline prewarm mode={mode} (Direct-AIR) cache={cache_dir}",
             file=sys.stderr,
             flush=True,
         )
@@ -831,6 +781,8 @@ def execute_single_pass(
     visual_capture: str = "auto",
     visual_burst: int = 1,
     visual_burst_stride: int = 4,
+    visual_interval: float = 0.0,
+    visual_fg: bool = False,
 ) -> tuple[bool, bool]:
     pass_dir.mkdir(parents=True, exist_ok=True)
     (pass_dir / "metrics").mkdir(exist_ok=True)
@@ -860,6 +812,8 @@ def execute_single_pass(
             use_metal_shots = True
             combined_overrides["HAYT_VISUAL_SHOT_DIR"] = str(shots_dir)
             combined_overrides["HAYT_VISUAL_SHOT_TRIGGER"] = str(trigger_path)
+            if visual_fg:
+                combined_overrides["HAYT_VISUAL_SHOT_FG"] = "1"
 
     pass_meta = dict(meta_template)
     pass_meta["run_dir"] = str(pass_dir)
@@ -898,6 +852,31 @@ def execute_single_pass(
         if visual_burst <= 1:
             return [shots_dir / f"{label}.png"]
         return [shots_dir / f"{label}-b{i}.png" for i in range(visual_burst)]
+
+    def paired_fg_files(label: str) -> list[Path]:
+        assert shots_dir is not None
+        if not (visual_fg and use_metal_shots):
+            return []
+        if visual_burst <= 1:
+            cand = shots_dir / f"{label}-fg.png"
+            return [cand] if cand.is_file() and cand.stat().st_size > 0 else []
+        out: list[Path] = []
+        for i in range(visual_burst):
+            cand = shots_dir / f"{label}-b{i}-fg.png"
+            if cand.is_file() and cand.stat().st_size > 0:
+                out.append(cand)
+        return out
+
+    def interval_offsets(seconds: int, interval: float) -> list[float]:
+        if interval <= 0.0:
+            return []
+        limit = max(2.0, float(seconds) - 2.0)
+        offs: list[float] = []
+        t = 2.0
+        while t <= limit + 1e-6:
+            offs.append(round(t, 3))
+            t += interval
+        return offs
 
     def schedule_shot(label: str, delay_s: float, ev: dict[str, Any]) -> None:
         prefix = f"p{max(1, cur_pass_idx)}-" if len(passes) > 1 else ""
@@ -957,6 +936,7 @@ def execute_single_pass(
                 completed_shots.append({
                     "label": item["label"],
                     "files": [str(p) for p in present],
+                    "fg_files": [str(p) for p in paired_fg_files(item["label"])],
                     "capture_method": "metal",
                     "wall_utc": item["triggered_utc"],
                     "scenario_event": item["event"],
@@ -970,6 +950,7 @@ def execute_single_pass(
                     completed_shots.append({
                         "label": item["label"],
                         "files": [str(p) for p in present],
+                        "fg_files": [str(p) for p in paired_fg_files(item["label"])],
                         "capture_method": "metal-partial",
                         "wall_utc": item["triggered_utc"],
                         "scenario_event": item["event"],
@@ -1054,8 +1035,13 @@ def execute_single_pass(
                                     elif ev.get("event") == "phase" and ev.get("name") == "flight":
                                         flight_started = True
                                         if visual_shots:
-                                            schedule_shot("01-day-start", 2.0, ev)
-                                    elif ev.get("event") == "checkpoint" and visual_shots:
+                                            if visual_interval > 0.0:
+                                                ps_idx = min(max(0, cur_pass_idx - 1), len(passes) - 1)
+                                                for off_s in interval_offsets(passes[ps_idx].seconds, visual_interval):
+                                                    schedule_shot(f"t{int(round(off_s)):03d}s", off_s, ev)
+                                            else:
+                                                schedule_shot("01-day-start", 2.0, ev)
+                                    elif ev.get("event") == "checkpoint" and visual_shots and visual_interval <= 0.0:
                                         cname = ev.get("name")
                                         if cname == "quarter":
                                             schedule_shot("02-day-quarter", 0.0, ev)
@@ -1190,6 +1176,8 @@ def execute_single_pass(
                     "capture_mode": "metal" if use_metal_shots else "screencapture",
                     "visual_capture_arg": visual_capture,
                     "visual_burst": visual_burst,
+                    "visual_interval": visual_interval,
+                    "visual_fg": visual_fg and use_metal_shots,
                     "shots": completed_shots,
                 }
                 (shots_dir / "manifest.json").write_text(
@@ -1352,6 +1340,17 @@ def main() -> int:
         default=4,
         help="Present frames between burst captures (default: 4)",
     )
+    ap.add_argument(
+        "--visual-interval",
+        type=float,
+        default=0.0,
+        help="Schedule periodic visual bursts every N seconds across each flight (0 = 5 fixed checkpoints)",
+    )
+    ap.add_argument(
+        "--visual-fg",
+        action="store_true",
+        help="Capture paired interpolated FG frames (<label>-bN-fg.png) alongside real frames in Metal visual mode",
+    )
     ap.add_argument("--dry-run", action="store_true", help="Print resolved config and env without launching")
     args = ap.parse_args()
 
@@ -1439,6 +1438,8 @@ def main() -> int:
         shots_preview = run_dir / "visual-shots"
         combined_overrides["HAYT_VISUAL_SHOT_DIR"] = str(shots_preview)
         combined_overrides["HAYT_VISUAL_SHOT_TRIGGER"] = str(shots_preview / ".trigger")
+        if args.visual_fg:
+            combined_overrides["HAYT_VISUAL_SHOT_FG"] = "1"
 
     hayt_cmd = resolve_hayt_cli(repo)
 
@@ -1681,6 +1682,8 @@ def main() -> int:
             visual_capture=args.visual_capture,
             visual_burst=max(1, min(16, args.visual_burst)),
             visual_burst_stride=max(1, min(60, args.visual_burst_stride)),
+            visual_interval=max(0.0, float(args.visual_interval)),
+            visual_fg=args.visual_fg,
         )
         scored = run_scorer_json(run_dir)
         cache_info = (scored or {}).get("cache") or {}

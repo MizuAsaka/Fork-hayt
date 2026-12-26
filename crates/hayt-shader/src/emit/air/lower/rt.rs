@@ -29,17 +29,26 @@ impl<'a> LowerCtx<'a> {
                 self.rtas_desc_cache.insert((target_ab, idx), hdr);
                 Some(hdr)
             }
-            _ => None,
+            _ => {
+                super::super::set_why(format!("rtas_handle:{h:?}"));
+                None
+            }
         }
     }
 
     fn rq_of(&self, v: DxV) -> Option<(AirV, AirV, AirV, u32)> {
-        let DxV::Inst(hi) = v else { return None };
+        let DxV::Inst(hi) = v else {
+            super::super::set_why("rq_non_inst");
+            return None;
+        };
         match self.inst_map[hi as usize].as_ref()? {
             MappedVal::RayQuery { rq, meta_slot, valid_slot, static_flags } => {
                 Some((*rq, *meta_slot, *valid_slot, *static_flags))
             }
-            _ => None,
+            _ => {
+                super::super::set_why("rq_not_rayquery");
+                None
+            }
         }
     }
 
@@ -49,18 +58,19 @@ impl<'a> LowerCtx<'a> {
         self.air.emit(ab, self.i1_ty, AirOp::Cmp { pred: 33, a: addr, b: z }) // ICMP_NE
     }
 
-    fn decode_ray_flags(&mut self, ab: usize, flags_v: AirV) -> (AirV, AirV, AirV, AirV) {
+    fn decode_ray_flags(&mut self, ab: usize, flags_v: AirV) -> (AirV, AirV, AirV, AirV, AirV) {
         let c0 = self.air.c_i32(0);
         let c1 = self.air.c_i32(1);
         let c2 = self.air.c_i32(2);
-        let c3 = self.air.c_i32(3);
         let c4 = self.air.c_i32(4);
         let c6 = self.air.c_i32(6);
         let c32 = self.air.c_i32(32);
         let c64 = self.air.c_i32(64);
         let c16 = self.air.c_i32(16);
+        let c256 = self.air.c_i32(256);
+        let c512 = self.air.c_i32(512);
 
-        // `triangle_cull_mode`: 0=none, 1=front (0x20), 2=back (0x10).
+        // `triangle_cull_mode` (`arg[8]`): 0=none, 1=front (0x20), 2=back (0x10).
         let is_front = {
             let m = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::And, a: flags_v, b: c32, fast_math: 0 });
             self.air.emit(ab, self.i1_ty, AirOp::Cmp { pred: 33, a: m, b: c0 })
@@ -71,6 +81,18 @@ impl<'a> LowerCtx<'a> {
         };
         let back_or_none = self.air.emit(ab, self.i32_ty, AirOp::Select { cond: is_back, t: c2, f: c0 });
         let cull_mode = self.air.emit(ab, self.i32_ty, AirOp::Select { cond: is_front, t: c1, f: back_or_none });
+
+        // `geometry_cull_mode` (`arg[9]`): 0=none, 1=triangle (0x100), 2=bounding_box (0x200).
+        let is_skip_tri = {
+            let m = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::And, a: flags_v, b: c256, fast_math: 0 });
+            self.air.emit(ab, self.i1_ty, AirOp::Cmp { pred: 33, a: m, b: c0 })
+        };
+        let is_skip_proc = {
+            let m = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::And, a: flags_v, b: c512, fast_math: 0 });
+            self.air.emit(ab, self.i1_ty, AirOp::Cmp { pred: 33, a: m, b: c0 })
+        };
+        let proc_or_none = self.air.emit(ab, self.i32_ty, AirOp::Select { cond: is_skip_proc, t: c2, f: c0 });
+        let geom_cull_mode = self.air.emit(ab, self.i32_ty, AirOp::Select { cond: is_skip_tri, t: c1, f: proc_or_none });
 
         // `opacity_cull_mode` (`arg[10]`): 0=none, 1=CULL_OPAQUE (0x40), 2=CULL_NON_OPAQUE (0x80).
         let sh_op = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::LShr, a: flags_v, b: c6, fast_math: 0 });
@@ -96,9 +118,8 @@ impl<'a> LowerCtx<'a> {
         // `accept_any_intersection` (`arg[17]`): ACCEPT_FIRST_HIT_AND_END_SEARCH (0x04).
         let afh_m = self.air.emit(ab, self.i32_ty, AirOp::Bin { op: BinOp::And, a: flags_v, b: c4, fast_math: 0 });
         let accept_first = self.air.emit(ab, self.i1_ty, AirOp::Cmp { pred: 33, a: afh_m, b: c0 });
-        let _ = c3;
 
-        (cull_mode, cull_opacity, force_opacity, accept_first)
+        (cull_mode, geom_cull_mode, cull_opacity, force_opacity, accept_first)
     }
 
     fn mk_v3f32_rt(&mut self, ab: usize, x: AirV, y: AirV, z: AirV) -> AirV {
@@ -128,7 +149,7 @@ impl<'a> LowerCtx<'a> {
                     "air.allocate_intersection_query.instancing.triangle_data",
                     self.rq_p,
                     vec![],
-                    6,
+                    1,
                 );
                 let rq = self.air.emit(self.entry_ab, self.rq_p, AirOp::Call { func: alloc_fn, args: vec![] });
                 let i8_p2_p0 = self.air.ptr(self.i8_p2, 0);
@@ -162,12 +183,12 @@ impl<'a> LowerCtx<'a> {
                 let tmax = self.val_of(*args.get(12)?)?;
 
                 let header = self.resolve_rtas_header(struct_h)?;
-                let hdr_ok = self.emit_ptr_nonzero(*ab, header);
-                let ok_hdr_ab = self.air.add_block_after(*ab);
-                let cont_ab = self.air.add_block_after(*ab);
                 let f = self.air.c_i1(false);
                 let t = self.air.c_i1(true);
                 let c0 = self.air.c_i32(0);
+                let hdr_ok = self.emit_ptr_nonzero(*ab, header);
+                let ok_hdr_ab = self.air.add_block_after(*ab);
+                let cont_ab = self.air.add_block_after(*ab);
                 // Default to invalid until both header and accel_struct are verified non-null.
                 self.air.emit(*ab, self.void_ty, AirOp::Store { ptr: valid_slot, val: f, align_log2: 0, volatile: false });
                 self.air.terminate(*ab, AirTerm::CondBr(hdr_ok, ok_hdr_ab, cont_ab));
@@ -193,12 +214,19 @@ impl<'a> LowerCtx<'a> {
 
                 let origin = self.mk_v3f32_rt(run_ab, ox, oy, oz);
                 let dir = self.mk_v3f32_rt(run_ab, dx, dy, dz);
-                let (cull_mode, cull_opacity, force_opacity, accept_first) =
+                let (cull_mode, geom_cull_mode, cull_opacity, force_opacity, accept_first) =
                     if let Some(d_c) = self.const_u32(*args.get(3)?) {
                         let comb = static_flags | d_c;
                         let cull_m = if (comb & 0x20) != 0 {
                             self.air.c_i32(1)
                         } else if (comb & 0x10) != 0 {
+                            self.air.c_i32(2)
+                        } else {
+                            c0
+                        };
+                        let geom_c = if (comb & 0x100) != 0 {
+                            self.air.c_i32(1)
+                        } else if (comb & 0x200) != 0 {
                             self.air.c_i32(2)
                         } else {
                             c0
@@ -218,14 +246,13 @@ impl<'a> LowerCtx<'a> {
                             c0
                         };
                         let afh = self.air.c_i1((comb & 0x04) != 0);
-                        (cull_m, cull_o, force_o, afh)
+                        (cull_m, geom_c, cull_o, force_o, afh)
                     } else {
                         let sf = self.air.c_u32(static_flags);
                         let comb = self.air.emit(run_ab, self.i32_ty, AirOp::Bin { op: BinOp::Or, a: sf, b: dyn_flags, fast_math: 0 });
                         self.decode_ray_flags(run_ab, comb)
                     };
 
-                let c2 = self.air.c_i32(2);
                 let c3 = self.air.c_i32(3);
                 let reset_fn = self.air.declare_fn(
                     "air.reset_intersection_query.instancing.triangle_data",
@@ -250,7 +277,7 @@ impl<'a> LowerCtx<'a> {
                         self.i1_ty,
                         self.i1_ty,
                     ],
-                    6,
+                    1,
                 );
                 self.air.emit(
                     run_ab,
@@ -258,29 +285,28 @@ impl<'a> LowerCtx<'a> {
                     AirOp::Call {
                         func: reset_fn,
                         args: vec![
-                            rq, origin, dir, tmin, tmax, accel, mask, c0, cull_mode, c2,
+                            rq, origin, dir, tmin, tmax, accel, mask, c0, cull_mode, geom_cull_mode,
                             cull_opacity, force_opacity, c3, c0, c0, c0, f, accept_first,
                         ],
                     },
                 );
                 self.air.emit(run_ab, self.void_ty, AirOp::Store { ptr: valid_slot, val: t, align_log2: 0, volatile: false });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
-
                 *ab = cont_ab;
                 Some(MappedVal::Val(c0))
             }
             ("dx.op.rayQuery_Proceed.i1", 180) => {
                 let (rq, _, valid_slot, _) = self.rq_of(*args.get(1)?)?;
-                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
-                let run_ab = self.air.add_block_after(*ab);
-                let cont_ab = self.air.add_block_after(*ab);
-                self.air.terminate(*ab, AirTerm::CondBr(valid, run_ab, cont_ab));
                 let next_fn = self.air.declare_fn(
                     "air.next_intersection_query.instancing.triangle_data",
                     self.i1_ty,
                     vec![self.rq_p],
-                    6,
+                    1,
                 );
+                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
+                let run_ab = self.air.add_block_after(*ab);
+                let cont_ab = self.air.add_block_after(*ab);
+                self.air.terminate(*ab, AirTerm::CondBr(valid, run_ab, cont_ab));
                 let more = self.air.emit(run_ab, self.i1_ty, AirOp::Call { func: next_fn, args: vec![rq] });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
                 let f = self.air.c_i1(false);
@@ -294,23 +320,23 @@ impl<'a> LowerCtx<'a> {
                     "air.commit_triangle_intersection_intersection_query.instancing.triangle_data",
                     self.void_ty,
                     vec![self.rq_p],
-                    6,
+                    1,
                 );
                 self.air.emit(*ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 Some(MappedVal::Val(self.air.c_i32(0)))
             }
             ("dx.op.rayQuery_StateScalar.i32", 184) => {
                 let (rq, _, valid_slot, _) = self.rq_of(*args.get(1)?)?;
-                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
-                let run_ab = self.air.add_block_after(*ab);
-                let cont_ab = self.air.add_block_after(*ab);
-                self.air.terminate(*ab, AirTerm::CondBr(valid, run_ab, cont_ab));
                 let fn_id = self.air.declare_fn(
                     "air.get_committed_intersection_type_intersection_query.instancing.triangle_data",
                     self.i32_ty,
                     vec![self.rq_p],
                     4,
                 );
+                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
+                let run_ab = self.air.add_block_after(*ab);
+                let cont_ab = self.air.add_block_after(*ab);
+                self.air.terminate(*ab, AirTerm::CondBr(valid, run_ab, cont_ab));
                 let status = self.air.emit(run_ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
                 let c0 = self.air.c_i32(0);
@@ -330,7 +356,17 @@ impl<'a> LowerCtx<'a> {
             }
             ("dx.op.rayQuery_StateVector.f32", 193 | 194) => {
                 let (rq, _, _, _) = self.rq_of(*args.get(1)?)?;
-                let comp = self.val_of(*args.get(2)?)?;
+                let comp_dx = *args.get(2)?;
+                let comp = if let Some(c) = self.const_u32(comp_dx) {
+                    self.air.c_i32(c as i32)
+                } else {
+                    let raw = self.val_of(comp_dx)?;
+                    if self.air.value_ty(raw) == Some(self.i32_ty) {
+                        raw
+                    } else {
+                        self.air.emit(*ab, self.i32_ty, AirOp::Cast { op: CastOp::ZExt, v: raw })
+                    }
+                };
                 let name = if opcode == 193 {
                     "air.get_candidate_triangle_barycentric_coord_intersection_query.instancing.triangle_data"
                 } else {
@@ -366,13 +402,37 @@ impl<'a> LowerCtx<'a> {
                 let fn_id = self.air.declare_fn(name, self.i32_ty, vec![self.rq_p], 4);
                 Some(MappedVal::Val(self.air.emit(*ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![rq] })))
             }
-            // InstanceContributionToHitGroupIndex (214 cand / 215 comm) via `meta_slot[instance_id] & 0x00ff_ffff`.
+            // InstanceContributionToHitGroupIndex (214 cand / 215 comm) via full unmasked
+            // `meta_slot[instance_id]` (console dword 52: 24-bit contribution + 8-bit upper payload/flags).
+            // Opcode 215 also guards on `get_committed_intersection_type != 0` so speculative calls
+            // on missed rays never index `meta_slot` with an uninitialized instance ID.
             ("dx.op.rayQuery_StateScalar.i32", 214 | 215) => {
                 let (rq, meta_slot, valid_slot, _) = self.rq_of(*args.get(1)?)?;
-                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
                 let meta = self.air.emit(*ab, self.i8_p2, AirOp::Load { ptr: meta_slot, align_log2: 3, volatile: false });
                 let meta_ok = self.emit_ptr_nonzero(*ab, meta);
-                let ok = self.air.emit(*ab, self.i1_ty, AirOp::Bin { op: BinOp::And, a: valid, b: meta_ok, fast_math: 0 });
+                let valid = self.air.emit(*ab, self.i1_ty, AirOp::Load { ptr: valid_slot, align_log2: 0, volatile: false });
+                let base_ok = self.air.emit(*ab, self.i1_ty, AirOp::Bin { op: BinOp::And, a: valid, b: meta_ok, fast_math: 0 });
+                let ok = if opcode == 215 {
+                    let hit_ab = self.air.add_block_after(*ab);
+                    let join_ab = self.air.add_block_after(hit_ab);
+                    self.air.terminate(*ab, AirTerm::CondBr(base_ok, hit_ab, join_ab));
+                    let ty_fn = self.air.declare_fn(
+                        "air.get_committed_intersection_type_intersection_query.instancing.triangle_data",
+                        self.i32_ty,
+                        vec![self.rq_p],
+                        4,
+                    );
+                    let status = self.air.emit(hit_ab, self.i32_ty, AirOp::Call { func: ty_fn, args: vec![rq] });
+                    let c0 = self.air.c_i32(0);
+                    let hit = self.air.emit(hit_ab, self.i1_ty, AirOp::Cmp { pred: 33, a: status, b: c0 });
+                    self.air.terminate(hit_ab, AirTerm::Br(join_ab));
+                    let f = self.air.c_i1(false);
+                    let phi_ok = self.air.emit(join_ab, self.i1_ty, AirOp::Phi(vec![(hit, hit_ab), (f, *ab)]));
+                    *ab = join_ab;
+                    phi_ok
+                } else {
+                    base_ok
+                };
                 let run_ab = self.air.add_block_after(*ab);
                 let cont_ab = self.air.add_block_after(*ab);
                 self.air.terminate(*ab, AirTerm::CondBr(ok, run_ab, cont_ab));
@@ -391,11 +451,9 @@ impl<'a> LowerCtx<'a> {
                     AirOp::Gep { inbounds: false, pointee: self.i32_ty, ptr: meta_i32, indices: vec![idx64] },
                 );
                 let word = self.air.emit(run_ab, self.i32_ty, AirOp::Load { ptr: ep, align_log2: 2, volatile: false });
-                let mask24 = self.air.c_i32(0x00ff_ffff);
-                let contrib = self.air.emit(run_ab, self.i32_ty, AirOp::Bin { op: BinOp::And, a: word, b: mask24, fast_math: 0 });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
                 let c0 = self.air.c_i32(0);
-                let phi = self.air.emit(cont_ab, self.i32_ty, AirOp::Phi(vec![(contrib, run_ab), (c0, *ab)]));
+                let phi = self.air.emit(cont_ab, self.i32_ty, AirOp::Phi(vec![(word, run_ab), (c0, *ab)]));
                 *ab = cont_ab;
                 Some(MappedVal::Val(phi))
             }
@@ -405,6 +463,7 @@ impl<'a> LowerCtx<'a> {
                 let row = self.val_of(*args.get(2)?)?;
                 let col_i = self.const_u32(*args.get(3)?)?;
                 if col_i >= 4 {
+                    super::super::set_why(format!("rt_matrix_col:{col_i}"));
                     return None;
                 }
                 let mat_ty = self.air.anon_struct(vec![self.v3f32_ty; 4]);

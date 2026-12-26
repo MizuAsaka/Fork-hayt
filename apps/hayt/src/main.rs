@@ -277,7 +277,9 @@ fn main() -> Result<()> {
         } => {
             #[cfg(any(windows, target_os = "macos"))]
             {
-                translate::warm(paths, jobs.map(NonZeroUsize::get), pipelines)
+                let res = translate::warm(paths, jobs.map(NonZeroUsize::get), pipelines);
+                hayt_shader::emit::air::dump_why_summary();
+                res
             }
             #[cfg(not(any(windows, target_os = "macos")))]
             {

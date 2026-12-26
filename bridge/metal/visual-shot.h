@@ -172,6 +172,8 @@ static void visual_shot_encode_mtl4_path(
     id<MTL4ArgumentTable> at_f,
     id<MTLTexture> src,
     id<MTLRenderPipelineState> pipe,
+    id<MTLTexture> overlay_tex,
+    id<MTLRenderPipelineState> overlay_pipe,
     u64 frame_id,
     NSString *path,
     NSMutableArray *retain_arr,
@@ -203,6 +205,12 @@ static void visual_shot_encode_mtl4_path(
     [senc setRenderPipelineState:pipe];
     [at_f setTexture:src.gpuResourceID atIndex:0];
     [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (overlay_tex && overlay_pipe) {
+        if (retain_arr) [retain_arr addObject:overlay_tex];
+        [senc setRenderPipelineState:overlay_pipe];
+        [at_f setTexture:overlay_tex.gpuResourceID atIndex:0];
+        [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     [senc endEncoding];
     *out_tex = shot_tex;
     *out_path = path;
@@ -214,6 +222,8 @@ static void visual_shot_encode_mtl4(
     id<MTL4ArgumentTable> at_f,
     id<MTLTexture> src,
     id<MTLRenderPipelineState> pipe,
+    id<MTLTexture> overlay_tex,
+    id<MTLRenderPipelineState> overlay_pipe,
     u64 frame_id,
     NSMutableArray *retain_arr,
     NSMutableArray *__strong *unres_arr,
@@ -223,7 +233,7 @@ static void visual_shot_encode_mtl4(
     if (!visual_shot_enabled() || !cb || !src || !pipe || !out_tex || !out_path) return;
     NSString *path = visual_shot_next_path();
     if (!path) return;
-    visual_shot_encode_mtl4_path(cb, at_v, at_f, src, pipe, frame_id, path, retain_arr, unres_arr, out_tex, out_path);
+    visual_shot_encode_mtl4_path(cb, at_v, at_f, src, pipe, overlay_tex, overlay_pipe, frame_id, path, retain_arr, unres_arr, out_tex, out_path);
 }
 #endif
 
@@ -232,6 +242,8 @@ static void visual_shot_encode_m3(
     id<MTLFence> fence,
     id<MTLTexture> src,
     id<MTLRenderPipelineState> pipe,
+    id<MTLTexture> overlay_tex,
+    id<MTLRenderPipelineState> overlay_pipe,
     u64 frame_id,
     id<MTLTexture> __strong *out_tex,
     NSString *__strong *out_path)
@@ -255,6 +267,11 @@ static void visual_shot_encode_m3(
     [senc setRenderPipelineState:pipe];
     [senc setFragmentTexture:src atIndex:0];
     [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (overlay_tex && overlay_pipe) {
+        [senc setRenderPipelineState:overlay_pipe];
+        [senc setFragmentTexture:overlay_tex atIndex:0];
+        [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     [senc endEncoding];
     *out_tex = shot_tex;
     *out_path = path;

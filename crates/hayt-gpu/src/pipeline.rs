@@ -271,7 +271,11 @@ impl Shader {
                     let keep_atomic64 = done.0.as_ref().is_ok_and(|t| {
                         hayt_shader::emit::uses_atomic64_typed(&t.host.dxil)
                     });
-                    if !keep_link && !keep_atomic64 && !metal::keep_glass_source(self) {
+                    // Keep pixel and vertex containers under Direct-AIR so dual-source
+                    // blend re-translation and fused geometry mesh lowering can read them.
+                    let keep_air = crate::mac_switches::air_direct()
+                        && (self.stage == "pixel" || self.stage == "vertex");
+                    if !keep_link && !keep_atomic64 && !keep_air && !metal::keep_glass_source(self) {
                         *container = Vec::new();
                     }
                     done
@@ -328,6 +332,17 @@ impl Shader {
                 done.ok()
             })
             .as_ref()
+    }
+
+    /// Returns the raw shader container bytes, reloading from `SPILL_DIR` if spilled.
+    pub(crate) fn raw_container(&self) -> Option<Vec<u8>> {
+        let mut container = self.container.lock().unwrap_or_else(|e| e.into_inner());
+        if container.is_empty()
+            && let (Some(full), Some(dir)) = (self.spilled.get(), SPILL_DIR.get())
+        {
+            *container = crate::read_file(&spill_path(dir, full)).unwrap_or_default();
+        }
+        (!container.is_empty()).then(|| container.clone())
     }
 
     /// Re-translates this shader from its retained (or spilled) raw container
@@ -713,7 +728,7 @@ struct LinkedPair {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-type LinkedKey = ([u8; 32], Option<[u8; 32]>);
+type LinkedKey = ([u8; 32], Option<[u8; 32]>, bool);
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Shader {
@@ -740,9 +755,10 @@ impl Shader {
 pub(crate) fn translate_linked(
     ms: &Shader,
     ps: Option<&Shader>,
+    dual_source: bool,
 ) -> Option<(Arc<Shader>, Option<Arc<Shader>>)> {
     static LINKED: Mutex<Option<HashMap<LinkedKey, Option<LinkedPair>>>> = Mutex::new(None);
-    let key = (ms.full_hash, ps.map(|p| p.full_hash));
+    let key = (ms.full_hash, ps.map(|p| p.full_hash), dual_source);
     if let Some(hit) = LINKED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -753,15 +769,16 @@ pub(crate) fn translate_linked(
             .as_ref()
             .map(|pair| (pair.mesh.clone(), pair.pixel.clone()));
     }
-    let options = crate::shader_cache::runtime_options();
+    let mut options = crate::shader_cache::runtime_options();
+    options.dual_source = dual_source;
     let (translated, from_cache) = crate::shader_cache::host_linked(
         &ms.full_hash,
         ps.map(|p| &p.full_hash),
         options,
         merge_mesh_rows(),
         || {
-            let mesh_bytes = ms.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let pixel_bytes = ps.map(|p| p.container.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            let mesh_bytes = ms.raw_container().unwrap_or_default();
+            let pixel_bytes = ps.map(|p| p.raw_container().unwrap_or_default());
             (mesh_bytes, pixel_bytes)
         },
     );
@@ -1726,12 +1743,6 @@ pub fn metal_archive_summary() -> Option<String> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn metal_archive_shards_loaded() -> u64 {
     crate::metal::made().map_or(0, |m| m.archive_stats(false).shards_loaded)
-}
-
-/// Cross-platform `HAYT_MSC_LIB` metadata lookup for prebuild/warmup tags.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn msc_lib_metadata() -> Option<std::fs::Metadata> {
-    library::msc_lib_metadata()
 }
 
 /// Canonicalizes a Wine `Z:\...` or POSIX `/...` path for cache stamp hashing.

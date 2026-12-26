@@ -82,14 +82,26 @@ pub(crate) fn layout(stages: &[(&HostShader, Visibility)], compute: bool, aniso_
         }
         bound.push(stage);
     }
-    // One pair for all stages: they share the heap and the bitmap.
-    let marks = stages.iter().any(|(t, _)| t.view_marks).then(|| {
+    // One pair for the stage(s) that mark views: using the single stage's
+    // visibility keeps `StaticSamplersTable` unshifted on paired stages that do
+    // not declare `view_marks`.
+    let mut mark_vis: Option<Visibility> = None;
+    for &(t, visibility) in stages {
+        if t.view_marks {
+            mark_vis = Some(match mark_vis {
+                None => visibility,
+                Some(prev) if prev == visibility => prev,
+                Some(_) => Visibility::All,
+            });
+        }
+    }
+    let marks = mark_vis.map(|visibility| {
         let first = params.len() as u32;
         for (kind, register) in [
             (ParamKind::Srv, hayt_shader::emit::VIEW_MARKS),
             (ParamKind::Uav, hayt_shader::emit::VIEW_WRITES),
         ] {
-            params.push(Param { kind, register, space: MEMORY_SPACE, visibility: Visibility::All });
+            params.push(Param { kind, register, space: MEMORY_SPACE, visibility });
         }
         (first, first + 1)
     });
@@ -161,8 +173,8 @@ mod tests {
                 (ParamKind::Srv, 0, MEMORY_SPACE, Visibility::Vertex),
                 (ParamKind::Srv, 1, MEMORY_SPACE, Visibility::Vertex),
                 (ParamKind::Uav, 0, MEMORY_SPACE, Visibility::Pixel),
-                (ParamKind::Srv, hayt_shader::emit::VIEW_MARKS, MEMORY_SPACE, Visibility::All),
-                (ParamKind::Uav, hayt_shader::emit::VIEW_WRITES, MEMORY_SPACE, Visibility::All),
+                (ParamKind::Srv, hayt_shader::emit::VIEW_MARKS, MEMORY_SPACE, Visibility::Pixel),
+                (ParamKind::Uav, hayt_shader::emit::VIEW_WRITES, MEMORY_SPACE, Visibility::Pixel),
             ]
         );
         assert_eq!(l.stages[0].user_data, Some((0, dwords)));

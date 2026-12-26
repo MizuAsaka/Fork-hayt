@@ -79,6 +79,7 @@ pub(crate) enum CastOp {
     FpTrunc = 7,
     FpExt = 8,
     PtrToInt = 9,
+    IntToPtr = 10,
     Bitcast = 11,
 }
 
@@ -144,6 +145,7 @@ pub(crate) struct Global {
     pub space: u32,
     pub init_const: Option<u32>,
     pub internal: bool,
+    pub is_const: bool,
     pub align_log2: u8,
 }
 
@@ -346,13 +348,18 @@ impl AirModule {
         }
     }
 
-    pub(crate) fn is_addrspace2_ptr(&self, v: V) -> bool {
+    pub(crate) fn ptr_space(&self, v: V) -> Option<u32> {
         match v {
-            V::Global(i) => self.globals.get(i as usize).is_some_and(|g| g.space == 2),
-            _ => self
-                .value_ty(v)
-                .is_some_and(|t| matches!(self.types.get(t.0 as usize), Some(TypeDef::Ptr(_, 2)))),
+            V::Global(i) => self.globals.get(i as usize).map(|g| g.space),
+            _ => self.value_ty(v).and_then(|t| match self.types.get(t.0 as usize) {
+                Some(TypeDef::Ptr(_, sp)) => Some(*sp),
+                _ => None,
+            }),
         }
+    }
+
+    pub(crate) fn is_addrspace2_ptr(&self, v: V) -> bool {
+        self.ptr_space(v) == Some(2)
     }
 
     pub(crate) fn inst(&self, id: u32) -> &Inst {
@@ -475,6 +482,29 @@ impl AirModule {
             space,
             init_const,
             internal,
+            is_const: false,
+            align_log2,
+        });
+        V::Global(idx)
+    }
+
+    pub fn add_const_global(
+        &mut self,
+        name: &str,
+        value_ty: Ty,
+        space: u32,
+        init_const: u32,
+        internal: bool,
+        align_log2: u8,
+    ) -> V {
+        let idx = self.globals.len() as u32;
+        self.globals.push(Global {
+            name: name.to_owned(),
+            value_ty,
+            space,
+            init_const: Some(init_const),
+            internal,
+            is_const: true,
             align_log2,
         });
         V::Global(idx)
@@ -700,18 +730,14 @@ impl AirModule {
         let stage_md = self.md_node(entry_md_ops);
         self.named_md(named_key, vec![stage_md]);
 
-        // Match Apple `xcrun metal -std=metal3.2 -mmacosx-version-min=15.0` `!air.compile_options`.
-        let denorms_s = self.md_str("air.compile.denorms_disable");
-        let denorms_n = self.md_node(vec![Some(denorms_s)]);
-        let fm_s = self.md_str(if self.fast_math {
-            "air.compile.fast_math_enable"
-        } else {
-            "air.compile.fast_math_disable"
-        });
+        // Match Apple `!air.compile_options` while preserving subnormals (shader bit-patterns
+        // packed into float texture buffers rely on denorms) and keeping strict IEEE fast_math_disable
+        // so AGX preserves isnan/isinf guards in denoisers & exposure.
+        let fm_s = self.md_str("air.compile.fast_math_disable");
         let fm_n = self.md_node(vec![Some(fm_s)]);
         let fbf_s = self.md_str("air.compile.framebuffer_fetch_enable");
         let fbf_n = self.md_node(vec![Some(fbf_s)]);
-        self.named_md("air.compile_options", vec![denorms_n, fm_n, fbf_n]);
+        self.named_md("air.compile_options", vec![fm_n, fbf_n]);
     }
 
     /// Emits standard AIR 2.7 module flags, version, language version, ident, and kernel metadata.
@@ -864,7 +890,7 @@ impl AirModule {
         for (g, &(off, len)) in self.globals.iter().zip(&g_spans) {
             let init = g.init_const.map_or(0, |i| u64::from(c_base + i) + 1);
             let linkage = if g.internal { 3u64 } else { 0u64 };
-            let flags = (u64::from(g.space) << 2) | 2;
+            let flags = (u64::from(g.space) << 2) | 2 | u64::from(g.is_const);
             w.record(
                 7,
                 &[
@@ -1033,7 +1059,7 @@ impl AirModule {
                         w.record(43, &rec);
                     }
                     Op::Load { ptr, align_log2, volatile } => {
-                        if !*volatile && self.is_addrspace2_ptr(*ptr) {
+                        if has_inv_loads && !*volatile && self.is_addrspace2_ptr(*ptr) {
                             inv_loads.push(inst_seq);
                         }
                         w.record(
@@ -1355,7 +1381,7 @@ mod tests {
             assert!(txt.contains("target triple = \"air64_v27-apple-macosx15.0.0\""));
             assert!(txt.contains("!air.kernel"));
             assert!(txt.contains("!air.compile_options"));
-            assert!(txt.contains("!\"air.compile.denorms_disable\""));
+            assert!(!txt.contains("!\"air.compile.denorms_disable\""));
             assert!(txt.contains("!\"air.compile.fast_math_disable\""));
             assert!(txt.contains("!\"air.compile.framebuffer_fetch_enable\""));
         }
@@ -1379,7 +1405,7 @@ mod tests {
         let opt = "/opt/homebrew/opt/llvm/bin/opt";
         if std::path::Path::new(dis).exists() && std::path::Path::new(opt).exists() {
             for (tag, bc, expect_fm) in [
-                ("fm_on", &bc_fm, "air.compile.fast_math_enable"),
+                ("fm_on", &bc_fm, "air.compile.fast_math_disable"),
                 ("fm_off", &bc_no, "air.compile.fast_math_disable"),
             ] {
                 let tmp = std::env::temp_dir().join(format!("hayt-air-xcrun-{tag}.bc"));
@@ -1396,7 +1422,7 @@ mod tests {
                 let txt = String::from_utf8_lossy(&d.stdout);
                 assert!(txt.contains("target triple = \"air64_v27-apple-macosx15.0.0\""));
                 assert!(txt.contains(expect_fm), "missing {expect_fm}:\n{txt}");
-                assert!(txt.contains("air.compile.denorms_disable"));
+                assert!(!txt.contains("air.compile.denorms_disable"));
                 assert!(txt.contains("air.compile.framebuffer_fetch_enable"));
                 assert!(txt.contains("!{i32 2, i32 7, i32 0}"), "missing !air.version {{2, 7, 0}}");
                 assert!(txt.contains("!{!\"Metal\", i32 3, i32 2, i32 0}"), "missing !air.language_version");

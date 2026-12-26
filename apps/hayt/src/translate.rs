@@ -479,14 +479,7 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
             }
         }
     }
-    if let Some(m) = hayt_gpu::pipeline::msc_lib_metadata() {
-        key.update(&m.len().to_le_bytes());
-        if let Ok(mod_t) = m.modified()
-            && let Ok(since) = mod_t.duration_since(std::time::UNIX_EPOCH)
-        {
-            key.update(&since.as_nanos().to_le_bytes());
-        }
-    }
+    key.update(b"air-direct");
     Some(dir.join(format!("warm-{}.done", key.finalize().to_hex())))
 }
 

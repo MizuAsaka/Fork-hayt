@@ -4,9 +4,9 @@
 #   ./setup.sh
 #
 # Safe to run again at any time: finished steps are skipped, and whenever Apple
-# requires a manual sign-in download (Metal Shader Converter, provisioning
-# profile, or optional GPTK 4.0 beta 4 .dmg) this script prints exact numbered
-# instructions and picks up where it left off on the next run.
+# requires a manual sign-in download (optional provisioning profile or optional
+# GPTK 4.0 beta 4 .dmg) this script prints exact numbered instructions and picks
+# up where it left off on the next run.
 set -eu
 ROOT="${0:A:h}"
 cd "$ROOT"
@@ -95,36 +95,9 @@ export LLVM_MINGW HAYT_LLVM_MINGW="$LLVM_MINGW"
 say "checking Microsoft ARM64EC SDK import libraries"
 "$ROOT/tools/macos/fetch-arm64ec-sdk.sh"
 
-# 5. Standalone Apple Metal Shader Converter (arm64/universal), or local CrossOver Preview's fat copy.
-MSC_LIB="${HAYT_MSC_LIB:-/usr/local/lib/libmetalirconverter.dylib}"
-if [[ -z ${HAYT_MSC_LIB:-} ]] && { [[ ! -f $MSC_LIB ]] || ! file -bL "$MSC_LIB" 2>/dev/null | head -n 1 | grep -q 'arm64'; }; then
-  for cx_app in "/Applications/CrossOver Preview.app" "$HOME/Applications/CrossOver Preview.app"; do
-    cx_msc="$cx_app/Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
-    if [[ -f $cx_msc ]] && file -bL "$cx_msc" 2>/dev/null | head -n 1 | grep -q 'arm64'; then
-      MSC_LIB="$cx_msc"
-      break
-    fi
-  done
-fi
-if [[ ! -f $MSC_LIB ]] || ! file -bL "$MSC_LIB" 2>/dev/null | head -n 1 | grep -q 'arm64'; then
-  print
-  print -P "%F{yellow}Manual step required (Apple sign-in):%f Standalone Apple Metal Shader Converter (arm64)"
-  print "  D3DMetal's x86_64 copy of libmetalirconverter.dylib cannot load in an arm64 Wine process."
-  pkg_cands=("$HOME"/Downloads/*[Mm]etal*[Ss]hader*[Cc]onverter*.(pkg|dmg)(Nom))
-  if (( ${#pkg_cands} )); then
-    print "  Found a downloaded package in ~/Downloads: ${pkg_cands[1]}"
-    print "  1. Double-click it in Finder to run Apple's installer (installs /usr/local/lib/libmetalirconverter.dylib)"
-    print "  2. Run tools/macos/setup-arm64.sh again"
-  else
-    print "  1. Open https://developer.apple.com/metal/shader-converter/ (sign in with any Apple account)"
-    print "  2. Download the macOS Metal Shader Converter installer and double-click it to install"
-    print "  3. Run tools/macos/setup-arm64.sh again"
-  fi
-  exit 1
-fi
-say "Metal Shader Converter (arm64) ready at $MSC_LIB"
+# Direct-AIR 2.7 is built in; standalone Apple Metal Shader Converter is no longer required.
 
-# 6. Build and sign native ARM64 Wine 12 + FEX (using a drop-in signed wine.app loader if
+# 5. Build and sign native ARM64 Wine 12 + FEX (using a drop-in signed wine.app loader if
 # available, else auto-detecting your Apple Development identity & provisioning profile).
 WINE_APP="$WINE_DIR/lib/wine/aarch64-unix/wine.app"
 if [[ ${HAYT_REBUILD_WINE:-0} != 1 && -x $WINE_DIR/bin/wine && -x $WINE_APP/Contents/MacOS/wine ]] &&

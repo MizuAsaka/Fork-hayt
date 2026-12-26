@@ -262,11 +262,11 @@ const BUDGET: Duration = Duration::from_millis(500);
 /// most [`BURST_QUEUE`] pipelines queued, waits longer, so one new pipeline or a few are there within the frame;
 /// a burst of them, or a slow one's later frames, wait only the short time, and the workers make them behind the
 /// frames. `HAYT_GRAPHICS_BUDGET_MS` and `HAYT_COMPUTE_BUDGET_MS` give the time outright (and turn this on).
-const GRAPHICS_QUIET_MS: u64 = 80;
-const COMPUTE_QUIET_MS: u64 = 100;
-const GRAPHICS_BURST_MS: u64 = 12;
-const COMPUTE_BURST_MS: u64 = 20;
-const BURST_QUEUE: u64 = 8;
+const GRAPHICS_QUIET_MS: u64 = 16;
+const COMPUTE_QUIET_MS: u64 = 24;
+const GRAPHICS_BURST_MS: u64 = 4;
+const COMPUTE_BURST_MS: u64 = 8;
+const BURST_QUEUE: u64 = 4;
 
 fn live_budget_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -344,7 +344,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if p.made.get().is_none() {
         start(p, true);
         let frame = crate::frame::current();
-        if let Some(allowance) = compute_wait(p) {
+        if let Some(allowance) = compute_wait(p, frame) {
             wait_compute(&COMPUTE_WAITS, p, frame, allowance);
         } else {
             wait(p, frame);
@@ -357,19 +357,29 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 }
 
 /// A separate wait budget for compute passes feeding later passes, such as
-/// skinning and blendshapes. Zero retains the shared pipeline budget.
-fn compute_wait(p: &Pending) -> Option<Duration> {
-    static MS: OnceLock<u64> = OnceLock::new();
+/// skinning and blendshapes. During live gameplay (`frame >= 300`) with
+/// `HAYT_LIVE_BUDGET=1` and no explicit `HAYT_COMPUTE_WAIT_MS`, routes through
+/// [`wait`] so new compute pipelines do not stall frames up to 100 ms.
+fn compute_wait_ms(explicit: Option<u64>, live_on: bool, frame: u64) -> Option<Duration> {
+    let ms = match explicit {
+        Some(ms) => ms,
+        None if frame >= 300 && live_on => return None,
+        None => 100,
+    };
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+fn compute_wait(p: &Pending, frame: u64) -> Option<Duration> {
+    static EXPLICIT: OnceLock<Option<u64>> = OnceLock::new();
     if p.graphics.is_some() || p.screen || !crate::metal::on() {
         return None;
     }
-    let ms = *MS.get_or_init(|| {
+    let explicit = *EXPLICIT.get_or_init(|| {
         std::env::var("HAYT_COMPUTE_WAIT_MS")
             .ok()
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(100)
     });
-    (ms > 0).then(|| Duration::from_millis(ms))
+    compute_wait_ms(explicit, live_budget_on(), frame)
 }
 
 static COMPUTE_WAITS: Mutex<(u64, Duration)> = Mutex::new((0, Duration::ZERO));
@@ -591,7 +601,7 @@ fn queue(p: Arc<Pending>, now: bool) {
         return;
     }
     let (lock, work) = &QUEUES[kind];
-    let prioritize = now && compute_wait(&p).is_some();
+    let prioritize = now && compute_wait(&p, crate::frame::current()).is_some();
     let mut queues = lock.lock().unwrap_or_else(|e| e.into_inner());
     if prioritize {
         queues[0].push_front(p);
@@ -695,6 +705,17 @@ mod tests {
         assert_eq!(live_budget(true, false, 500, true, BURST_QUEUE + 1, None), Duration::from_millis(COMPUTE_BURST_MS));
         assert_eq!(live_budget(true, true, 501, false, 1, None), Duration::from_millis(GRAPHICS_BURST_MS));
         assert_eq!(live_budget(true, false, 501, false, 1, None), Duration::from_millis(COMPUTE_BURST_MS));
+        assert_eq!(GRAPHICS_QUIET_MS, 16);
+        assert_eq!(COMPUTE_QUIET_MS, 24);
+        assert_eq!(GRAPHICS_BURST_MS, 4);
+        assert_eq!(COMPUTE_BURST_MS, 8);
+        assert_eq!(BURST_QUEUE, 4);
+        assert_eq!(compute_wait_ms(None, true, 100), Some(Duration::from_millis(100)));
+        assert_eq!(compute_wait_ms(None, true, 299), Some(Duration::from_millis(100)));
+        assert_eq!(compute_wait_ms(None, true, 300), None);
+        assert_eq!(compute_wait_ms(None, false, 500), Some(Duration::from_millis(100)));
+        assert_eq!(compute_wait_ms(Some(50), true, 500), Some(Duration::from_millis(50)));
+        assert_eq!(compute_wait_ms(Some(0), true, 100), None);
     }
 
     #[test]

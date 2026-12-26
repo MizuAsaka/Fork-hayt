@@ -23,6 +23,7 @@ pub(crate) struct GfxSpec<'a> {
     pub mesh: Option<Mesh>,
     pub threads: Option<[u32; 3]>,
     pub early_depth: bool,
+    pub dual_source: bool,
 }
 
 /// Active graphics lowering state held on `LowerCtx` during VS/PS/MS lowering.
@@ -72,6 +73,7 @@ pub(super) struct GfxState {
     pub max_threads: u32,
     pub mesh_max_v: u32,
     pub mesh_max_p: u32,
+    pub dual_source: bool,
 }
 
 #[derive(Clone)]
@@ -125,24 +127,36 @@ fn type_name_for(comp: u8, cols: u8) -> Option<&'static str> {
             2 => "float2",
             3 => "float3",
             4 => "float4",
-            _ => return None,
+            _ => {
+                super::super::set_why(format!("gfx_cols:{comp}x{cols}"));
+                return None;
+            }
         },
         4 => match cols {
             1 => "int",
             2 => "int2",
             3 => "int3",
             4 => "int4",
-            _ => return None,
+            _ => {
+                super::super::set_why(format!("gfx_cols:{comp}x{cols}"));
+                return None;
+            }
         },
         5 => match cols {
             1 => "uint",
             2 => "uint2",
             3 => "uint3",
             4 => "uint4",
-            _ => return None,
+            _ => {
+                super::super::set_why(format!("gfx_cols:{comp}x{cols}"));
+                return None;
+            }
         },
         1 if cols == 1 => "bool",
-        _ => return None,
+        _ => {
+            super::super::set_why(format!("gfx_comp:{comp}x{cols}"));
+            return None;
+        }
     };
     Some(base)
 }
@@ -152,7 +166,10 @@ fn air_comp_ty(air: &mut AirModule, comp: u8) -> Option<(AirTy, bool, bool)> {
         9 => Some((air.f32(), false, false)),
         4 | 5 => Some((air.i32(), true, false)),
         1 => Some((air.i1(), true, true)),
-        _ => None,
+        _ => {
+            super::super::set_why(format!("gfx_air_comp:{comp}"));
+            None
+        }
     }
 }
 
@@ -160,7 +177,10 @@ fn air_vec_ty(air: &mut AirModule, comp_ty: AirTy, cols: u8) -> Option<(AirTy, b
     match cols {
         1 => Some((comp_ty, true)),
         2..=4 => Some((air.vec(u32::from(cols), comp_ty), false)),
-        _ => None,
+        _ => {
+            super::super::set_why(format!("gfx_vec_cols:{cols}"));
+            None
+        }
     }
 }
 
@@ -179,6 +199,9 @@ pub(super) fn init_graphics(
 ) -> Option<(Vec<AirTy>, Option<AirTy>, GfxState, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>, Option<AirV>)> {
     // Reject unsupported DXIL graphics features conservatively.
     if !spec.prims.is_empty() {
+        let mut parts: Vec<String> = spec.prims.iter().map(|p| format!("{}:k{}:c{}x{}", p.name.to_ascii_lowercase(), p.kind, p.comp, p.cols)).collect();
+        parts.sort();
+        super::super::set_why(format!("mesh_prims:{}", parts.join(",")));
         return None;
     }
     let dx_blocks = dx.air_blocks();
@@ -198,7 +221,10 @@ pub(super) fn init_graphics(
                     | "dx.op.storeOutput.f16"
                     | "dx.op.evalSnapped"
                     | "dx.op.evalSampleIndex"
-                    | "dx.op.evalCentroid" => return None,
+                    | "dx.op.evalCentroid" => {
+                        super::super::set_why(format!("gfx_reject_op:{}", dx_funcs[*fi as usize].name));
+                        return None;
+                    }
                     _ => {}
                 }
             }
@@ -316,7 +342,10 @@ pub(super) fn init_graphics(
                         );
                         v_idx += 1;
                     }
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("vs_in_kind:{}:comp={}:cols={}", el.kind, el.comp, el.cols));
+                        return None;
+                    }
                 }
             }
             if !vjson.is_empty() {
@@ -347,8 +376,9 @@ pub(super) fn init_graphics(
 
             for (sig_id, el) in spec.inputs.iter().enumerate() {
                 match el.kind {
-                    3 | 0 | 6 | 13 | 28 => {
+                    3 | 0 | 6 | 7 | 13 | 28 => {
                         if el.kind == 28 && (el.comp != 9 || el.cols != 3) {
+                            super::super::set_why(format!("ps_bary:comp={}:cols={}", el.comp, el.cols));
                             return None;
                         }
                         let (cty, vty, is_scalar, is_i1, tname) = if el.kind == 13 {
@@ -374,7 +404,10 @@ pub(super) fn init_graphics(
                             GfxInput { arg: arg_v, sys_kind: el.kind, cols: el.cols, is_scalar, comp_ty: cty, is_i1 },
                         );
                     }
-                    _ => return None,
+                    _ => {
+                        super::super::set_why(format!("vs_in_kind:{}:comp={}:cols={}", el.kind, el.comp, el.cols));
+                        return None;
+                    }
                 }
             }
         }
@@ -382,11 +415,13 @@ pub(super) fn init_graphics(
             let mesh = spec.mesh?;
             if mesh.topology != 2 {
                 // Only triangle mesh topology supported directly.
+                super::super::set_why(format!("mesh_topo:{}", mesh.topology));
                 return None;
             }
             let tg = spec.threads?;
             max_threads = tg[0].checked_mul(tg[1])?.checked_mul(tg[2])?;
             if max_threads == 0 || max_threads > 1024 || mesh.max_vertices == 0 || mesh.max_primitives == 0 {
+                super::super::set_why(format!("mesh_dims:t={max_threads}:v={}:p={}", mesh.max_vertices, mesh.max_primitives));
                 return None;
             }
             mesh_max_v = mesh.max_vertices;
@@ -436,6 +471,9 @@ pub(super) fn init_graphics(
         StageKind::Compute => return None,
     }
     extra_json.push_str(&format!(",\"heaps\":{}", usage.heap_mask()));
+    if spec.dual_source && spec.stage == StageKind::Fragment {
+        extra_json.push_str(",\"dual\":1");
+    }
 
     // Optional `air.thread_index_in_simdgroup` when `waveGetLaneIndex` is live.
     let (lane_arg_idx, arg_lane_index) = if usage.lane_index {
@@ -463,14 +501,17 @@ pub(super) fn init_graphics(
         let mut clip_base = None;
         match spec.stage {
             StageKind::Vertex => {
-                if !matches!(el.kind, 3 | 0 | 6) {
+                if !matches!(el.kind, 3 | 0 | 6 | 7) {
+                    super::super::set_why(format!("vs_out_kind:{}:comp={}:cols={}", el.kind, el.comp, el.cols));
                     return None;
                 }
                 if is_pos && el.cols != 4 {
+                    super::super::set_why(format!("vs_pos_cols:{}", el.cols));
                     return None;
                 }
                 if el.kind == 6 {
                     if is_int || clip_total + u32::from(el.cols) > 8 {
+                        super::super::set_why(format!("vs_clip:int={is_int}:total={}", clip_total + u32::from(el.cols)));
                         return None;
                     }
                     clip_outputs.push((sig_id as u32, el.cols));
@@ -488,6 +529,7 @@ pub(super) fn init_graphics(
             }
             StageKind::Fragment => {
                 if !matches!(el.kind, 16 | 17 | 18 | 19) {
+                    super::super::set_why(format!("ps_out_kind:{}:comp={}:cols={}", el.kind, el.comp, el.cols));
                     return None;
                 }
                 ret_order.push(sig_id as u32);
@@ -501,11 +543,13 @@ pub(super) fn init_graphics(
                 });
             }
             StageKind::Mesh => {
-                if !matches!(el.kind, 3 | 0 | 6) {
+                if !matches!(el.kind, 3 | 0 | 6 | 7) {
+                    super::super::set_why(format!("ms_out_kind:{}:comp={}:cols={}", el.kind, el.comp, el.cols));
                     return None;
                 }
                 if el.kind == 6 {
                     if is_int || clip_total + u32::from(el.cols) > 8 {
+                        super::super::set_why(format!("ms_clip:int={is_int}:total={}", clip_total + u32::from(el.cols)));
                         return None;
                     }
                     clip_base = Some(clip_total);
@@ -513,6 +557,7 @@ pub(super) fn init_graphics(
                 }
                 let attr = if is_pos {
                     if el.cols != 4 || is_int {
+                        super::super::set_why(format!("ms_pos:cols={}:int={is_int}", el.cols));
                         return None;
                     }
                     None
@@ -539,21 +584,13 @@ pub(super) fn init_graphics(
     }
 
     if spec.stage == StageKind::Mesh {
-        // Metal enforces a 32,768-byte total mesh payload limit.
-        let mut v_bytes = 0u32;
-        for el in spec.outputs {
-            v_bytes += match el.cols {
-                1 => 4,
-                2 => 8,
-                _ => 16,
-            };
-        }
-        if clip_total > 0 {
-            v_bytes += clip_total * 4;
-        }
-        let v_stride = (v_bytes + 15) & !15;
-        let prim_bytes = ((mesh_max_p.checked_mul(3)?) + 1023) & !1023;
-        if v_stride.checked_mul(mesh_max_v)?.checked_add(prim_bytes)? > 32768 {
+        // Match the measured Metal mesh output size limit exactly.
+        let v_bytes = crate::emit::mesh_size::struct_bytes(spec.outputs);
+        let p_bytes = crate::emit::mesh_size::struct_bytes(spec.prims);
+        if crate::emit::mesh_size::total_bytes(v_bytes, p_bytes, mesh_max_v, mesh_max_p)
+            > crate::emit::METAL_MESH_OUTPUT_BYTES
+        {
+            super::super::set_why("mesh_payload_gt_32k");
             return None;
         }
     }
@@ -620,6 +657,7 @@ pub(super) fn init_graphics(
         max_threads,
         mesh_max_v,
         mesh_max_p,
+        dual_source: spec.dual_source && spec.stage == StageKind::Fragment,
     };
 
     Some((params, ret_ty, state, arg_lid, arg_tg_id, arg_gid, arg_tid_in_tg, arg_top_ab, arg_res_heap, arg_smp_heap, arg_lane_index))
@@ -679,10 +717,14 @@ impl<'a> LowerCtx<'a> {
             (n, 4) if n.starts_with("dx.op.loadInput.") => {
                 let sig_id = self.const_u32(*args.get(1)?)?;
                 if self.const_u32(*args.get(2)?)? != 0 {
+                    super::super::set_why("gfx_load_input_row_nz");
                     return None;
                 }
                 let col_v = *args.get(3)?;
-                let col_i = self.const_u32(col_v)?;
+                let Some(col_i) = self.const_u32(col_v) else {
+                    super::super::set_why("gfx_load_input_dyn_col");
+                    return None;
+                };
                 let inp = self.gfx.as_ref()?.inputs.get(&sig_id)?.clone();
                 if col_i >= u32::from(inp.cols) {
                     return Some(MappedVal::Val(self.air.c_undef(inp.comp_ty)));
@@ -730,9 +772,14 @@ impl<'a> LowerCtx<'a> {
             (n, 5) if n.starts_with("dx.op.storeOutput.") => {
                 let sig_id = self.const_u32(*args.get(1)?)?;
                 if self.const_u32(*args.get(2)?)? != 0 {
+                    super::super::set_why("gfx_store_output_row_nz");
                     return None;
                 }
-                let col_i = self.const_u32(*args.get(3)?)? as usize;
+                let Some(col_i) = self.const_u32(*args.get(3)?) else {
+                    super::super::set_why("gfx_store_output_dyn_col");
+                    return None;
+                };
+                let col_i = col_i as usize;
                 let mut val = self.val_of(*args.get(4)?)?;
                 let out = self.gfx.as_ref()?.outputs.get(&sig_id)?.clone();
                 let slot = *out.slot_ptrs.get(col_i)?;
@@ -830,9 +877,14 @@ impl<'a> LowerCtx<'a> {
             (n, 171) if stage == StageKind::Mesh && (n == "dx.op.storeVertexOutput.f32" || n == "dx.op.storeVertexOutput.i32") => {
                 let sig_id = self.const_u32(*args.get(1)?)?;
                 if self.const_u32(*args.get(2)?)? != 0 {
+                    super::super::set_why("mesh_vout_row_nz");
                     return None;
                 }
-                let col_i = self.const_u32(*args.get(3)?)? as usize;
+                let Some(col_i) = self.const_u32(*args.get(3)?) else {
+                    super::super::set_why("mesh_vout_dyn_col");
+                    return None;
+                };
+                let col_i = col_i as usize;
                 let mut val = self.val_of(*args.get(4)?)?;
                 let vidx = self.val_of(*args.get(5)?)?;
                 let (cols, is_pos, is_int, comp_ty, clip_base, attr_idx, mesh_out) = {
@@ -853,6 +905,7 @@ impl<'a> LowerCtx<'a> {
                     let g = self.gfx.as_mut()?;
                     let entry = g.mesh_pending.entry((sig_id, vidx)).or_insert_with(|| (cur_ab, vec![None; cols]));
                     if entry.0 != cur_ab {
+                        super::super::set_why("mesh_cross_block_vout");
                         return None;
                     }
                     entry.1[col_i] = Some(val);
@@ -1148,6 +1201,7 @@ impl<'a> LowerCtx<'a> {
                 self.air.finish_stage_metadata("air.vertex", vec![Some(entry_md), Some(out_node), Some(arg_node)]);
             }
             StageKind::Fragment => {
+                let dual_source = g.dual_source;
                 let mut outs_md = Vec::with_capacity(out_elems.len());
                 for o in &out_elems {
                     let s_atn = self.air.md_str("air.arg_type_name");
@@ -1156,11 +1210,13 @@ impl<'a> LowerCtx<'a> {
                     let s_nm = self.air.md_str(&o.semantic);
                     if o.kind == 16 {
                         let s_rt = self.air.md_str("air.render_target");
-                        let c_idx = self.air.c_u32(o.index);
+                        let (rt_idx, blend_idx) = if dual_source && o.index == 1 { (0u32, 1u32) } else { (o.index, 0u32) };
+                        let c_idx = self.air.c_u32(rt_idx);
                         let v_idx = self.air.md_val(i32_ty, c_idx);
-                        let v_0 = self.air.md_val(i32_ty, c0);
+                        let c_b = self.air.c_u32(blend_idx);
+                        let v_b = self.air.md_val(i32_ty, c_b);
                         outs_md.push(Some(self.air.md_node(vec![
-                            Some(s_rt), Some(v_idx), Some(v_0), Some(s_atn), Some(s_tn), Some(s_an), Some(s_nm),
+                            Some(s_rt), Some(v_idx), Some(v_b), Some(s_atn), Some(s_tn), Some(s_an), Some(s_nm),
                         ])));
                     } else {
                         let qual_s = match o.kind {
