@@ -312,8 +312,8 @@ static int mtl4_shadow_encode(
     [ce4 setComputePipelineState:shadowPipeline];
     [at_c setAddress:route.gpuAddress atIndex:3];
     [at_c setAddress:mtl4_tlab_push(tlab_ptr, tlab_gpu, tlab_cap, tlab_used, &vertical, sizeof(vertical), cb_retain, unres_list) atIndex:4];
-    [at_c setAddress:heap.gpuAddress atIndex:5];
-    [at_c setAddress:heap.gpuAddress atIndex:6];
+    [at_c setAddress:heap.gpuAddress + HAYT_TEX_HEAP_BYTE_OFFSET atIndex:5];
+    [at_c setAddress:heap.gpuAddress + HAYT_TEX_HEAP_BYTE_OFFSET atIndex:6];
     [ce4 dispatchThreadgroups:MTLSizeMake(vertical ? 32 : 16, vertical ? 16 : 32, 1)
         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     // End and reopen compute encoder so the indirect command processor sees route[0].
@@ -1501,9 +1501,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     uint32_t vertices = (uint32_t)o[8], prims = (uint32_t)o[9];
                     if (!vertices || !prims) break;
                     struct draw_info info = {
-                        .index_type = (uint16_t)(o[0] == 5 ? o[11] : 0), .topology = 3,
-                        .primitives_per_mesh_group = (uint16_t)prims, .object_group_vertices = (uint16_t)vertices,
-                        .mesh_group_primitives = (uint16_t)prims, .geometry_instances = (uint16_t)(o[10] ? o[10] : 1),
+                        .index_type = (uint32_t)(o[0] == 5 ? o[11] : 0),
                         .index_buffer = o[0] == 5 ? o[12] : 0,
                     };
                     if (!at_r_bound[2]) { [r4 setArgumentTable:at_r2 atStages:MTLRenderStageMesh]; at_r_bound[2] = 1; }
@@ -2290,11 +2288,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     (uint32_t)(o[0] ? o[5] : o[6]), (uint32_t)(o[0] ? o[6] : 0)
                 };
                 struct draw_info info = {
-                    .index_type = (uint16_t)o[0], .topology = 3,
-                    .primitives_per_mesh_group = (uint16_t)prims,
-                    .object_group_vertices = (uint16_t)vertices,
-                    .mesh_group_primitives = (uint16_t)prims,
-                    .geometry_instances = (uint16_t)(o[9] ? o[9] : 1),
+                    .index_type = (uint32_t)o[0],
                     .index_buffer = o[1],
                 };
                 if (!at_r_bound[2]) { [r4 setArgumentTable:at_r2 atStages:MTLRenderStageMesh]; at_r_bound[2] = 1; }

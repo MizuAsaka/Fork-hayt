@@ -1,18 +1,21 @@
+#ifndef HAYT_TEX_HEAP_BYTE_OFFSET
+#define HAYT_TEX_HEAP_BYTE_OFFSET (33554432ull)
+#endif
+
 static NSString *const maskSource = @""
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "\n"
     "struct MaskSlot {\n"
-    "    ulong address;\n"
     "    texture2d<float,access::read> flags;\n"
     "    ulong metadata;\n"
     "};\n"
     "\n"
-    "kernel void maskBounds(device const MaskSlot *heap [[buffer(0)]], constant uint *root [[buffer(2)]],\n"
+    "kernel void maskBounds(device const MaskSlot *tex_heap [[buffer(5)]], constant uint *root [[buffer(2)]],\n"
     "                       device uint4 *result [[buffer(3)]], constant uint &hair [[buffer(4)]],\n"
     "                       uint lane [[thread_index_in_threadgroup]], uint simd [[simdgroup_index_in_threadgroup]],\n"
     "                       uint local [[thread_index_in_simdgroup]]) {\n"
-    "    auto flags=heap[(root[5]>>5)+5].flags;\n"
+    "    auto flags=tex_heap[(root[5]>>5)+5].flags;\n"
     "    if (flags.get_width()<52 || flags.get_height()<29) {\n"
     "        if (!lane) *result=uint4(104,58,1,2);\n"
     "        return;\n"
@@ -92,15 +95,16 @@ static BOOL maskEligible(const uint64_t *args, id<MTLBuffer> heap, uint32_t hair
     uint32_t table;
     memcpy(&table,(const uint8_t *)(uintptr_t)args[3]+20,4);
     NSUInteger start=table/32;
-    if ((table&31) || start>2097151-14 || start+14>=heap.length/24) return NO;
-    const uint64_t *entries=(const uint64_t *)heap.contents+start*3;
-    uint64_t flags=entries[5*3+1];
-    return flags && !entries[5*3] && !entries[5*3+2] &&
-        flags!=entries[12*3+1] && flags!=entries[13*3+1] && flags!=entries[14*3+1];
+    if ((table&31) || start>2097151-14 || heap.length<HAYT_TEX_HEAP_BYTE_OFFSET+(start+15)*16) return NO;
+    const uint64_t *bufs=(const uint64_t *)heap.contents+start*2;
+    const uint64_t *texs=(const uint64_t *)((const uint8_t *)heap.contents+HAYT_TEX_HEAP_BYTE_OFFSET)+start*2;
+    uint64_t flags=texs[5*2];
+    return flags && !bufs[5*2] && !bufs[5*2+1] && !texs[5*2+1] &&
+        flags!=texs[12*2] && flags!=texs[13*2] && flags!=texs[14*2];
 }
 
 static id<MTLBuffer> maskEncode(id<MTLCommandBuffer> commands, id<MTLComputeCommandEncoder> encoder,
-                                id<MTLComputePipelineState> original, uint32_t hair, BOOL adaptive)
+                                id<MTLComputePipelineState> original, id<MTLBuffer> heap, uint32_t hair, BOOL adaptive)
 {
     id<MTLBuffer> route=[commands.device newBufferWithLength:16 options:MTLResourceStorageModeShared];
     if (!route || !maskPipeline) return nil;
@@ -118,6 +122,7 @@ static id<MTLBuffer> maskEncode(id<MTLCommandBuffer> commands, id<MTLComputeComm
     [encoder setComputePipelineState:maskPipeline];
     [encoder setBuffer:route offset:0 atIndex:3];
     [encoder setBytes:&hair length:4 atIndex:4];
+    [encoder setBuffer:heap offset:HAYT_TEX_HEAP_BYTE_OFFSET atIndex:5];
     [encoder dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
     [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
     [encoder setComputePipelineState:original];
@@ -129,5 +134,5 @@ static BOOL maskDispatch(id<MTLCommandBuffer> commands, id<MTLComputeCommandEnco
                          id<MTLComputePipelineState> original, id<MTLBuffer> heap, const uint64_t *args)
 {
     uint32_t hair=args[0]==atomic_load(&maskHandles[1]);
-    return maskEligible(args,heap,hair) && maskProbe(hair) && maskEncode(commands,encoder,original,hair,YES)!=nil;
+    return maskEligible(args,heap,hair) && maskProbe(hair) && maskEncode(commands,encoder,original,heap,hair,YES)!=nil;
 }

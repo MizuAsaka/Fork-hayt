@@ -1,28 +1,30 @@
+#ifndef HAYT_TEX_HEAP_BYTE_OFFSET
+#define HAYT_TEX_HEAP_BYTE_OFFSET (33554432ull)
+#endif
+
 static NSString *const shadowSource = @""
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "\n"
     "struct ShadowInput {\n"
-    "    ulong address;\n"
     "    texture2d<float> image;\n"
     "    ulong metadata;\n"
     "};\n"
     "struct ShadowOutput {\n"
-    "    ulong address;\n"
     "    texture2d<float,access::write> image;\n"
     "    ulong metadata;\n"
     "};\n"
     "struct ShadowParams {\n"
     "    device const float *data;\n"
-    "    ulong view, length;\n"
+    "    ulong length;\n"
     "};\n"
     "\n"
-    "kernel void shadowPair(device const ShadowInput *heap [[buffer(0)]], constant uint *root [[buffer(2)]],\n"
-    "                       device const ShadowOutput *outputs [[buffer(5)]], device const ShadowParams *constants [[buffer(6)]],\n"
+    "kernel void shadowPair(device const ShadowParams *constants [[buffer(0)]], constant uint *root [[buffer(2)]],\n"
+    "                       device const ShadowOutput *outputs [[buffer(5)]], device const ShadowInput *inputs [[buffer(6)]],\n"
     "                       device uint4 *route [[buffer(3)]], constant uint &vertical [[buffer(4)]],\n"
     "                       uint2 threadPos [[thread_position_in_grid]]) {\n"
     "    uint slot=root[5]>>5;\n"
-    "    auto input=heap[slot].image;\n"
+    "    auto input=inputs[slot].image;\n"
     "    auto output=outputs[slot+1].image;\n"
     "    auto params=constants+((root[4]>>5)+101);\n"
     "    uint reason=0;\n"
@@ -128,11 +130,14 @@ static BOOL shadowEligible(const uint64_t *args, id<MTLBuffer> heap)
     uint32_t params=(uint32_t)words[2], images=words[2]>>32;
     if ((params|images)&31 || params/32>2097151-101 || images/32>=2097151 || !words[4]) return NO;
     NSUInteger config=params/32+101, input=images/32;
-    if (MAX(config,input+1)>=heap.length/24 || config==input || config==input+1) return NO;
-    const uint64_t *entries=heap.contents;
-    return entries[config*3] && !(entries[config*3]&3) && entries[config*3+2]>=1092 &&
-        entries[input*3+1] && entries[input*3+4] && entries[input*3+1]!=entries[input*3+4] &&
-        !entries[input*3+2] && !entries[input*3+5];
+    if (config==input || config==input+1) return NO;
+    NSUInteger max_slot=MAX(config,input+1);
+    if (heap.length<HAYT_TEX_HEAP_BYTE_OFFSET+(max_slot+1)*16) return NO;
+    const uint64_t *bufs=(const uint64_t *)heap.contents;
+    const uint64_t *texs=(const uint64_t *)((const uint8_t *)heap.contents+HAYT_TEX_HEAP_BYTE_OFFSET);
+    return bufs[config*2] && !(bufs[config*2]&3) && bufs[config*2+1]>=1092 &&
+        texs[input*2] && texs[(input+1)*2] && texs[input*2]!=texs[(input+1)*2] &&
+        !texs[input*2+1] && !texs[(input+1)*2+1];
 }
 
 static id<MTLBuffer> shadowEncodeRoute(id<MTLCommandBuffer> commands, id<MTLComputeCommandEncoder> encoder,
@@ -165,8 +170,8 @@ static id<MTLBuffer> shadowEncodeRoute(id<MTLCommandBuffer> commands, id<MTLComp
     [encoder setComputePipelineState:shadowPipeline];
     [encoder setBuffer:route offset:0 atIndex:3];
     [encoder setBytes:&vertical length:4 atIndex:4];
-    [encoder setBuffer:heap offset:0 atIndex:5];
-    [encoder setBuffer:heap offset:0 atIndex:6];
+    [encoder setBuffer:heap offset:HAYT_TEX_HEAP_BYTE_OFFSET atIndex:5];
+    [encoder setBuffer:heap offset:HAYT_TEX_HEAP_BYTE_OFFSET atIndex:6];
     [encoder dispatchThreadgroups:MTLSizeMake(vertical?32:16,vertical?16:32,1) threadsPerThreadgroup:threads];
     return route;
 }

@@ -209,17 +209,22 @@ sd.minFilter = .nearest; sd.magFilter = .nearest; sd.mipFilter = .nearest
 sd.supportArgumentBuffers = true
 let smp = device.makeSamplerState(descriptor: sd)!
 
-let resHeap = device.makeBuffer(length: 48, options: .storageModeShared)!
-memset(resHeap.contents(), 0, 48)
-// Slot 0: valid texture at Entry + 8; Slot 1: null (0).
-resHeap.contents().storeBytes(of: tex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+let texHeapOff = 33_554_432
+let splitHeap = device.makeBuffer(length: texHeapOff + 4096, options: .storageModeShared)!
+func resetSplitHeap() {
+    memset(splitHeap.contents(), 0, 256)
+    memset(splitHeap.contents().advanced(by: texHeapOff), 0, 256)
+}
+resetSplitHeap()
+// Slot 0: valid texture at texHeapOff + 0; Slot 1: null (0).
+splitHeap.contents().storeBytes(of: tex.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
 
-let smpHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
-memset(smpHeap.contents(), 0, 24)
+let smpHeap = device.makeBuffer(length: 16, options: .storageModeShared)!
+memset(smpHeap.contents(), 0, 16)
 smpHeap.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
 
-let staticTbl = device.makeBuffer(length: 24, options: .storageModeShared)!
-memset(staticTbl.contents(), 0, 24)
+let staticTbl = device.makeBuffer(length: 16, options: .storageModeShared)!
+memset(staticTbl.contents(), 0, 16)
 staticTbl.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
 
 let tOut = device.makeBuffer(length: 32, options: .storageModeShared)!
@@ -231,7 +236,7 @@ tTop.contents().storeBytes(of: staticTbl.gpuAddress, toByteOffset: 8, as: UInt64
 let tCb = queue.makeCommandBuffer()!
 let tEnc = tCb.makeComputeCommandEncoder()!
 tEnc.setComputePipelineState(tPso)
-tEnc.setBuffer(resHeap, offset: 0, index: 0)
+tEnc.setBuffer(splitHeap, offset: 0, index: 0)
 tEnc.setBuffer(smpHeap, offset: 0, index: 1)
 tEnc.setBuffer(tTop, offset: 0, index: 2)
 tEnc.useResource(tex, usage: .read)
@@ -270,15 +275,14 @@ let mip1: [Float] = [0.9, 0, 0, 1]
 mipTex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: mip0, bytesPerRow: 2 * 16)
 mipTex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 1, withBytes: mip1, bytesPerRow: 1 * 16)
 
-let bHeap = device.makeBuffer(length: 72, options: .storageModeShared)!
-memset(bHeap.contents(), 0, 72)
+resetSplitHeap()
 // Slot 0: valid 8-byte buffer
-bHeap.contents().storeBytes(of: inB.gpuAddress, toByteOffset: 0, as: UInt64.self)
-bHeap.contents().storeBytes(of: UInt64(8), toByteOffset: 16, as: UInt64.self)
+splitHeap.contents().storeBytes(of: inB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+splitHeap.contents().storeBytes(of: UInt64(8), toByteOffset: 8, as: UInt64.self)
 // Slot 1: null buffer (gpu=0, size=0)
 // Slot 2: 2-mip texture clamped to min_lod = 1.0
-bHeap.contents().storeBytes(of: mipTex.gpuResourceID._impl, toByteOffset: 48 + 8, as: UInt64.self)
-bHeap.contents().storeBytes(of: UInt64(Float(1.0).bitPattern), toByteOffset: 48 + 16, as: UInt64.self)
+splitHeap.contents().storeBytes(of: mipTex.gpuResourceID._impl, toByteOffset: texHeapOff + 32, as: UInt64.self)
+splitHeap.contents().storeBytes(of: Float(1.0).bitPattern, toByteOffset: texHeapOff + 32 + 8, as: UInt32.self)
 
 let bOut = device.makeBuffer(length: 16, options: .storageModeShared)!
 memset(bOut.contents(), 0xff, 16)
@@ -288,7 +292,7 @@ bTop.contents().storeBytes(of: bOut.gpuAddress, toByteOffset: 0, as: UInt64.self
 let bCb = queue.makeCommandBuffer()!
 let bEnc = bCb.makeComputeCommandEncoder()!
 bEnc.setComputePipelineState(bPso)
-bEnc.setBuffer(bHeap, offset: 0, index: 0)
+bEnc.setBuffer(splitHeap, offset: 0, index: 0)
 bEnc.setBuffer(smpHeap, offset: 0, index: 1)
 bEnc.setBuffer(bTop, offset: 0, index: 2)
 bEnc.useResource(inB, usage: .read)
@@ -379,7 +383,7 @@ if device.supportsRaytracing {
     let rtCb = queue.makeCommandBuffer()!
     let rtEnc = rtCb.makeComputeCommandEncoder()!
     rtEnc.setComputePipelineState(rtPso)
-    rtEnc.setBuffer(bHeap, offset: 0, index: 0)
+    rtEnc.setBuffer(splitHeap, offset: 0, index: 0)
     rtEnc.setBuffer(smpHeap, offset: 0, index: 1)
     rtEnc.setBuffer(rtTop, offset: 0, index: 2)
     rtEnc.useResource(tlas, usage: .read)
@@ -523,10 +527,10 @@ let m6InData: [UInt32] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x
 let m6InBuf = device.makeBuffer(bytes: m6InData, length: 28, options: .storageModeShared)!
 let m6OutBuf = device.makeBuffer(length: 64, options: .storageModeShared)!
 memset(m6OutBuf.contents(), 0xaa, 64)
-let m6ResHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
-memset(m6ResHeap.contents(), 0, 24)
+let m6ResHeap = device.makeBuffer(length: 16, options: .storageModeShared)!
+memset(m6ResHeap.contents(), 0, 16)
 m6ResHeap.contents().storeBytes(of: m6InBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
-m6ResHeap.contents().storeBytes(of: UInt64(28), toByteOffset: 16, as: UInt64.self)
+m6ResHeap.contents().storeBytes(of: UInt64(28), toByteOffset: 8, as: UInt64.self)
 let m6Top = device.makeBuffer(length: 32, options: .storageModeShared)!
 memset(m6Top.contents(), 0, 32)
 m6Top.contents().storeBytes(of: UInt32(10), toByteOffset: 8, as: UInt32.self) // UserData lane 2 = 10
@@ -615,11 +619,10 @@ if device.supportsFamily(.apple9) {
     let rawUav = device.makeBuffer(length: 16, options: .storageModeShared)!
     memset(rawUav.contents(), 0, 16)
 
-    let m7Heap = device.makeBuffer(length: 24 * 3, options: .storageModeShared)!
-    memset(m7Heap.contents(), 0, 24 * 3)
-    m7Heap.contents().storeBytes(of: rgTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
-    m7Heap.contents().storeBytes(of: rTex.gpuResourceID._impl, toByteOffset: 24 + 8, as: UInt64.self)
-    m7Heap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: 48 + 8, as: UInt64.self)
+    resetSplitHeap()
+    splitHeap.contents().storeBytes(of: rgTex.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: rTex.gpuResourceID._impl, toByteOffset: texHeapOff + 16, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: texHeapOff + 32, as: UInt64.self)
 
     let m7Top = device.makeBuffer(length: 8, options: .storageModeShared)!
     m7Top.contents().storeBytes(of: rawUav.gpuAddress, toByteOffset: 0, as: UInt64.self)
@@ -627,7 +630,7 @@ if device.supportsFamily(.apple9) {
     let m7Cb = queue.makeCommandBuffer()!
     let m7Enc = m7Cb.makeComputeCommandEncoder()!
     m7Enc.setComputePipelineState(m7CsPso)
-    m7Enc.setBuffer(m7Heap, offset: 0, index: 0)
+    m7Enc.setBuffer(splitHeap, offset: 0, index: 0)
     m7Enc.setBuffer(m7Top, offset: 0, index: 2)
     m7Enc.useResource(rgTex, usage: [.read, .write])
     m7Enc.useResource(rTex, usage: [.read, .write])
@@ -676,9 +679,8 @@ if device.supportsFamily(.apple9) {
     fTexDesc.storageMode = .shared
     let fTex = device.makeTexture(descriptor: fTexDesc)!
     var fZeros = [UInt64](repeating: 0, count: 16)
-    let fHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
-    memset(fHeap.contents(), 0, 24)
-    fHeap.contents().storeBytes(of: fTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+    resetSplitHeap()
+    splitHeap.contents().storeBytes(of: fTex.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
 
     func runFragAtomic(_ vsName: String) -> [UInt64] {
         fTex.replace(region: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0, withBytes: &fZeros, bytesPerRow: 32)
@@ -693,7 +695,7 @@ if device.supportsFamily(.apple9) {
         let cb = queue.makeCommandBuffer()!
         let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
         enc.setRenderPipelineState(rps)
-        enc.setFragmentBuffer(fHeap, offset: 0, index: 0)
+        enc.setFragmentBuffer(splitHeap, offset: 0, index: 0)
         enc.useResource(fTex, usage: [.read, .write], stages: .fragment)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
@@ -728,10 +730,10 @@ if device.supportsFamily(.apple9) {
     m8SrcPtr[0] = 10; m8SrcPtr[1] = 20; m8SrcPtr[2] = 30; m8SrcPtr[3] = 40
     let m8OutBuf = device.makeBuffer(length: 32 * 4, options: .storageModeShared)!
     memset(m8OutBuf.contents(), 0, 32 * 4)
-    let m8Heap = device.makeBuffer(length: 24, options: .storageModeShared)!
-    memset(m8Heap.contents(), 0, 24)
+    let m8Heap = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(m8Heap.contents(), 0, 16)
     m8Heap.contents().storeBytes(of: m8SrcBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
-    m8Heap.contents().storeBytes(of: UInt64(16), toByteOffset: 16, as: UInt64.self)
+    m8Heap.contents().storeBytes(of: UInt64(16), toByteOffset: 8, as: UInt64.self)
     let m8Top = device.makeBuffer(length: 24, options: .storageModeShared)!
     memset(m8Top.contents(), 0, 24)
     m8Top.contents().storeBytes(of: UInt32(0), toByteOffset: 0, as: UInt32.self)
@@ -877,16 +879,15 @@ do {
     let tbDesc = MTLTextureDescriptor.textureBufferDescriptor(with: .rgba32Float, width: 12, resourceOptions: .storageModeShared, usage: [.shaderRead])
     let tbuf = tbBack.makeTexture(descriptor: tbDesc, offset: 0, bytesPerRow: 12 * 16)!
 
-    let heap = device.makeBuffer(length: 24 * 4, options: .storageModeShared)!
-    memset(heap.contents(), 0, 24 * 4)
+    resetSplitHeap()
     // slot 0: Texture1D (width 8)
-    heap.contents().storeBytes(of: t1d.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: t1d.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
     // slot 1: TypedBuffer (width 12)
-    heap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: 24 + 8, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: tbuf.gpuResourceID._impl, toByteOffset: texHeapOff + 16, as: UInt64.self)
     // slot 2: RawBuffer (byte size 1024)
-    heap.contents().storeBytes(of: UInt64(1024), toByteOffset: 48 + 16, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: UInt64(1024), toByteOffset: 32 + 8, as: UInt64.self)
     // slot 3: StructuredBuffer (byte size 160, stride 16 -> count 10)
-    heap.contents().storeBytes(of: UInt64(160), toByteOffset: 72 + 16, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: UInt64(160), toByteOffset: 48 + 8, as: UInt64.self)
 
     let outB = device.makeBuffer(length: 32, options: .storageModeShared)!
     memset(outB.contents(), 0, 32)
@@ -895,7 +896,7 @@ do {
     let cb = queue.makeCommandBuffer()!
     let enc = cb.makeComputeCommandEncoder()!
     enc.setComputePipelineState(pso)
-    enc.setBuffer(heap, offset: 0, index: 0)
+    enc.setBuffer(splitHeap, offset: 0, index: 0)
     enc.setBuffer(topB, offset: 0, index: 2)
     enc.useResource(t1d, usage: .read)
     enc.useResource(tbuf, usage: .read)
@@ -933,11 +934,10 @@ do {
     sd.minFilter = .linear; sd.magFilter = .linear; sd.mipFilter = .linear
     sd.supportArgumentBuffers = true
     let smp = device.makeSamplerState(descriptor: sd)!
-    let resHeap = device.makeBuffer(length: 24, options: .storageModeShared)!
-    memset(resHeap.contents(), 0, 24)
-    resHeap.contents().storeBytes(of: lodTex.gpuResourceID._impl, toByteOffset: 8, as: UInt64.self)
-    let stTbl = device.makeBuffer(length: 24, options: .storageModeShared)!
-    memset(stTbl.contents(), 0, 24)
+    resetSplitHeap()
+    splitHeap.contents().storeBytes(of: lodTex.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
+    let stTbl = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(stTbl.contents(), 0, 16)
     stTbl.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
     let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
     topB.contents().storeBytes(of: stTbl.gpuAddress, toByteOffset: 0, as: UInt64.self)
@@ -967,7 +967,7 @@ do {
     let cb = queue.makeCommandBuffer()!
     let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
     enc.setRenderPipelineState(pso)
-    enc.setFragmentBuffer(resHeap, offset: 0, index: 0)
+    enc.setFragmentBuffer(splitHeap, offset: 0, index: 0)
     enc.setFragmentBuffer(topB, offset: 0, index: 2)
     enc.useResource(lodTex, usage: .read, stages: .fragment)
     enc.useResource(stTbl, usage: .read, stages: .fragment)
@@ -1001,18 +1001,11 @@ do {
     let (pso, _) = try device.makeRenderPipelineState(descriptor: md, options: [])
 
     struct DrawInfo {
-        var indexType: UInt16 = 0
-        var topology: UInt8 = 3
-        var threadsPerPatch: UInt8 = 0
-        var primsPerMesh: UInt16 = 24
-        var objVerts: UInt16 = 24
-        var meshPrims: UInt16 = 24
-        var geomInst: UInt16 = 1
-        var patchesPerObj: UInt16 = 0
-        var controlPoints: UInt16 = 0
+        var indexType: UInt32 = 0
+        var _pad: UInt32 = 0
         var indexBuffer: UInt64 = 0
     }
-    precondition(MemoryLayout<DrawInfo>.size == 24)
+    precondition(MemoryLayout<DrawInfo>.size == 16)
 
     let rtDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
     rtDesc.usage = [.renderTarget, .shaderRead]
@@ -1037,7 +1030,7 @@ do {
             enc.useResource(ib, usage: .read, stages: .mesh)
         }
         enc.setMeshBytes(&gargs, length: gargs.count * 4, index: 4)
-        enc.setMeshBytes(&info, length: 24, index: 5)
+        enc.setMeshBytes(&info, length: 16, index: 5)
         enc.drawMeshThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                  threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1),
                                  threadsPerMeshThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
@@ -1107,12 +1100,12 @@ do {
     let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
     let b0 = device.makeBuffer(bytes: [UInt32(0xaaaa_1111)], length: 4, options: .storageModeShared)!
     let b1 = device.makeBuffer(bytes: [UInt32(0xbbbb_2222)], length: 4, options: .storageModeShared)!
-    let heap = device.makeBuffer(length: 48, options: .storageModeShared)!
-    memset(heap.contents(), 0, 48)
+    let heap = device.makeBuffer(length: 32, options: .storageModeShared)!
+    memset(heap.contents(), 0, 32)
     heap.contents().storeBytes(of: b0.gpuAddress, toByteOffset: 0, as: UInt64.self)
-    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 16, as: UInt64.self)
-    heap.contents().storeBytes(of: b1.gpuAddress, toByteOffset: 24, as: UInt64.self)
-    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 40, as: UInt64.self)
+    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 8, as: UInt64.self)
+    heap.contents().storeBytes(of: b1.gpuAddress, toByteOffset: 16, as: UInt64.self)
+    heap.contents().storeBytes(of: UInt64(4), toByteOffset: 24, as: UInt64.self)
     let outB = device.makeBuffer(length: 16, options: .storageModeShared)!
     memset(outB.contents(), 0, 16)
     let topB = device.makeBuffer(length: 8, options: .storageModeShared)!

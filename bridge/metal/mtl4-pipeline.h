@@ -396,7 +396,7 @@ static int posix_folder(const char *raw, char *buf, size_t size)
 // Stable Direct-AIR archive tag (replaces legacy MSC library stat hash).
 static u64 converter_id(void)
 {
-    return 0x484149525f414952ull;
+    return 0x484149525f414953ull;
 }
 
 static NSString *archive_shard_path(int kind, int idx)

@@ -22,7 +22,7 @@ impl<'a> LowerCtx<'a> {
                 if let Some(&hdr) = self.rtas_desc_cache.get(&(target_ab, idx)) {
                     return Some(hdr);
                 }
-                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx)?;
+                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx, false)?;
                 let i8_p1_p2 = self.air.ptr(self.i8_p1, 2);
                 let entry_p = self.air.emit(target_ab, i8_p1_p2, AirOp::Cast { op: CastOp::Bitcast, v: entry_i8 });
                 let hdr = self.air.emit(target_ab, self.i8_p1, AirOp::Load { ptr: entry_p, align_log2: 3, volatile: false });

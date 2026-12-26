@@ -98,7 +98,7 @@ fn host_wave32() -> bool {
 
 /// This file, whose `encode` and `decode` define the entries.
 /// Bump whenever the on-disk [`HostShader`] encoding format changes.
-const SHADER_CACHE_FORMAT_VERSION: u32 = 1;
+const SHADER_CACHE_FORMAT_VERSION: u32 = 2;
 
 fn key(translator: &str, format_version: u32, shader_opts: u64, limit: u32, wave32: bool) -> [u8; 32] {
     let mut h = blake3::Hasher::new();

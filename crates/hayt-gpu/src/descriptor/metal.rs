@@ -40,7 +40,8 @@ use crate::metal::pages::{self, Ours, Table};
 use crate::metal::{Handle, SamplerArgs};
 use crate::object::This;
 
-/// One entry, as the converter's runtime lays it out.
+/// Logical view of one descriptor entry (buffer/RTAS + texture + metadata).
+/// Physically stored in split 16-byte [`Slot16`] arrays on [`MetalHeap`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -49,20 +50,29 @@ pub(crate) struct Entry {
     pub(crate) metadata: u64,
 }
 
-/// Writes a 24-byte converter descriptor entry without exposing a torn
-/// `(gpu, metadata)` pair to a concurrently executing GPU shader: zeroes
-/// `metadata` first (bounds = 0), updates `view` and `gpu`, then publishes
-/// the new `metadata`.
+/// Physical 16-byte aligned descriptor slot in GPU memory:
+/// - buffer/RTAS heap half: `{ gpu, size_bytes }`
+/// - texture heap half:     `{ texture_resource_id, min_lod_f32_bits }`
+/// - sampler heap / table:  `{ sampler_resource_id, lod_bias_f32_bits }`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Slot16 {
+    pub(crate) lo: u64,
+    pub(crate) hi: u64,
+}
+
+/// Writes a 16-byte descriptor slot without exposing a torn `(lo, hi)` pair
+/// to a concurrently executing GPU shader: zeroes `hi` first (bounds = 0),
+/// updates `lo`, then publishes the new `hi`.
 ///
 /// # Safety
-/// `dst` must point to a valid, 8-byte-aligned `Entry` in writable memory.
-pub(crate) unsafe fn write_entry(dst: *mut Entry, entry: Entry) {
-    // SAFETY: `Entry` is `#[repr(C)]` of three `u64`s (8-byte aligned).
-    let words = unsafe { &*(dst.cast::<[AtomicU64; 3]>()) };
-    words[2].store(0, Ordering::Release);
-    words[1].store(entry.view, Ordering::Release);
-    words[0].store(entry.gpu, Ordering::Release);
-    words[2].store(entry.metadata, Ordering::Release);
+/// `dst` must point to a valid, 8-byte-aligned `Slot16` in writable memory.
+pub(crate) unsafe fn write_slot16(dst: *mut Slot16, lo: u64, hi: u64) {
+    // SAFETY: `Slot16` is `#[repr(C)]` of two `u64`s (8-byte aligned).
+    let words = unsafe { &*(dst.cast::<[AtomicU64; 2]>()) };
+    words[1].store(0, Ordering::Release);
+    words[0].store(lo, Ordering::Release);
+    words[1].store(hi, Ordering::Release);
 }
 
 /// Sentinel stored in `MetalHeap::keys` by [`forget_uses`] so `mirror` still
@@ -644,7 +654,15 @@ struct StripeState {
 pub(crate) struct MetalHeap {
     sampler: bool,
     count: u32,
-    entries: *mut Entry,
+    /// Base pointer of the wrapped buffer: buffer/RTAS `Slot16` half for view
+    /// heaps (`[0 .. TEX_HEAP_BYTE_OFFSET)`), or sampler `Slot16` array for
+    /// sampler heaps.
+    buf_entries: *mut Slot16,
+    /// Texture `Slot16` half at byte offset `TEX_HEAP_BYTE_OFFSET` (null for
+    /// sampler heaps).
+    tex_entries: *mut Slot16,
+    /// Number of logical slots per half (`>= HEAP_VIEWS` / `>= HEAP_SAMPLERS`).
+    entries_count: usize,
     bytes: usize,
     handle: Handle,
     /// The record key each slot was made from (generation << 32 | index;
@@ -760,15 +778,30 @@ impl MetalHeap {
             }
             pairs_end.max(views)
         };
-        let bytes = (entries_count * size_of::<Entry>()).next_multiple_of(1 << 16);
+        let bytes = if sampler {
+            (entries_count * size_of::<Slot16>()).next_multiple_of(1 << 16)
+        } else {
+            if entries_count > views {
+                tracing::warn!(count, entries_count, views, "metal: view heap exceeds split 16B texture offset");
+                return None;
+            }
+            (hayt_shader::emit::TEX_HEAP_BYTE_OFFSET as usize + entries_count * size_of::<Slot16>())
+                .next_multiple_of(1 << 16)
+        };
         // SAFETY: a fresh, zeroed allocation of ours.
-        let entries = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<Entry>();
-        if entries.is_null() {
+        let buf_entries = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<Slot16>();
+        if buf_entries.is_null() {
             return None;
         }
-        let Some(w) = m.wrap(entries.cast(), bytes) else {
+        let tex_entries = if sampler {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: `bytes >= TEX_HEAP_BYTE_OFFSET + entries_count * size_of::<Slot16>()`.
+            unsafe { buf_entries.add(views) }
+        };
+        let Some(w) = m.wrap(buf_entries.cast(), bytes) else {
             // SAFETY: ours, unused.
-            unsafe { VirtualFree(entries.cast(), 0, MEM_RELEASE) };
+            unsafe { VirtualFree(buf_entries.cast(), 0, MEM_RELEASE) };
             return None;
         };
         let keys = zeroed_slots(count as usize);
@@ -783,13 +816,20 @@ impl MetalHeap {
         // texture or sampler id 0, which faults the GPU.
         let null = unwritten(sampler);
         for i in 0..entries_count {
-            // SAFETY: inside the entries.
-            unsafe { entries.add(i).write(null) };
+            // SAFETY: inside `buf_entries` (and `tex_entries` when `!sampler`).
+            unsafe {
+                buf_entries.add(i).write(Slot16 { lo: null.gpu, hi: null.metadata });
+                if !sampler {
+                    tex_entries.add(i).write(Slot16 { lo: null.view, hi: null.metadata });
+                }
+            }
         }
         let mut heap = MetalHeap {
             sampler,
             count,
-            entries,
+            buf_entries,
+            tex_entries,
+            entries_count,
             bytes,
             handle: w.handle,
             keys,
@@ -828,24 +868,33 @@ impl MetalHeap {
             // The null views shaders read where a slot holds no buffer view:
             // null raw views with a stand-in for typed accesses (a texture
             // buffer id 0 faults the GPU).
-            let null = Entry { gpu: 0, view: stand_in(0).unwrap_or(0), metadata: 0 };
+            let tbuf_stand_in = stand_in(0).unwrap_or(0);
             for i in [hayt_shader::emit::NULL_BUFFER_VIEW - 1, hayt_shader::emit::NULL_BUFFER_VIEW] {
                 if (i as usize) < entries_count {
-                    // SAFETY: inside the entries.
-                    unsafe { entries.add(i as usize).write(null) };
+                    // SAFETY: inside both halves.
+                    unsafe {
+                        buf_entries.add(i as usize).write(Slot16 { lo: 0, hi: 0 });
+                        tex_entries.add(i as usize).write(Slot16 { lo: tbuf_stand_in, hi: 0 });
+                    }
                 }
             }
-            // Pairs are raw buffer views: stride 4.
+            // Page-table pairs are raw buffer views: give their texture half
+            // the default texture-buffer stand-in and stride 4.
+            let pair_end = (count as usize + pages::PAIR_ENTRIES as usize).min(entries_count);
+            for i in count as usize..pair_end {
+                // SAFETY: inside `tex_entries`.
+                unsafe { tex_entries.add(i).write(Slot16 { lo: tbuf_stand_in, hi: 0 }) };
+            }
             heap.strides = Ours::new((entries_count * 4).next_multiple_of(1 << 16));
             if let Some(strides) = &heap.strides {
-                for i in count as usize..(count as usize + pages::PAIR_ENTRIES as usize).min(entries_count) {
+                for i in count as usize..pair_end {
                     // SAFETY: inside the table, a dword per entry.
                     unsafe { strides.at.cast::<u32>().add(i).write(4) };
                 }
             }
             let addresses = Ours::new((entries_count * 16).next_multiple_of(1 << 16));
             let marks = pages::unmarked(entries_count);
-            heap.memory = pages::table(entries, count).zip(addresses).zip(marks).map(|((t, a), m)| (t, a, m));
+            heap.memory = pages::table(buf_entries, count).zip(addresses).zip(marks).map(|((t, a), m)| (t, a, m));
             if heap.memory.is_none() {
                 tracing::warn!(count, "metal: no page table for a view heap: its title memory reads read 0");
             }
@@ -891,14 +940,50 @@ impl MetalHeap {
         self.handle
     }
 
+    /// Writes `entry` atomically into both halves (or the sampler array).
+    ///
+    /// # Safety
+    /// `index` must be `< self.entries_count`.
+    #[inline]
+    unsafe fn write_slot(&self, index: usize, entry: Entry) {
+        // SAFETY: caller guarantees `index < self.entries_count`.
+        unsafe {
+            write_slot16(self.buf_entries.add(index), entry.gpu, entry.metadata);
+            if !self.sampler {
+                write_slot16(self.tex_entries.add(index), entry.view, entry.metadata);
+            }
+        }
+    }
+
+    /// Reads `entry` from both halves (or the sampler array).
+    ///
+    /// # Safety
+    /// `index` must be `< self.entries_count`.
+    #[cfg(all(test, hayt_dxc_metal))]
+    #[inline]
+    unsafe fn read_slot(&self, index: usize) -> Entry {
+        // SAFETY: caller guarantees `index < self.entries_count`.
+        unsafe {
+            let b = self.buf_entries.add(index).read();
+            let view = if self.sampler { 0 } else { self.tex_entries.add(index).read().lo };
+            Entry { gpu: b.lo, view, metadata: b.hi }
+        }
+    }
+
     /// Entry `index` as it is now and its dword of the view-stride table, for a log line
     /// (`crate::shader_replace::logs_views`).
     pub(crate) fn peek(&self, index: usize) -> Option<(Entry, u32)> {
-        if (index + 1) * size_of::<Entry>() > self.bytes {
+        if index >= self.entries_count {
             return None;
         }
-        // SAFETY: inside the entries (checked); a racing mirror gives a torn entry at worst, for a log.
-        let entry = unsafe { self.entries.add(index).read_volatile() };
+        // SAFETY: inside both halves (checked); a racing mirror gives a torn entry at worst, for a log.
+        let b = unsafe { self.buf_entries.add(index).read_volatile() };
+        let view = if self.sampler {
+            0
+        } else {
+            unsafe { self.tex_entries.add(index).read_volatile().lo }
+        };
+        let entry = Entry { gpu: b.lo, view, metadata: b.hi };
         // SAFETY: the table holds a dword per entry.
         let stride = self.strides.as_ref().map_or(0, |s| unsafe { s.at.cast::<u32>().add(index).read_volatile() });
         Some((entry, stride))
@@ -907,9 +992,9 @@ impl MetalHeap {
     /// Entry `index` as a test sets it, in place of a view of the title's.
     #[cfg(all(test, hayt_dxc_metal))]
     pub(crate) fn set_for_test(&self, index: usize, entry: Entry) {
-        assert!(index * size_of::<Entry>() < self.bytes);
-        // SAFETY: inside the entries (checked); no GPU work reads them while a test writes.
-        unsafe { write_entry(self.entries.add(index), entry) };
+        assert!(index < self.entries_count);
+        // SAFETY: inside both halves (checked); no GPU work reads them while a test writes.
+        unsafe { self.write_slot(index, entry) };
     }
 
     /// Tracks active dimension-11 RTAS SRV slots as `(title_va, last_gpu)`.
@@ -960,14 +1045,10 @@ impl MetalHeap {
         let Some(empty_gpu) = crate::metal::rt::empty_header() else { return };
         let null_slot = hayt_shader::emit::NULL_STRUCTURE_VIEW;
         if self.null_structure_gpu.load(Ordering::Acquire) != empty_gpu {
-            let cap = self.bytes / size_of::<Entry>();
-            if (null_slot as usize) < cap {
-                // SAFETY: inside our committed entry array above all title slots.
+            if (null_slot as usize) < self.entries_count {
+                // SAFETY: inside our committed buffer half above all title slots.
                 unsafe {
-                    write_entry(
-                        self.entries.add(null_slot as usize),
-                        Entry { gpu: empty_gpu, view: 0, metadata: 0 },
-                    );
+                    write_slot16(self.buf_entries.add(null_slot as usize), empty_gpu, 0);
                 }
                 self.null_structure_gpu.store(empty_gpu, Ordering::Release);
             }
@@ -1843,8 +1924,8 @@ impl MetalHeap {
         let is_late = (self.late_bits[i >> 6].load(Ordering::Acquire) & bit) != 0;
         let deferred_forget = (self.deferred_forget_bits[i >> 6].load(Ordering::Acquire) & bit) != 0;
         if !late && !is_late && !deferred_forget {
-            // SAFETY: inside our entries.
-            unsafe { write_entry(self.entries.add(i), entry) };
+            // SAFETY: inside our split slot arrays.
+            unsafe { self.write_slot(i, entry) };
             if let Some((words, stride_val)) = aux {
                 self.write_aux(index, words, stride_val);
             }
@@ -2614,16 +2695,17 @@ pub(crate) fn take_late(stream: &mut crate::metal::Stream) -> Option<crate::meta
     if last_entries.is_empty() {
         return None;
     }
-    let entry_size = size_of::<Entry>();
+    let entry_size = size_of::<Slot16>();
     let addr_size = size_of::<[u32; 4]>();
     let stride_size = size_of::<u32>();
-    let addr_off = (last_entries.len() * entry_size).next_multiple_of(16);
+    let tex_off = last_entries.len() * entry_size;
+    let addr_off = (tex_off + last_entries.len() * entry_size).next_multiple_of(16);
     let stride_off = (addr_off + last_addrs.len() * addr_size).next_multiple_of(4);
     let total_bytes = stride_off + last_strides.len() * stride_size;
     let Some((buffer, at, mut staging)) = crate::metal::texture::stage(total_bytes) else {
         for (&(heap, index), &entry) in &last_entries {
-            // SAFETY: inside a live heap's entries.
-            unsafe { write_entry(heaps[&heap].entries.add(index as usize), entry) };
+            // SAFETY: inside a live heap's split slot arrays.
+            unsafe { heaps[&heap].write_slot(index as usize, entry) };
         }
         for (&(heap, index), &words) in &last_addrs {
             if let Some((_, addresses, _)) = &heaps[&heap].memory {
@@ -2642,15 +2724,27 @@ pub(crate) fn take_late(stream: &mut crate::metal::Stream) -> Option<crate::meta
     let mut entry_runs: Vec<(usize, u32, usize, u32)> = Vec::new();
     for (k, (&(heap, index), &entry)) in last_entries.iter().enumerate() {
         // SAFETY: inside the staging memory, page-aligned.
-        unsafe { at.cast::<Entry>().add(k).write(entry) };
+        unsafe {
+            at.cast::<Slot16>().add(k).write(Slot16 { lo: entry.gpu, hi: entry.metadata });
+            at.add(tex_off).cast::<Slot16>().add(k).write(Slot16 { lo: entry.view, hi: entry.metadata });
+        }
         match entry_runs.last_mut() {
             Some((h, first, _, n)) if *h == heap && *first + *n == index => *n += 1,
             _ => entry_runs.push((heap, index, k, 1)),
         }
     }
     for (heap, first, k, n) in entry_runs {
+        let h = &heaps[&heap];
         let to = u64::from(first) * entry_size as u64;
-        stream.copy((buffer, (k * entry_size) as u64), (heaps[&heap].handle, to), u64::from(n) * entry_size as u64);
+        let len = u64::from(n) * entry_size as u64;
+        stream.copy((buffer, (k * entry_size) as u64), (h.handle, to), len);
+        if !h.sampler {
+            stream.copy(
+                (buffer, (tex_off + k * entry_size) as u64),
+                (h.handle, hayt_shader::emit::TEX_HEAP_BYTE_OFFSET + to),
+                len,
+            );
+        }
     }
     if !last_addrs.is_empty() {
         let mut addr_runs: Vec<(usize, u32, usize, u32)> = Vec::new();
@@ -2728,7 +2822,7 @@ impl Drop for MetalHeap {
         // Lists recorded or running may still read it: released and freed
         // frames on (`metal::memory::bury`).
         crate::metal::memory::bury(self.handle);
-        crate::metal::memory::bury_memory(self.entries.cast());
+        crate::metal::memory::bury_memory(self.buf_entries.cast());
         let _ = self.bytes;
     }
 }
@@ -3885,8 +3979,8 @@ pub(crate) fn shadow_log(frames: f64) {
         view_heaps += 1;
         slots += u64::from(h.count);
         for i in 0..h.count as usize {
-            // SAFETY: inside the heap's entries; a racing write gives a torn entry at worst, for a count.
-            let view = unsafe { h.entries.add(i).read_volatile() }.view;
+            // SAFETY: inside the heap's texture half; a racing write gives a torn entry at worst, for a count.
+            let view = unsafe { h.tex_entries.add(i).read_volatile() }.lo;
             if let Some(found) = by_id.get_mut(&view) {
                 found.2 += 1;
                 naming += 1;
@@ -4752,7 +4846,7 @@ pub(crate) fn static_sampler_table(samplers: &[hayt_shader::emit::root::RootSamp
     if let Some(&gpu) = t.made.get(&words) {
         return Some(gpu);
     }
-    let bytes = words.len() * size_of::<Entry>();
+    let bytes = words.len() * size_of::<Slot16>();
     if bytes > BLOCK {
         return None;
     }
@@ -4764,7 +4858,7 @@ pub(crate) fn static_sampler_table(samplers: &[hayt_shader::emit::root::RootSamp
     for (i, w) in words.iter().enumerate() {
         let e = sampler_entry(*w);
         // SAFETY: inside the block: `used + bytes` fits.
-        unsafe { block.at.add(t.used).cast::<Entry>().add(i).write(e) };
+        unsafe { block.at.add(t.used).cast::<Slot16>().add(i).write(Slot16 { lo: e.gpu, hi: e.metadata }) };
     }
     let gpu = block.gpu + t.used as u64;
     t.used += bytes;
@@ -5208,7 +5302,7 @@ mod tests {
         let invalidated = h.keys[0].load(Ordering::Acquire);
         h.sync_forgotten(record.as_ptr() as u64, size_of::<[u32; 8]>() as u64);
         // SAFETY: the only slot of the heap, after both threads have finished writing.
-        let gpu = unsafe { h.entries.read().gpu };
+        let gpu = unsafe { h.buf_entries.read().lo };
         let restored = h.keys[0].load(Ordering::Acquire);
         crate::metal::memory::unwrap(at as usize, 0);
         // SAFETY: the page is ours and is no longer wrapped.
@@ -5879,7 +5973,7 @@ mod tests {
         assert_ne!(e.gpu, 0, "a buffer entry");
         assert_ne!(meta.wrap_id, 0, "the wrap it came from");
         // SAFETY: inside the entries.
-        unsafe { h.entries.add(3).write(e) };
+        unsafe { h.write_slot(3, e) };
         h.keys[3].store(77, Ordering::Release);
         h.slot_nulls[3].store(5, Ordering::Relaxed);
         h.slot_wraps[3].store(meta.wrap_id, Ordering::Relaxed);
@@ -5887,7 +5981,7 @@ mod tests {
         let before = forgotten();
         crate::metal::memory::unwrap(at as usize, 0);
         // SAFETY: inside the entries.
-        let after = unsafe { h.entries.add(3).read() };
+        let after = unsafe { h.read_slot(3) };
         assert_eq!((after.gpu, after.view, after.metadata), (0, 5, 0), "the slot is null, with its stand-in");
         assert_eq!(h.keys[3].load(Ordering::Acquire), FORGOTTEN_KEY, "marked forgotten and made again when next named");
         assert!(forgotten() > before);
@@ -5916,17 +6010,17 @@ mod tests {
             assert_ne!(e.gpu, 0);
             assert_ne!(meta.wrap_id, 0);
             // SAFETY: inside the entries.
-            unsafe { h.entries.add(2).write(e) };
+            unsafe { h.write_slot(2, e) };
             h.keys[2].store(99, Ordering::Release);
             h.slot_nulls[2].store(7, Ordering::Relaxed);
             h.slot_wraps[2].store(meta.wrap_id, Ordering::Relaxed);
             h.note_use_chunk(meta.wrap_id, 2 >> WRAP_CHUNK_SHIFT);
             h
         });
-        let before = unsafe { placed.entries.add(2).read() };
+        let before = unsafe { placed.read_slot(2) };
         assert_ne!(before.gpu, 0, "live entry found before unwrap");
         crate::metal::memory::unwrap(at as usize, 0);
-        let after = unsafe { placed.entries.add(2).read() };
+        let after = unsafe { placed.read_slot(2) };
         assert_eq!((after.gpu, after.view, after.metadata), (0, 7, 0), "slot forgotten after moving twin");
         // SAFETY: ours, no longer used.
         unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
@@ -5942,7 +6036,7 @@ mod tests {
         // A title slot never written, and an index past the title's slots.
         for i in [3usize, 100_000] {
             // SAFETY: inside the entries.
-            let (v, s) = unsafe { (views.entries.add(i).read(), samplers.entries.add(i.min(1000)).read()) };
+            let (v, s) = unsafe { (views.read_slot(i), samplers.read_slot(i.min(1000))) };
             assert_ne!(v.view, 0, "view slot {i}: a null texture");
             assert_ne!(s.gpu, 0, "sampler slot {i}: a sampler");
         }
@@ -5950,12 +6044,12 @@ mod tests {
 
     #[test]
     fn a_view_heap_twin_covers_every_index_shaders_may_take() {
-        use hayt_shader::emit::{HEAP_SAMPLERS, HEAP_VIEWS, NULL_BUFFER_VIEW};
+        use hayt_shader::emit::{HEAP_SAMPLERS, HEAP_VIEWS, NULL_BUFFER_VIEW, TEX_HEAP_BYTE_OFFSET};
         let Some(h) = MetalHeap::new(false, 8) else {
             println!("SKIPPED a_view_heap_twin_covers_every_index_shaders_may_take: no Metal bridge");
             return;
         };
-        assert!(h.bytes >= HEAP_VIEWS as usize * size_of::<Entry>(), "{} bytes", h.bytes);
+        assert!(h.bytes >= TEX_HEAP_BYTE_OFFSET as usize + HEAP_VIEWS as usize * size_of::<Slot16>(), "{} bytes", h.bytes);
         let strides = h.strides.as_ref().expect("the view-stride table");
         // SAFETY: inside the table, a dword per entry.
         let stride = |i: usize| unsafe { strides.at.cast::<u32>().add(i).read() };
@@ -5964,12 +6058,12 @@ mod tests {
         assert_eq!(stride(NULL_BUFFER_VIEW as usize), 0);
         for i in [NULL_BUFFER_VIEW - 1, NULL_BUFFER_VIEW] {
             // SAFETY: inside the entries.
-            let e = unsafe { h.entries.add(i as usize).read() };
+            let e = unsafe { h.read_slot(i as usize) };
             assert_eq!((e.gpu, e.metadata), (0, 0), "the null raw views");
             assert_ne!(e.view, 0, "a stand-in texture buffer for typed accesses");
         }
         let samplers = MetalHeap::new(true, 4).expect("a sampler heap twin");
-        assert!(samplers.bytes >= HEAP_SAMPLERS as usize * size_of::<Entry>());
+        assert!(samplers.bytes >= HEAP_SAMPLERS as usize * size_of::<Slot16>());
     }
 
     #[test]
@@ -6072,7 +6166,7 @@ mod tests {
         };
         let entry = |v: u64| Entry { gpu: v, view: v + 1, metadata: v + 2 };
         // SAFETY: inside the entries.
-        let read = |i: usize| unsafe { h.entries.add(i).read() };
+        let read = |i: usize| unsafe { h.read_slot(i) };
         let late = || h.late_bits[0].load(Ordering::Acquire) & (1 << 5) != 0;
         h.set(5, entry(10), false, None);
         assert_eq!(read(5), entry(10), "written at once");
@@ -6157,8 +6251,8 @@ mod tests {
         assert_ne!(heap.deferred_forget_bits[0].load(Ordering::Acquire) & (1u64 << slot_a), 0);
         assert_ne!(heap.deferred_forget_bits[0].load(Ordering::Acquire) & (1u64 << slot_b), 0);
         // Live GPU entries, addresses, and strides remain intact on CPU.
-        assert_eq!(unsafe { heap.entries.add(slot_a as usize).read() }, e1);
-        assert_eq!(unsafe { heap.entries.add(slot_b as usize).read() }, e1);
+        assert_eq!(unsafe { heap.read_slot(slot_a as usize) }, e1);
+        assert_eq!(unsafe { heap.read_slot(slot_b as usize) }, e1);
         if let Some((_, addresses, _)) = &heap.memory {
             assert_eq!(unsafe { addresses.at.cast::<[u32; 4]>().add(slot_a as usize).read() }, addr1);
         }
@@ -6170,7 +6264,7 @@ mod tests {
         heap.set_slot(slot_a, e2, Some((addr2, stride2)), false, None);
         heap.keys[slot_a as usize].store(0x7000_0099, Ordering::Release);
         assert!(has_late(), "re-mirror of deferred-forgotten slot must mark HAS_LATE");
-        assert_eq!(unsafe { heap.entries.add(slot_a as usize).read() }, e1, "CPU must not overwrite live slot_a entry");
+        assert_eq!(unsafe { heap.read_slot(slot_a as usize) }, e1, "CPU must not overwrite live slot_a entry");
         if let Some((_, addresses, _)) = &heap.memory {
             assert_eq!(unsafe { addresses.at.cast::<[u32; 4]>().add(slot_a as usize).read() }, addr1);
         }
@@ -6186,7 +6280,7 @@ mod tests {
             assert_eq!(m.errors(), errs0, "Metal error on deferred-forget GPU patch");
             drop(st);
         }
-        assert_eq!(unsafe { heap.entries.add(slot_a as usize).read() }, e2, "GPU K_COPY must land e2 into slot_a");
+        assert_eq!(unsafe { heap.read_slot(slot_a as usize) }, e2, "GPU K_COPY must land e2 into slot_a");
         if let Some((_, addresses, _)) = &heap.memory {
             assert_eq!(unsafe { addresses.at.cast::<[u32; 4]>().add(slot_a as usize).read() }, addr2);
         }
@@ -6197,9 +6291,9 @@ mod tests {
         finish_forgotten_slots(deferred);
         assert_eq!(heap.deferred_forget_bits[0].load(Ordering::Acquire) & (1u64 << slot_a), 0);
         assert_eq!(heap.deferred_forget_bits[0].load(Ordering::Acquire) & (1u64 << slot_b), 0);
-        assert_eq!(unsafe { heap.entries.add(slot_a as usize).read() }, e2, "finish_forgotten_slots must preserve re-mirrored slot_a");
+        assert_eq!(unsafe { heap.read_slot(slot_a as usize) }, e2, "finish_forgotten_slots must preserve re-mirrored slot_a");
         assert_eq!(
-            unsafe { heap.entries.add(slot_b as usize).read() },
+            unsafe { heap.read_slot(slot_b as usize) },
             Entry { view: stand, ..Entry::default() },
             "finish_forgotten_slots must zero un-remirrored slot_b"
         );
@@ -6314,7 +6408,7 @@ mod tests {
             assert_eq!(m.errors(), errs0, "Metal error on late RTAS overwrite test");
             drop(st);
         }
-        assert_eq!(unsafe { heap.entries.add(slot as usize).read() }, tex_entry);
+        assert_eq!(unsafe { heap.read_slot(slot as usize) }, tex_entry);
     }
 
     #[test]

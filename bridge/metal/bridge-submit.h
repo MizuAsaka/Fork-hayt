@@ -556,9 +556,7 @@ static NTSTATUS submit(void *p)
                     uint32_t vertices = (uint32_t)o[8], prims = (uint32_t)o[9];
                     if (!vertices || !prims) break;
                     struct draw_info info = {
-                        .index_type = (uint16_t)(o[0] == 5 ? o[11] : 0), .topology = 3,
-                        .primitives_per_mesh_group = (uint16_t)prims, .object_group_vertices = (uint16_t)vertices,
-                        .mesh_group_primitives = (uint16_t)prims, .geometry_instances = (uint16_t)(o[10] ? o[10] : 1),
+                        .index_type = (uint32_t)(o[0] == 5 ? o[11] : 0),
                         .index_buffer = o[0] == 5 ? o[12] : 0,
                     };
                     if (!reuse_args || !has_info || memcmp(&last_info, &info, sizeof(info))) {
@@ -1971,9 +1969,7 @@ static NTSTATUS submit(void *p)
                 // instances, first index, base vertex, base instance} indexed.
                 uint32_t args[5] = {count, instances, (uint32_t)o[4], (uint32_t)(o[0] ? o[5] : o[6]), (uint32_t)(o[0] ? o[6] : 0)};
                 struct draw_info info = {
-                    .index_type = (uint16_t)o[0], .topology = 3,
-                    .primitives_per_mesh_group = (uint16_t)prims, .object_group_vertices = (uint16_t)vertices,
-                    .mesh_group_primitives = (uint16_t)prims, .geometry_instances = (uint16_t)(o[9] ? o[9] : 1),
+                    .index_type = (uint32_t)o[0],
                     .index_buffer = o[1],
                 };
                 [render setMeshBytes:args length:sizeof(args) atIndex:4];

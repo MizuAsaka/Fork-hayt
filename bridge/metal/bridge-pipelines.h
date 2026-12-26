@@ -1925,15 +1925,13 @@ static void dispatch_clamp_batch(id<MTLComputeCommandEncoder> compute, id<MTLBuf
     [compute dispatchThreadgroups:MTLSizeMake(n_jobs, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
 }
 
-// What the converter's emulated stages read at buffer 5 (object and mesh).
-struct __attribute__((packed)) draw_info {
-    uint16_t index_type;
-    uint8_t topology, threads_per_patch;
-    uint16_t primitives_per_mesh_group, object_group_vertices, mesh_group_primitives;
-    uint16_t geometry_instances, patches_per_object_group, control_points;
+// Lean draw metadata read by fused mesh stages at buffer 5 (16 bytes).
+struct draw_info {
+    uint32_t index_type;
+    uint32_t _pad;
     uint64_t index_buffer;
 };
-_Static_assert(sizeof(struct draw_info) == 24, "the converter's draw info is 24 bytes");
+_Static_assert(sizeof(struct draw_info) == 16, "fused mesh draw_info is 16 bytes");
 
 static float as_float(u64 bits)
 {

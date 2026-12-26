@@ -93,6 +93,12 @@ pub const MEMORY_SPACE: u32 = 2;
 /// indices").
 pub const HEAP_VIEWS: u32 = 1 << 21;
 pub const HEAP_SAMPLERS: u32 = 2048;
+/// Byte stride of one split descriptor heap slot (`Slot16 { lo, hi }`):
+/// buffer/RTAS entries live in `[0 .. TEX_HEAP_BYTE_OFFSET)` and texture
+/// entries live in `[TEX_HEAP_BYTE_OFFSET ..)` inside one view-heap buffer.
+pub const DESC_ENTRY_BYTES: u32 = 16;
+/// Byte offset of the texture half inside a split view-heap buffer (32 MiB).
+pub const TEX_HEAP_BYTE_OFFSET: u64 = (HEAP_VIEWS as u64) * (DESC_ENTRY_BYTES as u64);
 /// The heap index of the host's null raw buffer view (the null raw
 /// unordered access view at the index below), read instead of a slot that
 /// holds no buffer view where a shader reads one at an index it computes

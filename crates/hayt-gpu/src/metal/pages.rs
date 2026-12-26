@@ -40,7 +40,7 @@ use hayt_formats::pagetable::{BLOCK, CAPACITY, LEVEL1};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 
 use super::Handle;
-use crate::descriptor::metal::Entry;
+use crate::descriptor::metal::Slot16;
 
 /// Wraps a table can name.
 pub(crate) const IDS: u32 = 1 << 18;
@@ -103,7 +103,7 @@ impl Drop for Ours {
 /// start among its entries.
 pub(crate) struct Table {
     dwords: Ours,
-    entries: *mut Entry,
+    entries: *mut Slot16,
     first: u32,
 }
 
@@ -173,16 +173,16 @@ impl Table {
 
     /// Id `id`'s pair: `len` bytes at GPU address `gpu` (0: null).
     fn pair(&self, id: u32, gpu: u64, len: u64) {
-        let view = crate::descriptor::metal::stand_in_default();
-        let e = if gpu == 0 {
-            Entry { gpu: 0, view, metadata: 0 }
+        let (lo, hi) = if gpu == 0 {
+            (0, 0)
         } else {
-            Entry { gpu, view, metadata: len.min(u64::from(u32::MAX)) }
+            (gpu, len.min(u64::from(u32::MAX)))
         };
-        // SAFETY: the twin keeps PAIR_ENTRIES entries from `first`.
+        // SAFETY: the twin keeps PAIR_ENTRIES buffer slots from `first`;
+        // its texture half already holds `stand_in_default()` from `MetalHeap::new`.
         unsafe {
-            crate::descriptor::metal::write_entry(self.entries.add((self.first + 2 * id) as usize), e);
-            crate::descriptor::metal::write_entry(self.entries.add((self.first + 2 * id + 1) as usize), e);
+            crate::descriptor::metal::write_slot16(self.entries.add((self.first + 2 * id) as usize), lo, hi);
+            crate::descriptor::metal::write_slot16(self.entries.add((self.first + 2 * id + 1) as usize), lo, hi);
         }
     }
 }
@@ -983,7 +983,7 @@ pub(crate) fn exposed_or_covered_ids(ids: &[u32]) -> std::collections::HashSet<u
 /// A page table for a view heap twin whose entries are at `entries`, with
 /// [`PAIR_ENTRIES`] of them from `first` for the pairs: written with every
 /// wrap named now, and kept up to date until [`forget`].
-pub(crate) fn table(entries: *mut Entry, first: u32) -> Option<Arc<Table>> {
+pub(crate) fn table(entries: *mut Slot16, first: u32) -> Option<Arc<Table>> {
     let dwords = Ours::new((TABLE_DWORDS * 4).next_multiple_of(1 << 16))?;
     let t = Arc::new(Table { dwords, entries, first });
     let mut o = owners();

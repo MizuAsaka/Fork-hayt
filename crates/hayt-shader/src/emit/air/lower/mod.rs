@@ -125,12 +125,13 @@ pub(super) struct LowerCtx<'a> {
     // Per-function hoisted base pointers & descriptor/constant caches
     pub(super) top_ab_i8: Option<AirV>,
     pub(super) res_heap_i8: Option<AirV>,
+    pub(super) tex_heap_i8: Option<AirV>,
     pub(super) smp_heap_i8: Option<AirV>,
     pub(super) top_ab_cbuf: [Option<AirV>; 4],
     pub(super) root_buf_cache: HashMap<u32, AirV>,
     pub(super) static_tbl_ptr: Option<AirV>,
     pub(super) static_sampler_cache: HashMap<u32, (AirV, Option<AirV>)>,
-    pub(super) res_entry_cache: HashMap<(usize, AirV), AirV>,
+    pub(super) res_entry_cache: HashMap<(usize, AirV, bool), AirV>,
     pub(super) smp_entry_cache: HashMap<(usize, AirV), AirV>,
     pub(super) buf_desc_cache: HashMap<(usize, AirV), (AirV, Option<(AirV, AirV)>)>,
     pub(super) tex_desc_cache: HashMap<(usize, AirV, AirTy), (AirV, Option<AirV>)>,
@@ -308,6 +309,21 @@ impl<'a> LowerCtx<'a> {
         Some(p)
     }
 
+    pub(super) fn tex_heap_i8(&mut self) -> Option<AirV> {
+        if let Some(p) = self.tex_heap_i8 {
+            return Some(p);
+        }
+        let base = self.res_heap_i8()?;
+        let off = self.air.c_i64(crate::emit::TEX_HEAP_BYTE_OFFSET as i64);
+        let p = self.air.emit(
+            self.entry_ab,
+            self.i8_p2,
+            AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: base, indices: vec![off] },
+        );
+        self.tex_heap_i8 = Some(p);
+        Some(p)
+    }
+
     pub(super) fn smp_heap_i8(&mut self) -> Option<AirV> {
         if let Some(p) = self.smp_heap_i8 {
             return Some(p);
@@ -368,16 +384,16 @@ impl<'a> LowerCtx<'a> {
                 if let Some(&cached) = self.buf_desc_cache.get(&(target_ab, idx)) {
                     return Some(cached);
                 }
-                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx)?;
+                let entry_i8 = self.resolve_res_entry_i8(def_ab, idx, false)?;
                 let i8_p1_p2 = self.air.ptr(self.i8_p1, 2);
                 let entry_p = self.air.emit(target_ab, i8_p1_p2, AirOp::Cast { op: CastOp::Bitcast, v: entry_i8 });
                 let ptr = self.air.emit(target_ab, self.i8_p1, AirOp::Load { ptr: entry_p, align_log2: 3, volatile: false });
                 let bounds = if self.bounds_check {
-                    let c16 = self.air.c_i64(16);
+                    let c8 = self.air.c_i64(8);
                     let sz_i8 = self.air.emit(
                         target_ab,
                         self.i8_p2,
-                        AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: entry_i8, indices: vec![c16] },
+                        AirOp::Gep { inbounds: true, pointee: self.i8_ty, ptr: entry_i8, indices: vec![c8] },
                     );
                     let i64_p2 = self.air.ptr(self.i64_ty, 2);
                     let sz_p = self.air.emit(target_ab, i64_p2, AirOp::Cast { op: CastOp::Bitcast, v: sz_i8 });
@@ -711,6 +727,7 @@ fn lower_module_impl(
         entry_ab,
         top_ab_i8: None,
         res_heap_i8: None,
+        tex_heap_i8: None,
         smp_heap_i8: None,
         top_ab_cbuf: [None; 4],
         root_buf_cache: HashMap::new(),
@@ -2419,10 +2436,14 @@ mod tests {
             );
             assert!(txt.contains("air.is_null_texture_2d"));
             assert!(txt.contains("air.atomic.global.cmpxchg.weak.i32"));
-            // sampleLevel (62) uses explicit LOD: only the texture's Entry+16 min-LOD clamp
-            // should be loaded, never the sampler's Entry+16 MipLODBias.
-            let entry16_loads = txt.matches(", i64 16\n").count();
-            assert_eq!(entry16_loads, 1, "expected only texture min-LOD load at Entry+16, got {entry16_loads}:\n{txt}");
+            // sampleLevel (62) uses explicit LOD: only the texture's Slot16+8 min-LOD clamp
+            // should be loaded (as direct float align 4), never the sampler's Slot16+8 MipLODBias.
+            let lod_loads = txt.matches("load float, ptr addrspace(2)").count();
+            assert_eq!(lod_loads, 1, "expected only texture min-LOD float load at Slot16+8, got {lod_loads}:\n{txt}");
+            assert!(
+                txt.contains("i64 33554432"),
+                "texture heap load should use split texture-half offset:\n{txt}"
+            );
             assert!(
                 txt.contains("air.fast_fmax.f32(float %") && !txt.contains("fadd float 0.000000e+00"),
                 "sampleLevel should pass explicit LOD directly to fmax(tex_min_lod, lod):\n{txt}"
@@ -2716,7 +2737,7 @@ mod tests {
         let bc4 = lower_compute_module(&m4, [1, 1, 1], &slots4).expect("lower fixture 4 (tex+smp+dims)");
         std::fs::write(dir.join("tier2_tex_smp_dims.metallib"), super::super::metallib::build_mtlb(&bc4, "main")).unwrap();
 
-        // Kernel 5: heap buffer bounds check (in-bounds, OOB, null slot) + texture min_lod clamp (`Entry + 16`).
+        // Kernel 5: heap buffer bounds check (in-bounds, OOB, null slot) + texture min_lod clamp (`Slot16 + 8`).
         let mut m5 = DxModule::default();
         let i32t = m5.int(32);
         let i8t = m5.int(8);
@@ -3875,9 +3896,10 @@ mod tests {
         for dead in ["tid_in_quad", "tg_pos", "\"lid\"", "\"tg_id\"", "tid_in_tg", "smp_desc_heap_ab"] {
             assert!(!ll.contains(dead), "unexpected dead arg {dead}:\n{ll}");
         }
-        // Constant heap index -> zero llvm.umin.i32, zero mul by 24, exactly 1 load from res_desc_heap_ab.
+        // Constant heap index -> zero llvm.umin.i32, zero mul/shl stride math, exactly 1 load from res_desc_heap_ab.
         assert!(!ll.contains("llvm.umin.i32"), "const heap index should skip umin:\n{ll}");
-        assert!(!ll.contains("mul i32"), "const heap index should skip mul 24:\n{ll}");
+        assert!(!ll.contains("mul i32"), "const heap index should skip mul stride:\n{ll}");
+        assert!(!ll.contains("shl i32"), "const heap index should skip shl stride:\n{ll}");
         let res_heap_loads = ll.matches("load ptr addrspace(1), ptr addrspace(2) %").count();
         assert!(res_heap_loads == 2, "expected 2 addrspace(1) ptr loads (1 hoisted root_uav + 1 hoisted heap[0]), got {res_heap_loads}:\n{ll}");
         // Lazy cbufferLoadLegacy -> only 1 i32 load from top_ab (lane 2).

@@ -394,7 +394,7 @@ pub(crate) fn lower_fused_geom_mesh(
     let c2 = air.c_i32(2);
     let c3 = air.c_i32(3);
     let c8 = air.c_i32(8);
-    let c16_i64 = air.c_i64(16);
+    let c8_i64 = air.c_i64(8);
     let mut gfx_outputs = HashMap::new();
     for &(sig_id, cols, is_pos, is_int, _, _) in &out_descs {
         let comp_ty = if is_int { i32_ty } else { f32_ty };
@@ -441,7 +441,7 @@ pub(crate) fn lower_fused_geom_mesh(
     air.terminate(load_vid_ab, AirTerm::CondBr(is_u16, idx_u16_ab, idx_not16_ab));
 
     let load_ib_ptr = |air: &mut AirModule, ab: usize| -> AirV {
-        let ib_i8 = air.emit(ab, i8_p2, AirOp::Gep { inbounds: true, pointee: i8_ty, ptr: arg_dinfo, indices: vec![c16_i64] });
+        let ib_i8 = air.emit(ab, i8_p2, AirOp::Gep { inbounds: true, pointee: i8_ty, ptr: arg_dinfo, indices: vec![c8_i64] });
         let i64_p2 = air.ptr(i64_ty, 2);
         let ib_slot = air.emit(ab, i64_p2, AirOp::Cast { op: CastOp::Bitcast, v: ib_i8 });
         let ib_addr = air.emit(ab, i64_ty, AirOp::Load { ptr: ib_slot, align_log2: 3, volatile: false });
@@ -538,6 +538,7 @@ pub(crate) fn lower_fused_geom_mesh(
         entry_ab: vs_entry_ab, // hoisted loads live inside `active` branch
         top_ab_i8: None,
         res_heap_i8: None,
+        tex_heap_i8: None,
         smp_heap_i8: None,
         top_ab_cbuf: [None; 4],
         root_buf_cache: HashMap::new(),
