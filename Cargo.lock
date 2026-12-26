@@ -411,6 +411,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hayt-mast-bridge"
+version = "0.1.0"
+dependencies = [
+ "fast-bcpack",
+ "hayt-deflate",
+ "hayt-formats",
+ "zlib-rs",
+]
+
+[[package]]
 name = "hayt-metal-bridge"
 version = "0.1.0"
 dependencies = [

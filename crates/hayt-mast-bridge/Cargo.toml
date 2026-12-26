@@ -1,0 +1,22 @@
+[package]
+name = "hayt-mast-bridge"
+description = "Native ARM64 Mast MBI ABI v1 bridge for offloading hot pure-Rust CPU paths (zlib/BCPack DirectStorage) from x86-64 guest translation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hayt-deflate.workspace = true
+hayt-formats.workspace = true
+zlib-rs.workspace = true
+
+[dev-dependencies]
+fast-bcpack.workspace = true
+
+[lints]
+workspace = true

@@ -53,6 +53,9 @@ fn backend() -> Backend {
 
 /// Inflates an RFC 1950 zlib stream into `out`, returning the bytes written.
 pub(crate) fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+    if let Some(res) = super::mast_native::zlib_inflate(source, out) {
+        return res;
+    }
     match backend() {
         Backend::Libdeflate => inflate_libdeflate(source, out),
         Backend::ZlibRs => inflate_zlib_rs(source, out),

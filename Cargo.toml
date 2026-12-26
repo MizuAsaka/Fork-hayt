@@ -22,6 +22,7 @@ hayt-input = { path = "crates/hayt-input" }
 hayt-gpu = { path = "crates/hayt-gpu" }
 hayt-replay = { path = "crates/hayt-replay" }
 hayt-metal-bridge = { path = "crates/hayt-metal-bridge" }
+hayt-mast-bridge = { path = "crates/hayt-mast-bridge" }
 hayt-shader = { path = "crates/hayt-shader" }
 hayt-formats = { path = "crates/hayt-formats" }
 hayt-pipeline = { path = "crates/hayt-pipeline" }

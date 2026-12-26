@@ -17,6 +17,7 @@ pub(crate) mod dsstore;
 #[cfg(windows)]
 pub mod dstorage;
 pub(crate) mod dstorage_zlib;
+pub(crate) mod mast_native;
 #[cfg(windows)]
 pub mod fidelityfx;
 #[cfg(windows)]

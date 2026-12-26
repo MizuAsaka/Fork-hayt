@@ -361,7 +361,7 @@ fn stage_mast_bridge_folder(bridge_dir: &Path, mast_fw: &Path) -> Result<PathBuf
     if builtin_bridges.is_dir() {
         for entry in std::fs::read_dir(&builtin_bridges)?.flatten() {
             let name = entry.file_name();
-            if name == "hayt-metal" {
+            if name == "hayt-metal" || name == "hayt-native" {
                 continue;
             }
             let dst = merged.join(&name);
@@ -383,7 +383,48 @@ fn stage_mast_bridge_folder(bridge_dir: &Path, mast_fw: &Path) -> Result<PathBuf
     std::os::unix::fs::symlink(&hayt_plug, merged.join("hayt-metal")).with_context(|| {
         format!("linking Hayt Mast bridge plugin {}", hayt_plug.display())
     })?;
+
+    let native_plug = bridge_dir.join("mast-bridges/hayt-native");
+    if native_plug.join("bridge.conf").is_file() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&native_plug, merged.join("hayt-native")).with_context(|| {
+            format!("linking Hayt native Mast bridge plugin {}", native_plug.display())
+        })?;
+    }
     Ok(merged)
+}
+
+fn ensure_mast_native_bridge(repo_root: &Path, bridge_dir: &Path) -> Result<()> {
+    let dylib = bridge_dir.join("mast-bridges/hayt-native/libhayt_native_mast.dylib");
+    let conf = bridge_dir.join("mast-bridges/hayt-native/bridge.conf");
+    let fresh = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let src_paths = [
+        repo_root.join("crates/hayt-mast-bridge/Cargo.toml"),
+        repo_root.join("crates/hayt-mast-bridge/src/abi.rs"),
+        repo_root.join("crates/hayt-mast-bridge/src/lib.rs"),
+        repo_root.join("tools/macos/build-mast-native.sh"),
+    ];
+    let up_to_date = match (fresh(&dylib), fresh(&conf)) {
+        (Some(dt), Some(ct)) => {
+            let built = dt.min(ct);
+            src_paths.iter().all(|s| fresh(s).is_none_or(|st| st <= built))
+        }
+        _ => false,
+    };
+    if up_to_date {
+        return Ok(());
+    }
+    eprintln!("hayt: building native ARM64 Mast bridge -> {}", dylib.display());
+    let status = Command::new("sh")
+        .arg(repo_root.join("tools/macos/build-mast-native.sh"))
+        .arg(bridge_dir)
+        .current_dir(repo_root)
+        .status()
+        .context("running tools/macos/build-mast-native.sh")?;
+    if !status.success() || !dylib.is_file() || !conf.is_file() {
+        bail!("failed to build native ARM64 Mast bridge at {}", dylib.display());
+    }
+    Ok(())
 }
 
 fn ensure_x86_64_runtime(repo_root: &Path, rt_exe: &Path) -> Result<()> {
@@ -447,6 +488,7 @@ fn mast_guest_env(
         if matches!(key.as_str(), "RUST_LOG" | "HAYT_REVISION")
             || key.starts_with("BENCHMARK_")
             || key.starts_with("VIRAGE_")
+            || key.starts_with("HAYT_CPU_PROFILE")
         {
             env.insert(key, val);
         }
@@ -1110,6 +1152,7 @@ fn main() -> Result<ExitCode> {
                 let mast_bin = mast_cli_bin(&mast_fw);
                 if !no_build {
                     ensure_metal_bridge(&repo_root, &bridge_dir, is_fsr4)?;
+                    ensure_mast_native_bridge(&repo_root, &bridge_dir)?;
                     ensure_x86_64_runtime(&repo_root, &rt_exe)?;
                 } else if !rt_exe.is_file() {
                     bail!(
@@ -1608,6 +1651,8 @@ mod tests {
                 ("RUST_LOG".to_owned(), "info".to_owned()),
                 ("VIRAGE_FLIGHT".to_owned(), "1".to_owned()),
                 ("BENCHMARK_RUN_DIR".to_owned(), r"C:\hayt-bench\run1".to_owned()),
+                ("HAYT_CPU_PROFILE".to_owned(), r"C:\hayt\cpu.txt".to_owned()),
+                ("HAYT_CPU_PROFILE_AFTER".to_owned(), "25".to_owned()),
                 ("UNRELATED_HOST_VAR".to_owned(), "ignore-me".to_owned()),
             ],
         );
@@ -1623,6 +1668,8 @@ mod tests {
         assert_eq!(guest_env["RUST_LOG"], "info");
         assert_eq!(guest_env["VIRAGE_FLIGHT"], "1");
         assert_eq!(guest_env["BENCHMARK_RUN_DIR"], r"C:\hayt-bench\run1");
+        assert_eq!(guest_env["HAYT_CPU_PROFILE"], r"C:\hayt\cpu.txt");
+        assert_eq!(guest_env["HAYT_CPU_PROFILE_AFTER"], "25");
 
         let game_dir = Path::new("/tmp/game");
         let rt_exe = Path::new("/tmp/rt/hayt-rt.exe");

@@ -108,7 +108,8 @@ for test_script in \
     tools/tests/single-clamp.sh \
     tools/tests/air-direct.sh \
     tools/tests/mtl4-tbdr-polish.sh \
-    tools/tests/mast-bridge-abi.sh
+    tools/tests/mast-bridge-abi.sh \
+    tools/tests/mast-native-abi.sh
 do
     step "$test_script"
     sh "$test_script"
