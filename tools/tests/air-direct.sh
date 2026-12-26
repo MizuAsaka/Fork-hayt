@@ -820,4 +820,4 @@ if device.supportsFamily(.apple9) {
 }
 SWIFT
 
-swift "$tmp/check.swift" "$tmp"
+MTL_DEBUG_LAYER="${MTL_DEBUG_LAYER:-1}" swift "$tmp/check.swift" "$tmp"

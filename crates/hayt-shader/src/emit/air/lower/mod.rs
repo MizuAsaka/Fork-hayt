@@ -671,6 +671,7 @@ fn lower_module_impl(
     let entry_ab = bb_map[plan.layout[0]]?;
 
     let fast_math = if dx.air_fast_math() != 0 { 0xf8 } else { 0 };
+    air.fast_math = fast_math != 0;
     let mut ctx = LowerCtx {
         air,
         dx_consts,

@@ -3,10 +3,10 @@
 //! Format verified directly against Apple Metal (`newLibraryWithData:` and
 //! `newComputePipelineStateWithFunction:` on Apple Silicon macOS 27):
 //! - 88-byte `MTLB` v2.8 header (`version = 0x8001, 2, 0x0008, 0x8100, type = 15`)
-//! - Function list with one kernel entry (`NAME`, `TYPE = 2`, `HASH = sha256(wrapped_bc)`,
-//!   `OFFT = [0, 0, 0]`, `VERS = [2, 7, 3, 2]`, `MDSZ`, `RFLT = 4`, `ENDT`)
+//! - Function list with one kernel entry (`NAME`, `TYPE`, `HASH = sha256(wrapped_bc)`,
+//!   `MDSZ`, `OFFT = [0, 0, 0]`, `VERS = [2, 7, 3, 2]`, `ENDT`) matching `xcrun metallib`
 //! - Minimal header extension terminator (`ENDT`), empty public/private metadata
-//!   (`size = 8, ENDT`), and 20-byte LLVM bitcode wrapper padded to 16-byte alignment.
+//!   (`size = 4, ENDT`), and 20-byte LLVM bitcode wrapper padded to 16-byte alignment.
 //! - Zero `RLST`/`UUID`/`SYMTAB` bloat required by Metal's loader.
 
 /// 4-byte little-endian magic identifying a direct-AIR envelope sent to the
@@ -74,11 +74,12 @@ pub fn build_mtlb_for(bitcode: &[u8], entry: &str, stage: StageKind) -> Vec<u8> 
     push_tag(&mut entry_tags, b"TYPE", &[stage.mtlb_type()]);
     // HASH (SHA-256 of wrapped + 16-byte-padded bitcode)
     push_tag(&mut entry_tags, b"HASH", &digest);
+    // MDSZ (wrapped bitcode length)
+    push_tag(&mut entry_tags, b"MDSZ", &(wrap_len as u64).to_le_bytes());
     // OFFT (public, private, bitcode offsets relative to section starts)
-    let mut offt = [0u8; 24];
+    let offt = [0u8; 24];
     entry_tags.extend_from_slice(b"OFFT");
     entry_tags.extend_from_slice(&24u16.to_le_bytes());
-    offt.fill(0);
     entry_tags.extend_from_slice(&offt);
     // VERS (AIR 2.7, Metal 3.2)
     let vers: [u16; 4] = [2, 7, 3, 2];
@@ -87,17 +88,14 @@ pub fn build_mtlb_for(bitcode: &[u8], entry: &str, stage: StageKind) -> Vec<u8> 
         vers_bytes[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
     }
     push_tag(&mut entry_tags, b"VERS", &vers_bytes);
-    // MDSZ (wrapped bitcode length)
-    push_tag(&mut entry_tags, b"MDSZ", &(wrap_len as u64).to_le_bytes());
-    // RFLT (4 bytes placeholder)
-    push_tag(&mut entry_tags, b"RFLT", &4u64.to_le_bytes());
     entry_tags.extend_from_slice(b"ENDT");
 
     let entry_size = (4 + entry_tags.len()) as u32;
     // In Apple's MTLB layout, fl_size equals entry_size (excluding the 4-byte func_count).
     let fl_size = u64::from(entry_size);
     let hdr_ext = b"ENDT";
-    let empty_meta = [8u8, 0, 0, 0, b'E', b'N', b'D', b'T'];
+    // Match `xcrun metallib`: length prefix is 4 (size of `ENDT`), not 8.
+    let empty_meta = [4u8, 0, 0, 0, b'E', b'N', b'D', b'T'];
 
     let fl_off = 88u64;
     let pub_off = fl_off + 4 + fl_size + hdr_ext.len() as u64;
@@ -281,6 +279,24 @@ mod tests {
         assert_eq!(bc_off + bc_len, mtlb.len());
         assert_eq!(bc_len % 16, 0);
         assert_eq!(&mtlb[bc_off..bc_off + 4], &0x0b17_c0deu32.to_le_bytes());
+        let priv_off = u64::from_le_bytes(mtlb[56..64].try_into().unwrap()) as usize;
+        assert_eq!(&mtlb[pub_off..pub_off + 8], b"\x04\x00\x00\x00ENDT");
+        assert_eq!(&mtlb[priv_off..priv_off + 8], b"\x04\x00\x00\x00ENDT");
+
+        // Verify exact tag order matches `xcrun metallib`: NAME, TYPE, HASH, MDSZ, OFFT, VERS, ENDT.
+        let mut tags = Vec::new();
+        let mut p = fl_off + 8;
+        let end = fl_off + 4 + entry_size;
+        while p < end {
+            let tag = &mtlb[p..p + 4];
+            tags.push(std::str::from_utf8(tag).unwrap().to_owned());
+            if tag == b"ENDT" {
+                break;
+            }
+            let len = u16::from_le_bytes(mtlb[p + 4..p + 6].try_into().unwrap()) as usize;
+            p += 6 + len;
+        }
+        assert_eq!(tags, vec!["NAME", "TYPE", "HASH", "MDSZ", "OFFT", "VERS", "ENDT"]);
 
         // Also check a payload where 20 + body_len == 8 (mod 16) (20 + 4 = 24 -> 32).
         let mtlb_odd = build_mtlb(&[0x42, 0x43, 0xc0, 0xde], "main");

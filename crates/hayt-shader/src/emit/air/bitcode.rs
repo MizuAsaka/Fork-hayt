@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-pub(crate) const AIR_TRIPLE: &str = "air64-apple-macosx15.0.0";
+pub(crate) const AIR_TRIPLE: &str = "air64_v27-apple-macosx15.0.0";
 pub(crate) const AIR_DATALAYOUT: &str = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -184,6 +184,8 @@ pub(crate) struct AirModule {
     block_children: Vec<Vec<usize>>,
     mds: Vec<Md>,
     named_mds: Vec<(String, Vec<u32>)>,
+    /// Emits `air.compile.fast_math_enable` vs `air.compile.fast_math_disable` in `!air.compile_options`.
+    pub fast_math: bool,
 }
 
 #[allow(dead_code)]
@@ -204,6 +206,7 @@ impl AirModule {
             block_children: Vec::new(),
             mds: Vec::new(),
             named_mds: Vec::new(),
+            fast_math: false,
         }
     }
 
@@ -696,6 +699,19 @@ impl AirModule {
 
         let stage_md = self.md_node(entry_md_ops);
         self.named_md(named_key, vec![stage_md]);
+
+        // Match Apple `xcrun metal -std=metal3.2 -mmacosx-version-min=15.0` `!air.compile_options`.
+        let denorms_s = self.md_str("air.compile.denorms_disable");
+        let denorms_n = self.md_node(vec![Some(denorms_s)]);
+        let fm_s = self.md_str(if self.fast_math {
+            "air.compile.fast_math_enable"
+        } else {
+            "air.compile.fast_math_disable"
+        });
+        let fm_n = self.md_node(vec![Some(fm_s)]);
+        let fbf_s = self.md_str("air.compile.framebuffer_fetch_enable");
+        let fbf_n = self.md_node(vec![Some(fbf_s)]);
+        self.named_md("air.compile_options", vec![denorms_n, fm_n, fbf_n]);
     }
 
     /// Emits standard AIR 2.7 module flags, version, language version, ident, and kernel metadata.
@@ -1336,8 +1352,92 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
             let txt = String::from_utf8_lossy(&out.stdout);
-            assert!(txt.contains("target triple = \"air64-apple-macosx15.0.0\""));
+            assert!(txt.contains("target triple = \"air64_v27-apple-macosx15.0.0\""));
             assert!(txt.contains("!air.kernel"));
+            assert!(txt.contains("!air.compile_options"));
+            assert!(txt.contains("!\"air.compile.denorms_disable\""));
+            assert!(txt.contains("!\"air.compile.fast_math_disable\""));
+            assert!(txt.contains("!\"air.compile.framebuffer_fetch_enable\""));
+        }
+    }
+
+    #[test]
+    fn compile_options_and_xcrun_metal_parity() {
+        let build = |fast_math: bool| -> Vec<u8> {
+            let mut m = AirModule::new();
+            m.fast_math = fast_math;
+            let i32_ty = m.i32();
+            m.define_entry("main", vec![i32_ty]);
+            let bb = m.add_block();
+            m.terminate(bb, Term::Ret);
+            m.finish_kernel_metadata(32, vec![]);
+            m.write()
+        };
+        let bc_fm = build(true);
+        let bc_no = build(false);
+        let dis = "/opt/homebrew/opt/llvm/bin/llvm-dis";
+        let opt = "/opt/homebrew/opt/llvm/bin/opt";
+        if std::path::Path::new(dis).exists() && std::path::Path::new(opt).exists() {
+            for (tag, bc, expect_fm) in [
+                ("fm_on", &bc_fm, "air.compile.fast_math_enable"),
+                ("fm_off", &bc_no, "air.compile.fast_math_disable"),
+            ] {
+                let tmp = std::env::temp_dir().join(format!("hayt-air-xcrun-{tag}.bc"));
+                std::fs::write(&tmp, bc).unwrap();
+                let v = std::process::Command::new(opt)
+                    .args(["-mtriple=aarch64-apple-macosx", "-passes=verify", "-disable-output"])
+                    .arg(&tmp)
+                    .output()
+                    .unwrap();
+                let d = std::process::Command::new(dis).arg(&tmp).arg("-o").arg("-").output().unwrap();
+                let _ = std::fs::remove_file(&tmp);
+                assert!(v.status.success(), "{tag} verify failed: {}", String::from_utf8_lossy(&v.stderr));
+                assert!(d.status.success(), "{tag} llvm-dis failed");
+                let txt = String::from_utf8_lossy(&d.stdout);
+                assert!(txt.contains("target triple = \"air64_v27-apple-macosx15.0.0\""));
+                assert!(txt.contains(expect_fm), "missing {expect_fm}:\n{txt}");
+                assert!(txt.contains("air.compile.denorms_disable"));
+                assert!(txt.contains("air.compile.framebuffer_fetch_enable"));
+                assert!(txt.contains("!{i32 2, i32 7, i32 0}"), "missing !air.version {{2, 7, 0}}");
+                assert!(txt.contains("!{!\"Metal\", i32 3, i32 2, i32 0}"), "missing !air.language_version");
+            }
+
+            // Cross-check against live `xcrun metal -S -emit-llvm` when MetalToolchain is installed.
+            let msl_src = "#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device uint *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = i; }\n";
+            let msl_path = std::env::temp_dir().join("hayt-air-gold.metal");
+            let ll_path = std::env::temp_dir().join("hayt-air-gold.ll");
+            std::fs::write(&msl_path, msl_src).unwrap();
+            let mut cmd = std::process::Command::new("xcrun");
+            cmd.args(["-sdk", "macosx", "metal", "-std=metal3.2", "-mmacosx-version-min=15.0", "-S", "-emit-llvm"])
+                .arg(&msl_path)
+                .arg("-o")
+                .arg(&ll_path);
+            if std::path::Path::new("/Applications/Xcode.app/Contents/Developer").exists() {
+                cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+            }
+            let ok = cmd.output().is_ok_and(|o| o.status.success());
+            if ok {
+                let gold = std::fs::read_to_string(&ll_path).unwrap();
+                assert!(gold.contains("target triple = \"air64_v27-apple-macosx15.0.0\""));
+                assert!(gold.contains("!\"air.compile.denorms_disable\""));
+                assert!(gold.contains("!\"air.compile.fast_math_enable\""));
+                assert!(gold.contains("!\"air.compile.framebuffer_fetch_enable\""));
+                assert!(gold.contains("!{i32 2, i32 7, i32 0}"));
+                assert!(gold.contains("!{!\"Metal\", i32 3, i32 2, i32 0}"));
+                for flag in [
+                    "wchar_size",
+                    "air.max_device_buffers",
+                    "air.max_constant_buffers",
+                    "air.max_threadgroup_buffers",
+                    "air.max_textures",
+                    "air.max_read_write_textures",
+                    "air.max_samplers",
+                ] {
+                    assert!(gold.contains(flag), "gold missing expected flag {flag}");
+                }
+            }
+            let _ = std::fs::remove_file(&msl_path);
+            let _ = std::fs::remove_file(&ll_path);
         }
     }
 
