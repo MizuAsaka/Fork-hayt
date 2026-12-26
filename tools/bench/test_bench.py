@@ -391,6 +391,14 @@ log_lines = [
             for key in ("HAYT_MODS_DIR", "BENCHMARK_RUN_DIR", "BENCHMARK_METRICS_DIR", "BENCHMARK_FRAME_FILE", "BENCHMARK_GAME_EXE"):
                 self.assertFalse(env[key].startswith("Z:"), f"{key} must not use Z: under Mast: {env[key]}")
             self.assertNotIn("HAYT_WINE_ARM64", env)
+            for opt_key in (
+                "BENCHMARK_FLIGHT_VIA",
+                "BENCHMARK_FLIGHT_HOUR_CHANGES",
+                "BENCHMARK_FLIGHT_PATH",
+                "BENCHMARK_FLIGHT_PEDESTRIAN_DENSITY",
+                "BENCHMARK_FLIGHT_VEHICLE_DENSITY",
+            ):
+                self.assertEqual(env[opt_key], " ")
             self.assertIn("--runtime arm64-mast", text)
 
 

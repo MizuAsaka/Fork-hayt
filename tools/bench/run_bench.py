@@ -375,6 +375,7 @@ def build_benchmark_env(
     guest_mods_dir: str | None = None,
     guest_game_exe: str | None = None,
     path_output_dir: Path | None = None,
+    seed_absent_for_mast: bool = False,
 ) -> dict[str, str]:
     env: dict[str, str] = {}
     win_run_dir = guest_run_dir if guest_run_dir is not None else mac_to_wine_z(run_dir)
@@ -431,6 +432,16 @@ def build_benchmark_env(
             env[p + "FLIGHT_VEHICLE_DENSITY"] = str(round(ps.vehicle_density * 1000))
         for k, v in ps.env.items():
             env.setdefault(k, v)
+    if seed_absent_for_mast:
+        for opt_key in (
+            "FLIGHT_VIA",
+            "FLIGHT_HOUR_CHANGES",
+            "FLIGHT_PATH",
+            "FLIGHT_PEDESTRIAN_DENSITY",
+            "FLIGHT_VEHICLE_DENSITY",
+        ):
+            if f"BENCHMARK_P1_{opt_key}" not in env:
+                env.setdefault(f"BENCHMARK_{opt_key}", " ")
     return env
 
 
@@ -921,6 +932,7 @@ def execute_single_pass(
             guest_mods_dir=f"{guest_run_dir}\\mods",
             guest_game_exe=f"E:\\{game.name}",
             path_output_dir=mast_pass_dir,
+            seed_absent_for_mast=True,
         )
     else:
         bench_env = build_benchmark_env(
@@ -1585,6 +1597,7 @@ def main() -> int:
             guest_run_dir=guest_run_preview,
             guest_mods_dir=f"{guest_run_preview}\\mods",
             guest_game_exe=f"E:\\{game.name}",
+            seed_absent_for_mast=True,
         )
     else:
         bench_env = build_benchmark_env(
