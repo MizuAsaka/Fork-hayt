@@ -317,6 +317,145 @@ impl AirModule {
         }
     }
 
+    pub(crate) fn const_f32(&self, v: V) -> Option<u32> {
+        let V::Const(ci) = v else { return None };
+        match self.consts.get(ci as usize)?.1 {
+            Const::Float(bits) => Some(bits),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn const_f16(&self, v: V) -> Option<u16> {
+        let V::Const(ci) = v else { return None };
+        match self.consts.get(ci as usize)?.1 {
+            Const::Half(bits) => Some(bits),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn value_ty(&self, v: V) -> Option<Ty> {
+        match v {
+            V::Arg(i) => self.arg_tys.get(i as usize).copied(),
+            V::Const(i) => self.consts.get(i as usize).map(|(t, _)| *t),
+            V::Inst(i) => self.insts.get(i as usize).map(|inst| inst.ty),
+            V::Global(_) | V::Func(_) => None,
+        }
+    }
+
+    pub(crate) fn is_addrspace2_ptr(&self, v: V) -> bool {
+        match v {
+            V::Global(i) => self.globals.get(i as usize).is_some_and(|g| g.space == 2),
+            _ => self
+                .value_ty(v)
+                .is_some_and(|t| matches!(self.types.get(t.0 as usize), Some(TypeDef::Ptr(_, 2)))),
+        }
+    }
+
+    pub(crate) fn inst(&self, id: u32) -> &Inst {
+        &self.insts[id as usize]
+    }
+
+    pub(crate) fn inst_mut(&mut self, id: u32) -> &mut Inst {
+        &mut self.insts[id as usize]
+    }
+
+    pub(crate) fn insts_len(&self) -> usize {
+        self.insts.len()
+    }
+
+    pub(crate) fn funcs(&self) -> &[Func] {
+        &self.funcs
+    }
+
+    pub(crate) fn new_inst(&mut self, ty: Ty, op: Op) -> u32 {
+        let id = self.insts.len() as u32;
+        self.insts.push(Inst { ty, op });
+        id
+    }
+
+    /// Proves conservatively that an `i32` value is unsigned `<= max`.
+    pub(crate) fn is_u32_bounded_by(&self, v: V, max: u32) -> bool {
+        self.is_u32_bounded_by_depth(v, max, 4)
+    }
+
+    fn is_u32_bounded_by_depth(&self, v: V, max: u32, depth: u32) -> bool {
+        if let Some(n) = self.const_int(v) {
+            return (n as u32) <= max;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let V::Inst(id) = v else { return false };
+        let Some(inst) = self.insts.get(id as usize) else { return false };
+        match &inst.op {
+            Op::Cast { op: CastOp::ZExt, v: src } => self
+                .value_ty(*src)
+                .and_then(|t| match self.types.get(t.0 as usize) {
+                    Some(TypeDef::Int(bits)) if *bits > 0 && *bits < 32 => {
+                        Some(((1u32 << *bits) - 1) <= max)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false),
+            Op::Bin { op: BinOp::And, a, b, .. } => {
+                self.const_int(*a).is_some_and(|n| (n as u32) <= max)
+                    || self.const_int(*b).is_some_and(|n| (n as u32) <= max)
+            }
+            Op::Bin { op: BinOp::LShr, b, .. } => self
+                .const_int(*b)
+                .is_some_and(|s| (1..32).contains(&s) && (u32::MAX >> (s as u32)) <= max),
+            Op::Call { func, args } => {
+                self.funcs
+                    .get(*func as usize)
+                    .is_some_and(|f| f.name == "llvm.umin.i32")
+                    && args.len() == 2
+                    && (self.is_u32_bounded_by_depth(args[0], max, depth - 1)
+                        || self.is_u32_bounded_by_depth(args[1], max, depth - 1))
+            }
+            Op::Select { cond, t, f } => {
+                if self.is_u32_bounded_by_depth(*t, max, depth - 1)
+                    && self.is_u32_bounded_by_depth(*f, max, depth - 1)
+                {
+                    return true;
+                }
+                let V::Inst(cid) = *cond else { return false };
+                let Some(cinst) = self.insts.get(cid as usize) else { return false };
+                let Op::Cmp { pred, a, b } = cinst.op else { return false };
+                match pred {
+                    // ICMP_UGT (34) / ICMP_UGE (35): select(x > MAX, MAX, x)
+                    34 | 35 => {
+                        a == *f
+                            && self.const_int(b).is_some_and(|n| (n as u32) <= max)
+                            && self.is_u32_bounded_by_depth(*t, max, depth - 1)
+                    }
+                    // ICMP_ULT (36): select(x < MAX+1, x, MAX) or select(MAX < x, MAX, x)
+                    36 => {
+                        (a == *t
+                            && self
+                                .const_int(b)
+                                .is_some_and(|n| (n as u32) <= max.saturating_add(1))
+                            && self.is_u32_bounded_by_depth(*f, max, depth - 1))
+                            || (b == *f
+                                && self.const_int(a).is_some_and(|n| (n as u32) <= max)
+                                && self.is_u32_bounded_by_depth(*t, max, depth - 1))
+                    }
+                    // ICMP_ULE (37): select(x <= MAX, x, MAX) or select(MAX <= x, MAX, x)
+                    37 => {
+                        (a == *t
+                            && self.const_int(b).is_some_and(|n| (n as u32) <= max)
+                            && self.is_u32_bounded_by_depth(*f, max, depth - 1))
+                            || (b == *f
+                                && self.const_int(a).is_some_and(|n| (n as u32) <= max)
+                                && self.is_u32_bounded_by_depth(*t, max, depth - 1))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub fn add_global(
         &mut self,
         name: &str,
@@ -642,6 +781,7 @@ impl AirModule {
         // Group 3 = { nounwind readnone }
         // Group 4 = { argmemonly nounwind readonly }
         // Group 5 = { argmemonly convergent nounwind readonly }
+        // Group 6 = { argmemonly nounwind }
         w.enter(10, 3);
         for (id, attrs) in [
             (1u64, &[18u64][..]),
@@ -649,6 +789,7 @@ impl AirModule {
             (3u64, &[18u64, 20u64][..]),
             (4u64, &[45u64, 18u64, 21u64][..]),
             (5u64, &[45u64, 43u64, 18u64, 21u64][..]),
+            (6u64, &[45u64, 18u64][..]),
         ] {
             let mut rec = vec![id, 0xFFFF_FFFF];
             for &a in attrs {
@@ -664,6 +805,7 @@ impl AirModule {
         w.record(2, &[3]);
         w.record(2, &[4]);
         w.record(2, &[5]);
+        w.record(2, &[6]);
         w.exit();
 
         // TYPE_BLOCK (17)
@@ -724,7 +866,7 @@ impl AirModule {
 
         // FUNCTION (8) in VERSION=2: 21 operands [strtab_off, strtab_len, fn_ty, cc, isproto, linkage, paramattr, align, sec, vis, gc, unnamed_addr, ...]
         for (f, &(off, len)) in self.funcs.iter().zip(&f_spans) {
-            let attr = f.param_attr.min(5);
+            let attr = f.param_attr.min(6);
             w.record(
                 8,
                 &[
@@ -764,18 +906,40 @@ impl AirModule {
         }
         w.exit();
 
+        let has_inv_loads = self.blocks.iter().any(|b| {
+            b.body.iter().any(|&id| {
+                matches!(
+                    self.insts[id as usize].op,
+                    Op::Load { ptr, volatile: false, .. } if self.is_addrspace2_ptr(ptr)
+                )
+            })
+        });
+
         // METADATA_BLOCK (15)
         w.enter(15, 4);
-        for md in &self.mds {
+        let mut inv_empty_md: Option<u64> = None;
+        for (mi, md) in self.mds.iter().enumerate() {
             match md {
                 Md::Str(s) => w.record(1, &chars(s)),
                 Md::Val(ty, v) => w.record(2, &[u64::from(ty.0), u64::from(abs(*v))]),
                 Md::Node(ops) => {
+                    if ops.is_empty() && inv_empty_md.is_none() {
+                        inv_empty_md = Some(mi as u64);
+                    }
                     let r: Vec<u64> = ops.iter().map(|o| o.map_or(0, |m| u64::from(m) + 1)).collect();
                     w.record(3, &r);
                 }
             }
         }
+        let inv_empty_md = if has_inv_loads {
+            Some(inv_empty_md.unwrap_or_else(|| {
+                let id = self.mds.len() as u64;
+                w.record(3, &[]);
+                id
+            }))
+        } else {
+            None
+        };
         for (name, nodes) in &self.named_mds {
             w.record(4, &chars(name));
             let r: Vec<u64> = nodes.iter().map(|&m| u64::from(m)).collect();
@@ -783,10 +947,21 @@ impl AirModule {
         }
         w.exit();
 
+        if has_inv_loads {
+            // METADATA_KIND_BLOCK (22): register kind 6 = "invariant.load"
+            w.enter(22, 3);
+            let mut kind_rec = vec![6u64];
+            kind_rec.extend(chars("invariant.load"));
+            w.record(6, &kind_rec);
+            w.exit();
+        }
+
         // FUNCTION_BLOCK (12) for entry kernel
         w.enter(12, 4);
         w.record(1, &[self.blocks.len() as u64]);
         let mut cur_id = inst_base;
+        let mut inst_seq: u64 = 0;
+        let mut inv_loads: Vec<u64> = Vec::new();
         let mut rec = Vec::with_capacity(16);
         for b in &self.blocks {
             for &id in &b.phis {
@@ -803,6 +978,7 @@ impl AirModule {
                 if Some(inst.ty) != void_ty {
                     cur_id += 1;
                 }
+                inst_seq += 1;
             }
             for &id in &b.body {
                 let inst = &self.insts[id as usize];
@@ -841,6 +1017,9 @@ impl AirModule {
                         w.record(43, &rec);
                     }
                     Op::Load { ptr, align_log2, volatile } => {
+                        if !*volatile && self.is_addrspace2_ptr(*ptr) {
+                            inv_loads.push(inst_seq);
+                        }
                         w.record(
                             20,
                             &[
@@ -918,6 +1097,7 @@ impl AirModule {
                 if Some(inst.ty) != void_ty {
                     cur_id += 1;
                 }
+                inst_seq += 1;
             }
             match b.term.expect("AIR block missing terminator") {
                 Term::Ret => w.record(10, &[]),
@@ -933,6 +1113,17 @@ impl AirModule {
                     w.record(11, &[t as u64, f as u64, u64::from(cur_id - a)]);
                 }
             }
+            inst_seq += 1;
+        }
+        if let Some(empty_md) = inv_empty_md
+            && !inv_loads.is_empty()
+        {
+            // METADATA_ATTACHMENT_BLOCK (16): METADATA_ATTACHMENT = 11
+            w.enter(16, 3);
+            for seq in inv_loads {
+                w.record(11, &[seq, 6, empty_md]);
+            }
+            w.exit();
         }
         w.exit(); // FUNCTION_BLOCK
         w.exit(); // MODULE_BLOCK

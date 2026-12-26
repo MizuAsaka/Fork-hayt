@@ -34,9 +34,13 @@ impl<'a> LowerCtx<'a> {
                 )
             }
         } else {
-            let umin_f = self.air.declare_fn("llvm.umin.i32", self.i32_ty, vec![self.i32_ty, self.i32_ty], 0);
-            let max_c = self.air.c_i32(RES_HEAP_MAX_IDX);
-            let clamped = self.air.emit(target_ab, self.i32_ty, AirOp::Call { func: umin_f, args: vec![idx, max_c] });
+            let clamped = if self.air.is_u32_bounded_by(idx, RES_HEAP_MAX_IDX as u32) {
+                idx
+            } else {
+                let umin_f = self.air.declare_fn("llvm.umin.i32", self.i32_ty, vec![self.i32_ty, self.i32_ty], 3);
+                let max_c = self.air.c_i32(RES_HEAP_MAX_IDX);
+                self.air.emit(target_ab, self.i32_ty, AirOp::Call { func: umin_f, args: vec![idx, max_c] })
+            };
             let c24 = self.air.c_i32(24);
             let byte_off32 = self.air.emit(target_ab, self.i32_ty, AirOp::Bin { op: BinOp::Mul, a: clamped, b: c24, fast_math: 0 });
             let byte_off64 = self.air.emit(target_ab, self.i64_ty, AirOp::Cast { op: CastOp::ZExt, v: byte_off32 });
@@ -72,9 +76,13 @@ impl<'a> LowerCtx<'a> {
                 )
             }
         } else {
-            let umin_f = self.air.declare_fn("llvm.umin.i32", self.i32_ty, vec![self.i32_ty, self.i32_ty], 0);
-            let max_c = self.air.c_i32(SMP_HEAP_MAX_IDX);
-            let clamped = self.air.emit(target_ab, self.i32_ty, AirOp::Call { func: umin_f, args: vec![idx, max_c] });
+            let clamped = if self.air.is_u32_bounded_by(idx, SMP_HEAP_MAX_IDX as u32) {
+                idx
+            } else {
+                let umin_f = self.air.declare_fn("llvm.umin.i32", self.i32_ty, vec![self.i32_ty, self.i32_ty], 3);
+                let max_c = self.air.c_i32(SMP_HEAP_MAX_IDX);
+                self.air.emit(target_ab, self.i32_ty, AirOp::Call { func: umin_f, args: vec![idx, max_c] })
+            };
             let c24 = self.air.c_i32(24);
             let byte_off32 = self.air.emit(target_ab, self.i32_ty, AirOp::Bin { op: BinOp::Mul, a: clamped, b: c24, fast_math: 0 });
             let byte_off64 = self.air.emit(target_ab, self.i64_ty, AirOp::Cast { op: CastOp::ZExt, v: byte_off32 });
@@ -423,7 +431,7 @@ impl<'a> LowerCtx<'a> {
                 let cy = self.val_of(*args.get(3)?)?;
                 let coord = self.mk_v2i32(ab, cx, cy);
                 let name = format!("air.write_texture_2d.{sfx}");
-                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_p, self.v2i32_ty, vty, self.i32_ty, self.i32_ty], 1);
+                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_p, self.v2i32_ty, vty, self.i32_ty, self.i32_ty], 6);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c3] });
                 Some(MappedVal::Val(c0))
             }
@@ -434,7 +442,7 @@ impl<'a> LowerCtx<'a> {
                 let slice = self.val_of(*args.get(4)?)?;
                 let coord = self.mk_v2i32(ab, cx, cy);
                 let name = format!("air.write_texture_2d_array.{sfx}");
-                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, vty, self.i32_ty, self.i32_ty], 1);
+                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, vty, self.i32_ty, self.i32_ty], 6);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, val_vec, c0, c3] });
                 Some(MappedVal::Val(c0))
             }
@@ -445,7 +453,7 @@ impl<'a> LowerCtx<'a> {
                 let cz = self.val_of(*args.get(4)?)?;
                 let coord = self.mk_v3i32(ab, cx, cy, cz);
                 let name = format!("air.write_texture_3d.{sfx}");
-                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex3d_p, self.v3i32_ty, vty, self.i32_ty, self.i32_ty], 1);
+                let fn_id = self.air.declare_fn(&name, self.void_ty, vec![self.tex3d_p, self.v3i32_ty, vty, self.i32_ty, self.i32_ty], 6);
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, val_vec, c0, c3] });
                 Some(MappedVal::Val(c0))
             }
@@ -488,7 +496,7 @@ impl<'a> LowerCtx<'a> {
         }
         let c0 = self.air.c_i32(0);
         let c3 = self.air.c_i32(3);
-        let fn_id = self.air.declare_fn(name, self.void_ty, vec![self.tbuf_p, self.i32_ty, vty, self.i32_ty], 1);
+        let fn_id = self.air.declare_fn(name, self.void_ty, vec![self.tbuf_p, self.i32_ty, vty, self.i32_ty], 6);
         self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tbuf, idx, val_vec, c3] });
         Some(MappedVal::Val(c0))
     }
@@ -977,7 +985,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.void_ty,
                     vec![self.tex2d_p, self.v2i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
                 Some(())
@@ -993,7 +1001,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.void_ty,
                     vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] });
                 Some(())
@@ -1009,7 +1017,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.void_ty,
                     vec![self.tex3d_p, self.v3i32_ty, self.v4i64_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] });
                 Some(())
@@ -1058,7 +1066,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.v4i32_ty,
                     vec![self.tex2d_p, self.v2i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] })
             }
@@ -1073,7 +1081,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.v4i32_ty,
                     vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, data, c0, c3] })
             }
@@ -1088,7 +1096,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.v4i32_ty,
                     vec![self.tex3d_p, self.v3i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, data, c0, c3] })
             }
@@ -1103,7 +1111,7 @@ impl<'a> LowerCtx<'a> {
                     &name,
                     self.v4i32_ty,
                     vec![self.tbuf_p, self.i32_ty, self.v4i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 self.air.emit(ab, self.v4i32_ty, AirOp::Call { func: fn_id, args: vec![tbuf, coord, data, c0, c3] })
             }
@@ -1148,7 +1156,7 @@ impl<'a> LowerCtx<'a> {
                     "air.atomic_compare_exchange_weak_explicit_texture_2d.u.v4i32",
                     self.i1_ty,
                     vec![self.tex2d_p, self.v2i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slot, new_vec, c0, c0, c3] });
             }
@@ -1162,7 +1170,7 @@ impl<'a> LowerCtx<'a> {
                     "air.atomic_compare_exchange_weak_explicit_texture_2d_array.u.v4i32",
                     self.i1_ty,
                     vec![self.tex2d_arr_p, self.v2i32_ty, self.i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slice, slot, new_vec, c0, c0, c3] });
             }
@@ -1176,7 +1184,7 @@ impl<'a> LowerCtx<'a> {
                     "air.atomic_compare_exchange_weak_explicit_texture_3d.u.v4i32",
                     self.i1_ty,
                     vec![self.tex3d_p, self.v3i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tex, coord, slot, new_vec, c0, c0, c3] });
             }
@@ -1190,7 +1198,7 @@ impl<'a> LowerCtx<'a> {
                     "air.atomic_compare_exchange_weak_explicit_texture_buffer_1d.u.v4i32",
                     self.i1_ty,
                     vec![self.tbuf_p, self.i32_ty, self.v4i32_p0, self.v4i32_ty, self.i32_ty, self.i32_ty, self.i32_ty],
-                    1,
+                    6,
                 );
                 let _ = self.air.emit(ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![tbuf, coord, slot, new_vec, c0, c0, c3] });
             }

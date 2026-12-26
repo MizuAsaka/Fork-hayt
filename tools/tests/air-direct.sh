@@ -719,6 +719,104 @@ if device.supportsFamily(.apple9) {
         precondition(oneOut[idx] == 0, "m7 frag helper lane leaked to idx \(idx): \(String(oneOut[idx], radix: 16))")
     }
     print("air-direct: m7_frag_tex_atomic64 PASS (4x4 full + 1px helper-lane suppression bit-exact)")
+
+    // 17. M8: !invariant.load + LICM + pre-clamped heap index (zero llvm.umin.i32).
+    let m8LicmLib = try loadLib("m8_invariant_licm_noclamp.metallib")
+    let m8LicmPso = try device.makeComputePipelineState(function: m8LicmLib.makeFunction(name: "main")!)
+    let m8SrcBuf = device.makeBuffer(length: 16, options: .storageModeShared)!
+    let m8SrcPtr = m8SrcBuf.contents().bindMemory(to: UInt32.self, capacity: 4)
+    m8SrcPtr[0] = 10; m8SrcPtr[1] = 20; m8SrcPtr[2] = 30; m8SrcPtr[3] = 40
+    let m8OutBuf = device.makeBuffer(length: 32 * 4, options: .storageModeShared)!
+    memset(m8OutBuf.contents(), 0, 32 * 4)
+    let m8Heap = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(m8Heap.contents(), 0, 24)
+    m8Heap.contents().storeBytes(of: m8SrcBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    m8Heap.contents().storeBytes(of: UInt64(16), toByteOffset: 16, as: UInt64.self)
+    let m8Top = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(m8Top.contents(), 0, 24)
+    m8Top.contents().storeBytes(of: UInt32(0), toByteOffset: 0, as: UInt32.self)
+    m8Top.contents().storeBytes(of: UInt32(7), toByteOffset: 4, as: UInt32.self)
+    m8Top.contents().storeBytes(of: m8OutBuf.gpuAddress, toByteOffset: 16, as: UInt64.self)
+    let m8Cb1 = queue.makeCommandBuffer()!
+    let m8Enc1 = m8Cb1.makeComputeCommandEncoder()!
+    m8Enc1.setComputePipelineState(m8LicmPso)
+    m8Enc1.setBuffer(m8Heap, offset: 0, index: 0)
+    m8Enc1.setBuffer(m8Top, offset: 0, index: 2)
+    m8Enc1.useResource(m8SrcBuf, usage: .read)
+    m8Enc1.useResource(m8OutBuf, usage: .write)
+    m8Enc1.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+    m8Enc1.endEncoding()
+    m8Cb1.commit()
+    m8Cb1.waitUntilCompleted()
+    precondition(m8Cb1.status == .completed, "m8_invariant_licm_noclamp failed: \(String(describing: m8Cb1.error))")
+    let m8OutPtr = m8OutBuf.contents().bindMemory(to: UInt32.self, capacity: 32)
+    for i in 0..<32 {
+        precondition(m8OutPtr[i] == 128, "m8 licm[\(i)] got \(m8OutPtr[i]) exp 128")
+    }
+    print("air-direct: m8_invariant_licm_noclamp PASS (32/32 bit-exact = 128, !invariant.load + pre-clamped heap)")
+
+    // 18. M8: precision-safe native half ALU narrowing (legacyF16 -> fma -> sat -> fcmp -> select -> legacyF32ToF16).
+    let m8HalfLib = try loadLib("m8_half_narrow_alu.metallib")
+    let m8HalfPso = try device.makeComputePipelineState(function: m8HalfLib.makeFunction(name: "main")!)
+    let m8HalfBuf = device.makeBuffer(length: 32 * 4, options: .storageModeShared)!
+    let m8HalfPtr = m8HalfBuf.contents().bindMemory(to: UInt32.self, capacity: 32)
+    for i in 0..<32 {
+        let f = Float16(Double(i) * 0.125)
+        m8HalfPtr[i] = UInt32(f.bitPattern)
+    }
+    let m8HalfTop = device.makeBuffer(length: 8, options: .storageModeShared)!
+    m8HalfTop.contents().storeBytes(of: m8HalfBuf.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    let m8Cb2 = queue.makeCommandBuffer()!
+    let m8Enc2 = m8Cb2.makeComputeCommandEncoder()!
+    m8Enc2.setComputePipelineState(m8HalfPso)
+    m8Enc2.setBuffer(m8HalfTop, offset: 0, index: 2)
+    m8Enc2.useResource(m8HalfBuf, usage: [.read, .write])
+    m8Enc2.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+    m8Enc2.endEncoding()
+    m8Cb2.commit()
+    m8Cb2.waitUntilCompleted()
+    precondition(m8Cb2.status == .completed, "m8_half_narrow_alu failed: \(String(describing: m8Cb2.error))")
+    for i in 0..<32 {
+        let fIn = Float(Float16(Double(i) * 0.125))
+        let fma = fIn * 0.5 + 0.25
+        let sat = max(0.0, min(1.0, fma))
+        let chosen = (fIn > 0.5) ? sat : fIn
+        let exp = UInt32(Float16(chosen).bitPattern)
+        precondition(m8HalfPtr[i] == exp, "m8 half[\(i)] got \(m8HalfPtr[i]) exp \(exp)")
+    }
+    print("air-direct: m8_half_narrow_alu PASS (32/32 bit-exact native half fma/sat/cmp/select)")
+
+    // 19. M8: live-range shrinking & cross-barrier rematerialization.
+    let m8BarLib = try loadLib("m8_live_range_shrink_barrier.metallib")
+    let m8BarPso = try device.makeComputePipelineState(function: m8BarLib.makeFunction(name: "main")!)
+    precondition(m8BarPso.maxTotalThreadsPerThreadgroup >= 32, "m8 barrier PSO occupancy too low")
+    let m8BarBuf = device.makeBuffer(length: 64 * 4, options: .storageModeShared)!
+    memset(m8BarBuf.contents(), 0, 64 * 4)
+    let m8BarTop = device.makeBuffer(length: 24, options: .storageModeShared)!
+    memset(m8BarTop.contents(), 0, 24)
+    m8BarTop.contents().storeBytes(of: UInt32(100), toByteOffset: 0, as: UInt32.self)
+    m8BarTop.contents().storeBytes(of: UInt32(23), toByteOffset: 4, as: UInt32.self)
+    m8BarTop.contents().storeBytes(of: UInt32(7), toByteOffset: 8, as: UInt32.self)
+    m8BarTop.contents().storeBytes(of: m8BarBuf.gpuAddress, toByteOffset: 16, as: UInt64.self)
+    let m8Cb3 = queue.makeCommandBuffer()!
+    let m8Enc3 = m8Cb3.makeComputeCommandEncoder()!
+    m8Enc3.setComputePipelineState(m8BarPso)
+    m8Enc3.setBuffer(m8BarTop, offset: 0, index: 2)
+    m8Enc3.useResource(m8BarBuf, usage: [.read, .write])
+    m8Enc3.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+    m8Enc3.endEncoding()
+    m8Cb3.commit()
+    m8Cb3.waitUntilCompleted()
+    precondition(m8Cb3.status == .completed, "m8_live_range_shrink_barrier failed: \(String(describing: m8Cb3.error))")
+    let m8BarPtr = m8BarBuf.contents().bindMemory(to: UInt32.self, capacity: 64)
+    for i in 0..<32 {
+        precondition(m8BarPtr[i] == 123, "m8 bar pre[\(i)] got \(m8BarPtr[i]) exp 123")
+        precondition(m8BarPtr[32 + i] == 230, "m8 bar post[\(i)] got \(m8BarPtr[32 + i]) exp 230")
+    }
+    print("air-direct: m8_live_range_shrink_barrier PASS (32/32 bit-exact, maxTG=\(m8BarPso.maxTotalThreadsPerThreadgroup))")
 }
 SWIFT
 

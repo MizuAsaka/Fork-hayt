@@ -47,7 +47,7 @@
 //! lowering made them). Added: no facts for the entry block (a branch back to
 //! it would otherwise be taken for its only way in).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 pub(crate) mod check;
@@ -113,6 +113,65 @@ struct Tree {
     children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
     preds: Vec<Vec<usize>>,
+    idom: Vec<usize>,
+    rpo_num: Vec<usize>,
+}
+
+impl Tree {
+    fn dominates(&self, a: usize, mut b: usize) -> bool {
+        if self.rpo_num[a] == usize::MAX || self.rpo_num[b] == usize::MAX {
+            return false;
+        }
+        loop {
+            if a == b {
+                return true;
+            }
+            let next = self.idom[b];
+            if next == usize::MAX || next == b {
+                return false;
+            }
+            if self.rpo_num[a] > self.rpo_num[b] {
+                return false;
+            }
+            b = next;
+        }
+    }
+}
+
+/// Converts finite IEEE-754 binary32 bits to binary16 bits iff the roundtrip
+/// is bit-for-bit exact (handles `±0.0`, normal, and subnormal binary16; rejects
+/// NaN and Inf).
+pub(crate) fn exact_f16_bits(f32_bits: u32) -> Option<u16> {
+    let exp = (f32_bits >> 23) & 0xFF;
+    if exp == 0xFF {
+        return None;
+    }
+    let sign = (f32_bits >> 31) & 1;
+    let mant = f32_bits & 0x007F_FFFF;
+    if exp == 0 {
+        return (mant == 0).then_some((sign << 15) as u16);
+    }
+    let e = exp as i32 - 127;
+    if e > 15 {
+        return None;
+    }
+    if e >= -14 {
+        if (mant & 0x1FFF) != 0 {
+            return None;
+        }
+        let h = (sign << 15) | (((e + 15) as u32) << 10) | (mant >> 13);
+        return Some(h as u16);
+    }
+    if e >= -24 {
+        let full = mant | 0x0080_0000;
+        let shift = (-1 - e) as u32;
+        if (full & ((1u32 << shift) - 1)) != 0 {
+            return None;
+        }
+        let h = (sign << 15) | (full >> shift);
+        return Some(h as u16);
+    }
+    None
 }
 
 /// The comparison that holds exactly when `p` does not (floats 0-15,
@@ -274,6 +333,12 @@ impl Module {
                     if passes & FOLD != 0 {
                         changed |= self.prune();
                     }
+                    if passes & FOLD != 0 && self.fast_math_flags != 0 {
+                        changed |= self.narrow_half();
+                    }
+                    if passes & REUSE != 0 {
+                        changed |= self.hoist_loops();
+                    }
                     if !changed {
                         break;
                     }
@@ -392,6 +457,8 @@ impl Module {
             order,
             children,
             preds,
+            idom,
+            rpo_num: number,
         }
     }
 
@@ -464,10 +531,33 @@ impl Module {
     /// A `Const::Float`'s raw f32 bits, if `v` is one.
     fn float_k(&self, v: V) -> Option<u32> {
         let V::Const(i) = v else { return None };
-        match self.consts[i as usize].1 {
+        let (ty, c) = &self.consts[i as usize];
+        if !matches!(self.types[ty.0 as usize], TypeDef::Float) {
+            return None;
+        }
+        match *c {
             Const::Float(bits) => Some(bits),
             _ => None,
         }
+    }
+
+    fn has_half_type(&self) -> bool {
+        self.types.iter().any(|t| matches!(t, TypeDef::Half))
+    }
+
+    /// Returns `(half_value, is_fpext)` if `v` is either `fpext half -> float`
+    /// or a finite `f32` constant representable bit-exact in binary16.
+    fn half_src(&mut self, v: V) -> Option<(V, bool)> {
+        if let V::Inst(id) = v
+            && let Op::Cast(Cast::FpExt, src) = self.insts[id as usize].op
+            && matches!(self.types[self.type_of(src).0 as usize], TypeDef::Half)
+        {
+            return Some((src, true));
+        }
+        let bits = self.float_k(v)?;
+        let h = exact_f16_bits(bits)?;
+        let ht = self.half();
+        Some((self.constant(ht, Const::Float(u32::from(h))), false))
     }
 
     /// Whether `v` (an i32) is known to have all upper 16 bits zero.
@@ -618,6 +708,18 @@ impl Module {
                 }
             }
             Op::Cmp(p, a, b) if p <= pred::TRUE => {
+                // Bit-exact: comparing two `half` values extended to `float`
+                // gives the exact same result in `half`.
+                if self.has_half_type()
+                    && matches!(self.types[self.type_of(a).0 as usize], TypeDef::Float)
+                    && matches!(self.types[self.type_of(b).0 as usize], TypeDef::Float)
+                    && let (Some((ha, ea)), Some((hb, eb))) = (self.half_src(a), self.half_src(b))
+                    && (ea || eb)
+                {
+                    self.insts[i as usize].op = Op::Cmp(p, ha, hb);
+                    *changed = true;
+                    return None;
+                }
                 // Two float constants compare one way (`v_mul_legacy` asks
                 // whether its constant factor is zero).
                 let (V::Const(x), V::Const(y)) = (a, b) else {
@@ -793,6 +895,17 @@ impl Module {
                         None
                     }
                     Cast::FpTrunc => {
+                        if matches!(self.types[ty.0 as usize], TypeDef::Half)
+                            && let V::Inst(xi) = x
+                            && let Op::Select(c, t, f) = self.insts[xi as usize].op
+                            && let (Some((ht, et)), Some((hf, ef))) =
+                                (self.half_src(t), self.half_src(f))
+                            && (et || ef)
+                        {
+                            self.insts[i as usize].op = Op::Select(c, ht, hf);
+                            *changed = true;
+                            return None;
+                        }
                         if self.fast_math_flags != 0
                             && let Some((Cast::FpExt, z)) = through
                             && self.type_of(z) == ty
@@ -1135,6 +1248,297 @@ impl Module {
             }
         }
         true
+    }
+
+    /// Narrows `fast_math` `f32` `add`/`sub`/`mul` to native `half` when both
+    /// inputs come from `fpext half -> float` (or exact-f16 constants) and ALL
+    /// uses of the result are `fptrunc float -> half`.
+    fn narrow_half(&mut self) -> bool {
+        if self.blocks.is_empty() || self.fast_math_flags == 0 || !self.has_half_type() {
+            return false;
+        }
+        let reached = self.reached();
+        let mut total_uses = vec![0u32; self.insts.len()];
+        let mut trunc_uses = vec![0u32; self.insts.len()];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in blk.phis.iter().chain(&blk.body) {
+                let is_half_trunc = matches!(
+                    self.insts[id as usize].op,
+                    Op::Cast(Cast::FpTrunc, _)
+                ) && matches!(
+                    self.types[self.insts[id as usize].ty.0 as usize],
+                    TypeDef::Half
+                );
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(u) = v {
+                        total_uses[u as usize] = total_uses[u as usize].saturating_add(1);
+                        if is_half_trunc {
+                            trunc_uses[u as usize] = trunc_uses[u as usize].saturating_add(1);
+                        }
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(c), ..)) = blk.term {
+                total_uses[c as usize] = total_uses[c as usize].saturating_add(1);
+            }
+        }
+        let ht = self.half();
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        let mut narrowed = vec![false; self.insts.len()];
+        let mut changed = false;
+        let bodies: Vec<(usize, Vec<u32>)> = (0..self.blocks.len())
+            .filter(|&b| reached[b])
+            .map(|b| (b, self.blocks[b].body.clone()))
+            .collect();
+        for (_b, body) in bodies {
+            for id in body {
+                let idx = id as usize;
+                if total_uses[idx] == 0 || total_uses[idx] != trunc_uses[idx] {
+                    continue;
+                }
+                if !matches!(self.types[self.insts[idx].ty.0 as usize], TypeDef::Float) {
+                    continue;
+                }
+                let Op::Bin(op @ (Bin::Add | Bin::Sub | Bin::Mul), a, b_) = self.insts[idx].op else {
+                    continue;
+                };
+                if let (Some((ha, ea)), Some((hb, eb))) = (self.half_src(a), self.half_src(b_))
+                    && (ea || eb)
+                {
+                    self.insts[idx].ty = ht;
+                    self.insts[idx].op = Op::Bin(op, ha, hb);
+                    narrowed[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in &blk.body {
+                if let Op::Cast(Cast::FpTrunc, V::Inst(src)) = self.insts[id as usize].op
+                    && narrowed[src as usize]
+                    && matches!(self.types[self.insts[id as usize].ty.0 as usize], TypeDef::Half)
+                {
+                    repl[id as usize] = Some(V::Inst(src));
+                }
+            }
+        }
+        for blk in &mut self.blocks {
+            blk.phis.retain(|&p| repl[p as usize].is_none());
+            blk.body.retain(|&i| repl[i as usize].is_none());
+            if let Some(Term::CondBr(c, t, f)) = blk.term {
+                blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+            }
+        }
+        let (blocks, insts) = (&self.blocks, &mut self.insts);
+        for blk in blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+            }
+        }
+        true
+    }
+
+    /// Hoists loop-invariant descriptor/handle/cbuffer/`getDimensions` calls
+    /// (plus their pure operand chains and up to 16 pure header ops per loop)
+    /// into dedicated loop preheaders.
+    fn hoist_loops(&mut self) -> bool {
+        if self.blocks.len() < 2 {
+            return false;
+        }
+        let effects = self.effects();
+        let tree = self.dominator_tree();
+        // Collect natural loops with a dedicated unconditional preheader.
+        let mut by_header: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for &tail in &tree.order {
+            for &hdr in successors(self.blocks[tail].term).iter() {
+                if !tree.dominates(hdr, tail) {
+                    continue;
+                }
+                let set = by_header.entry(hdr).or_insert_with(|| {
+                    let mut s = HashSet::new();
+                    s.insert(hdr);
+                    s
+                });
+                let mut stack = vec![tail];
+                while let Some(cur) = stack.pop() {
+                    if set.insert(cur) {
+                        for &p in &tree.preds[cur] {
+                            if !set.contains(&p) {
+                                stack.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if by_header.is_empty() {
+            return false;
+        }
+        let mut loops: Vec<(usize, usize, HashSet<usize>)> = by_header
+            .into_iter()
+            .filter_map(|(hdr, blocks)| {
+                let mut outside = tree.preds[hdr]
+                    .iter()
+                    .copied()
+                    .filter(|p| !blocks.contains(p));
+                let pre = outside.next()?;
+                if outside.next().is_some() {
+                    return None;
+                }
+                if !matches!(self.blocks[pre].term, Some(Term::Br(h)) if h == hdr) {
+                    return None;
+                }
+                Some((hdr, pre, blocks))
+            })
+            .collect();
+        loops.sort_by_key(|(_, _, b)| b.len());
+
+        let mut def_bb = vec![usize::MAX; self.insts.len()];
+        for &b in &tree.order {
+            for &id in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                def_bb[id as usize] = b;
+            }
+        }
+
+        let is_target_call = |m: &Self, id: u32, blk: usize, hdr: usize| -> bool {
+            let Op::Call(f, args) = &m.insts[id as usize].op else { return false };
+            if effects[*f as usize] != Effect::Pure {
+                return false;
+            }
+            match m.funcs[*f as usize].name.as_str() {
+                "dx.op.createHandleFromBinding"
+                | "dx.op.createHandleFromHeap"
+                | "dx.op.annotateHandle"
+                | "dx.op.getDimensions" => true,
+                n if n.starts_with("dx.op.cbufferLoadLegacy.") => {
+                    blk == hdr || args.get(2).is_some_and(|&a| m.int_k(a).is_some())
+                }
+                _ => false,
+            }
+        };
+        let is_safe_pure = |m: &Self, id: u32| -> bool {
+            match &m.insts[id as usize].op {
+                Op::Cast(..) | Op::Cmp(..) | Op::Select(..) | Op::Extract(..) | Op::Gep(..) => true,
+                Op::Bin(op, _, b) => {
+                    if matches!(op, Bin::UDiv | Bin::SDiv | Bin::URem) {
+                        m.int_k(*b).is_some_and(|(_, k)| k != 0)
+                    } else {
+                        true
+                    }
+                }
+                _ => false,
+            }
+        };
+
+        let mut any_changed = false;
+        for (hdr, pre, loop_blocks) in loops {
+            let mut order_blks: Vec<usize> = tree
+                .order
+                .iter()
+                .copied()
+                .filter(|b| loop_blocks.contains(b))
+                .collect();
+            order_blks.sort_by_key(|&b| (b != hdr, tree.rpo_num[b]));
+
+            // Find all loop-invariant candidates (transitively pure / target calls).
+            let mut inv: HashSet<u32> = HashSet::new();
+            let mut targets: Vec<u32> = Vec::new();
+            let mut header_pure: Vec<u32> = Vec::new();
+            loop {
+                let before = inv.len();
+                for &b in &order_blks {
+                    for &id in &self.blocks[b].body {
+                        if inv.contains(&id) {
+                            continue;
+                        }
+                        let is_tgt = is_target_call(self, id, b, hdr);
+                        let is_pure = is_safe_pure(self, id);
+                        if !is_tgt && !is_pure {
+                            continue;
+                        }
+                        let mut ok = true;
+                        for_each_operand(&self.insts[id as usize].op, |v| {
+                            if let V::Inst(op) = v {
+                                if inv.contains(&op) {
+                                    return;
+                                }
+                                let db = def_bb[op as usize];
+                                if db == usize::MAX
+                                    || loop_blocks.contains(&db)
+                                    || (db != pre && !tree.dominates(db, pre))
+                                {
+                                    ok = false;
+                                }
+                            }
+                        });
+                        if ok {
+                            inv.insert(id);
+                            if is_tgt {
+                                targets.push(id);
+                            } else if b == hdr {
+                                header_pure.push(id);
+                            }
+                        }
+                    }
+                }
+                if inv.len() == before {
+                    break;
+                }
+            }
+            if targets.is_empty() && header_pure.is_empty() {
+                continue;
+            }
+            // Keep all target calls + their transitive invariant operand chains,
+            // plus up to 16 pure header ops.
+            let mut hoist: HashSet<u32> = HashSet::new();
+            let mut stack = targets;
+            while let Some(id) = stack.pop() {
+                if hoist.insert(id) {
+                    for_each_operand(&self.insts[id as usize].op, |v| {
+                        if let V::Inst(op) = v
+                            && inv.contains(&op)
+                            && !hoist.contains(&op)
+                        {
+                            stack.push(op);
+                        }
+                    });
+                }
+            }
+            for id in header_pure.into_iter().take(16) {
+                hoist.insert(id);
+            }
+            // Move selected instructions in topological block/body order.
+            let mut moved = Vec::new();
+            for &b in &order_blks {
+                let body = std::mem::take(&mut self.blocks[b].body);
+                let mut kept = Vec::with_capacity(body.len());
+                for id in body {
+                    if hoist.contains(&id) {
+                        moved.push(id);
+                    } else {
+                        kept.push(id);
+                    }
+                }
+                self.blocks[b].body = kept;
+            }
+            if !moved.is_empty() {
+                for &id in &moved {
+                    def_bb[id as usize] = pre;
+                }
+                self.blocks[pre].body.extend(moved);
+                any_changed = true;
+            }
+        }
+        any_changed
     }
 
     /// Whether instruction `i` must stay whatever reads it.
@@ -2480,5 +2884,180 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exact_f16_bits_roundtrip() {
+        let f16_to_f32 = |h: u16| -> u32 {
+            let sign = ((h >> 15) & 1) as u32;
+            let exp = ((h >> 10) & 0x1F) as u32;
+            let mant = (h & 0x3FF) as u32;
+            if exp == 0 {
+                if mant == 0 {
+                    sign << 31
+                } else {
+                    let mut m = mant;
+                    let mut e = -14i32;
+                    while (m & 0x400) == 0 {
+                        m <<= 1;
+                        e -= 1;
+                    }
+                    m &= 0x3FF;
+                    (sign << 31) | (((e + 127) as u32) << 23) | (m << 13)
+                }
+            } else if exp == 31 {
+                (sign << 31) | 0x7F80_0000 | (mant << 13)
+            } else {
+                (sign << 31) | ((exp + 112) << 23) | (mant << 13)
+            }
+        };
+        for &bits in &[
+            0.0f32.to_bits(),
+            (-0.0f32).to_bits(),
+            1.0f32.to_bits(),
+            (-1.0f32).to_bits(),
+            0.5f32.to_bits(),
+            65504.0f32.to_bits(),
+            6.103_515_6e-5f32.to_bits(), // min normal f16
+            5.960_464_5e-8f32.to_bits(), // min subnormal f16
+        ] {
+            let h = exact_f16_bits(bits).expect("should be exact f16");
+            assert_eq!(f16_to_f32(h), bits, "roundtrip mismatch for {bits:#x}");
+        }
+        assert!(exact_f16_bits(0.1f32.to_bits()).is_none());
+        assert!(exact_f16_bits(f32::INFINITY.to_bits()).is_none());
+        assert!(exact_f16_bits(f32::NAN.to_bits()).is_none());
+    }
+
+    #[test]
+    fn hoists_loop_invariant_handle_and_cbuffer() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let i1t = k.m.int(1);
+        let i8t = k.m.int(8);
+        let i8p = k.m.ptr(i8t);
+        let handle_t = k.m.named_struct("dx.types.Handle", vec![i8p]);
+        let cb_ret_t = k.m.named_struct("dx.types.CBufRet.i32", vec![i32t; 4]);
+        let ch_ty = k.m.func_ty(handle_t, vec![i32t, i32t, i1t, i1t]);
+        let ch_f = k.m.function("dx.op.createHandleFromHeap", ch_ty, Some(Attr::ReadNone), false);
+        let cb_ty = k.m.func_ty(cb_ret_t, vec![i32t, handle_t, i32t]);
+        let V::Func(cb_fi) = k.m.function(
+            "dx.op.cbufferLoadLegacy.i32",
+            cb_ty,
+            Some(Attr::ReadOnly),
+            false,
+        ) else {
+            unreachable!()
+        };
+        let cb_f = V::Func(cb_fi);
+
+        let pre = 0;
+        let head = k.m.new_block();
+        let exit = k.m.new_block();
+        let c0 = k.m.i32(0);
+        let c1 = k.m.i32(1);
+        let c4 = k.m.i32(4);
+        let c59 = k.m.i32(59);
+        let c218 = k.m.i32(218);
+        let fl = k.m.bool(false);
+        let base_idx = k.m.call(pre, k.reads, vec![c0]);
+        let h_cb = k.m.call(pre, ch_f, vec![c218, c0, fl, fl]);
+        k.m.terminate(pre, Term::Br(head));
+
+        let iter = k.m.phi(head, i32t);
+        let inv_row = k.m.call(head, cb_f, vec![c59, h_cb, c0]);
+        let inv_x = k.m.extract(head, inv_row, 0);
+        let h_inv = k.m.call(head, ch_f, vec![c218, inv_x, fl, fl]);
+        let h_var = k.m.call(head, ch_f, vec![c218, iter, fl, fl]);
+        let _ = k.m.call(head, k.reads, vec![base_idx]);
+        let next = k.m.bin(head, Bin::Add, iter, c1);
+        let more = k.m.cmp(head, pred::IULT, next, c4);
+        let _ = h_inv;
+        let _ = h_var;
+        let keep_i = k.m.call(head, k.writes, vec![iter, inv_x]);
+        let _ = keep_i;
+        k.m.terminate(head, Term::CondBr(more, head, exit));
+        k.m.set_phi(iter, vec![(c0, pre), (next, head)]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(DEAD | FOLD | REUSE);
+        let cb_in_pre = k.m.blocks[pre]
+            .body
+            .iter()
+            .filter(|&&i| matches!(k.m.insts[i as usize].op, Op::Call(f, _) if f == cb_fi))
+            .count();
+        let cb_in_head = k.m.blocks[head]
+            .body
+            .iter()
+            .filter(|&&i| matches!(k.m.insts[i as usize].op, Op::Call(f, _) if f == cb_fi))
+            .count();
+        assert_eq!(cb_in_pre, 1, "invariant cbufferLoadLegacy should hoist to preheader");
+        assert_eq!(cb_in_head, 0, "invariant cbufferLoadLegacy should leave loop header");
+    }
+
+    #[test]
+    fn narrows_half_fcmp_select_and_fast_alu() {
+        let mut k = kit();
+        k.m.fast_math_flags = 1; // enable fast math for narrow_half
+        let ht = k.m.half();
+        let ft = k.m.float();
+        let i32t = k.m.int(32);
+        let i16t = k.m.int(16);
+        let c0 = k.m.i32(0);
+        let c1 = k.m.i32(1);
+        let x0 = k.m.call(0, k.reads, vec![c0]);
+        let x1 = k.m.call(0, k.reads, vec![c1]);
+        let h0i = k.m.cast(0, Cast::Trunc, x0, i16t);
+        let h1i = k.m.cast(0, Cast::Trunc, x1, i16t);
+        let h0 = k.m.cast(0, Cast::Bitcast, h0i, ht);
+        let h1 = k.m.cast(0, Cast::Bitcast, h1i, ht);
+        let f0 = k.m.cast(0, Cast::FpExt, h0, ft);
+        let f1 = k.m.cast(0, Cast::FpExt, h1, ft);
+        let c_lt = k.m.cmp(0, pred::OLT, f0, f1);
+        let sel_f = k.m.select(0, c_lt, f0, f1);
+        let sel_h = k.m.cast(0, Cast::FpTrunc, sel_f, ht);
+        let add_only_h = k.m.bin(0, Bin::Add, f0, f1);
+        let add_h = k.m.cast(0, Cast::FpTrunc, add_only_h, ht);
+        let one_f = k.m.f32(1.0f32.to_bits());
+        let add_mixed = k.m.bin(0, Bin::Add, f0, one_f);
+        let mixed_i = k.m.cast(0, Cast::Bitcast, add_mixed, i32t);
+        let s0 = k.m.cast(0, Cast::Bitcast, sel_h, i16t);
+        let s1 = k.m.cast(0, Cast::Bitcast, add_h, i16t);
+        let s0z = k.m.cast(0, Cast::ZExt, s0, i32t);
+        let s1z = k.m.cast(0, Cast::ZExt, s1, i32t);
+        let _ = k.m.call(0, k.writes, vec![s0z, s1z]);
+        let _ = k.m.call(0, k.writes, vec![c0, mixed_i]);
+        k.m.terminate(0, Term::Ret);
+
+        k.m.optimise(DEAD | FOLD | REUSE);
+        let mut saw_half_cmp = false;
+        let mut saw_half_sel = false;
+        let mut saw_half_add = false;
+        let mut saw_f32_add = false;
+        for &id in &k.m.blocks[0].body {
+            let inst = &k.m.insts[id as usize];
+            match inst.op {
+                Op::Cmp(p, a, _) if p <= pred::TRUE => {
+                    if matches!(k.m.types[k.m.type_of(a).0 as usize], TypeDef::Half) {
+                        saw_half_cmp = true;
+                    }
+                }
+                Op::Select(..) if matches!(k.m.types[inst.ty.0 as usize], TypeDef::Half) => {
+                    saw_half_sel = true;
+                }
+                Op::Bin(Bin::Add, ..) => {
+                    if matches!(k.m.types[inst.ty.0 as usize], TypeDef::Half) {
+                        saw_half_add = true;
+                    } else if matches!(k.m.types[inst.ty.0 as usize], TypeDef::Float) {
+                        saw_f32_add = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_half_cmp, "fcmp(fpext, fpext) should narrow to half");
+        assert!(saw_half_sel, "fptrunc(select(fpext, fpext)) should narrow to half");
+        assert!(saw_half_add, "fast_math fptrunc(fadd(fpext, fpext)) should narrow to half");
+        assert!(saw_f32_add, "fadd with f32 consumer must stay float");
     }
 }

@@ -128,7 +128,7 @@ impl<'a> LowerCtx<'a> {
                     "air.allocate_intersection_query.instancing.triangle_data",
                     self.rq_p,
                     vec![],
-                    0,
+                    6,
                 );
                 let rq = self.air.emit(self.entry_ab, self.rq_p, AirOp::Call { func: alloc_fn, args: vec![] });
                 let i8_p2_p0 = self.air.ptr(self.i8_p2, 0);
@@ -250,7 +250,7 @@ impl<'a> LowerCtx<'a> {
                         self.i1_ty,
                         self.i1_ty,
                     ],
-                    0,
+                    6,
                 );
                 self.air.emit(
                     run_ab,
@@ -279,7 +279,7 @@ impl<'a> LowerCtx<'a> {
                     "air.next_intersection_query.instancing.triangle_data",
                     self.i1_ty,
                     vec![self.rq_p],
-                    0,
+                    6,
                 );
                 let more = self.air.emit(run_ab, self.i1_ty, AirOp::Call { func: next_fn, args: vec![rq] });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
@@ -294,7 +294,7 @@ impl<'a> LowerCtx<'a> {
                     "air.commit_triangle_intersection_intersection_query.instancing.triangle_data",
                     self.void_ty,
                     vec![self.rq_p],
-                    0,
+                    6,
                 );
                 self.air.emit(*ab, self.void_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 Some(MappedVal::Val(self.air.c_i32(0)))
@@ -309,7 +309,7 @@ impl<'a> LowerCtx<'a> {
                     "air.get_committed_intersection_type_intersection_query.instancing.triangle_data",
                     self.i32_ty,
                     vec![self.rq_p],
-                    1,
+                    4,
                 );
                 let status = self.air.emit(run_ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 self.air.terminate(run_ab, AirTerm::Br(cont_ab));
@@ -325,7 +325,7 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     "air.is_committed_triangle_front_facing_intersection_query.instancing.triangle_data"
                 };
-                let fn_id = self.air.declare_fn(name, self.i1_ty, vec![self.rq_p], 1);
+                let fn_id = self.air.declare_fn(name, self.i1_ty, vec![self.rq_p], 4);
                 Some(MappedVal::Val(self.air.emit(*ab, self.i1_ty, AirOp::Call { func: fn_id, args: vec![rq] })))
             }
             ("dx.op.rayQuery_StateVector.f32", 193 | 194) => {
@@ -336,7 +336,7 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     "air.get_committed_triangle_barycentric_coord_intersection_query.instancing.triangle_data"
                 };
-                let fn_id = self.air.declare_fn(name, self.v2f32_ty, vec![self.rq_p], 0);
+                let fn_id = self.air.declare_fn(name, self.v2f32_ty, vec![self.rq_p], 4);
                 let b = self.air.emit(*ab, self.v2f32_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 Some(MappedVal::Val(self.air.emit(*ab, self.f32_ty, AirOp::ExtractElement { vec: b, idx: comp })))
             }
@@ -347,7 +347,7 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     "air.get_committed_distance_intersection_query.instancing.triangle_data"
                 };
-                let fn_id = self.air.declare_fn(name, self.f32_ty, vec![self.rq_p], 1);
+                let fn_id = self.air.declare_fn(name, self.f32_ty, vec![self.rq_p], 4);
                 Some(MappedVal::Val(self.air.emit(*ab, self.f32_ty, AirOp::Call { func: fn_id, args: vec![rq] })))
             }
             ("dx.op.rayQuery_StateScalar.i32", 201 | 202 | 203 | 204 | 207 | 208 | 209 | 210) => {
@@ -363,7 +363,7 @@ impl<'a> LowerCtx<'a> {
                     210 => "air.get_committed_primitive_id_intersection_query.instancing.triangle_data",
                     _ => unreachable!(),
                 };
-                let fn_id = self.air.declare_fn(name, self.i32_ty, vec![self.rq_p], 1);
+                let fn_id = self.air.declare_fn(name, self.i32_ty, vec![self.rq_p], 4);
                 Some(MappedVal::Val(self.air.emit(*ab, self.i32_ty, AirOp::Call { func: fn_id, args: vec![rq] })))
             }
             // InstanceContributionToHitGroupIndex (214 cand / 215 comm) via `meta_slot[instance_id] & 0x00ff_ffff`.
@@ -381,7 +381,7 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     "air.get_committed_instance_id_intersection_query.instancing.triangle_data"
                 };
-                let id_fn = self.air.declare_fn(id_name, self.i32_ty, vec![self.rq_p], 1);
+                let id_fn = self.air.declare_fn(id_name, self.i32_ty, vec![self.rq_p], 4);
                 let inst_id = self.air.emit(run_ab, self.i32_ty, AirOp::Call { func: id_fn, args: vec![rq] });
                 let idx64 = self.air.emit(run_ab, self.i64_ty, AirOp::Cast { op: CastOp::SExt, v: inst_id });
                 let meta_i32 = self.air.emit(run_ab, self.i32_p2, AirOp::Cast { op: CastOp::Bitcast, v: meta });
@@ -412,7 +412,7 @@ impl<'a> LowerCtx<'a> {
                     "air.get_committed_object_to_world_transform_intersection_query.instancing.triangle_data",
                     mat_ty,
                     vec![self.rq_p],
-                    0,
+                    4,
                 );
                 let mat = self.air.emit(*ab, mat_ty, AirOp::Call { func: fn_id, args: vec![rq] });
                 let col_v = self.air.emit(*ab, self.v3f32_ty, AirOp::ExtractValue { agg: mat, idx: col_i });

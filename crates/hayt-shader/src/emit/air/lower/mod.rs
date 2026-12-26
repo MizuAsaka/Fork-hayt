@@ -1325,7 +1325,7 @@ fn lower_module_impl(
                                     let c0 = ctx.air.c_i32(0);
                                     let c2 = ctx.air.c_i32(2);
                                     let t = ctx.air.c_i1(true);
-                                    let fn_id = ctx.air.declare_fn(air_name, ctx.i32_ty, vec![ctx.i32_p1, ctx.i32_ty, ctx.i32_ty, ctx.i32_ty, ctx.i1_ty], 1);
+                                    let fn_id = ctx.air.declare_fn(air_name, ctx.i32_ty, vec![ctx.i32_p1, ctx.i32_ty, ctx.i32_ty, ctx.i32_ty, ctx.i1_ty], 6);
                                     if let Some((sz, ptr_ok)) = buf_bounds {
                                         let cond = ctx.emit_buf_in_bounds(ab, off64, 4, sz, ptr_ok);
                                         let ok_ab = ctx.air.add_block_after(ab);
@@ -1381,7 +1381,7 @@ fn lower_module_impl(
                                         air_name,
                                         ctx.void_ty,
                                         vec![ctx.i64_p1, ctx.i64_ty, ctx.i32_ty, ctx.i32_ty, ctx.i1_ty],
-                                        1,
+                                        6,
                                     );
                                     if let Some((sz, ptr_ok)) = buf_bounds {
                                         let cond = ctx.emit_buf_in_bounds(ab, off64, 8, sz, ptr_ok);
@@ -1430,7 +1430,7 @@ fn lower_module_impl(
                                         "air.atomic.global.cmpxchg.weak.i32",
                                         ctx.i32_ty,
                                         vec![ctx.i32_p1, ctx.i32_p0, ctx.i32_ty, ctx.i32_ty, ctx.i32_ty, ctx.i32_ty, ctx.i1_ty],
-                                        1,
+                                        6,
                                     );
                                     if let Some((sz, ptr_ok)) = buf_bounds {
                                         let cond = ctx.emit_buf_in_bounds(ab, off64, 4, sz, ptr_ok);
@@ -1569,7 +1569,7 @@ fn lower_module_impl(
                                 };
                                 let a0 = ctx.val_of(*args.get(1)?)?;
                                 let a1 = ctx.val_of(*args.get(2)?)?;
-                                let fn_id = ctx.air.declare_fn(air_name, ctx.i32_ty, vec![ctx.i32_ty, ctx.i32_ty], 0);
+                                let fn_id = ctx.air.declare_fn(air_name, ctx.i32_ty, vec![ctx.i32_ty, ctx.i32_ty], 3);
                                 MappedVal::Val(ctx.air.emit(ab, ctx.i32_ty, AirOp::Call { func: fn_id, args: vec![a0, a1] }))
                             }
                             ("dx.op.tertiary.f32", 46) => {
@@ -1668,6 +1668,7 @@ fn lower_module_impl(
         ctx.air.set_phi_incoming(phi, pairs);
     }
     ctx.air.finalize_block_order();
+    super::opt::optimise(&mut ctx.air, ctx.fast_math);
 
     if let Some(spec) = gfx_spec {
         if ctx.gfx.as_ref().is_some_and(|g| !g.mesh_pending.is_empty()) {
@@ -2448,6 +2449,15 @@ mod tests {
         // M7: bindless fragment 64-bit RG32Uint texture umax + helper-lane suppression test.
         let m7_ps_bc = build_m7_frag_tex_atomic64_module();
         std::fs::write(dir.join("m7_frag_tex_atomic64.metallib"), super::super::metallib::build_mtlb_for(&m7_ps_bc, "main", super::super::metallib::StageKind::Fragment)).unwrap();
+
+        // M8: live Metal GPU parity checks for !invariant.load + LICM + pre-clamped heap idx,
+        // narrowed native half ALU, and live-range shrinking / remat across air.wg.barrier.
+        let m8_licm_bc = build_m8_invariant_licm_noclamp_module();
+        std::fs::write(dir.join("m8_invariant_licm_noclamp.metallib"), super::super::metallib::build_mtlb(&m8_licm_bc, "main")).unwrap();
+        let m8_half_bc = build_m8_half_narrow_alu_module();
+        std::fs::write(dir.join("m8_half_narrow_alu.metallib"), super::super::metallib::build_mtlb(&m8_half_bc, "main")).unwrap();
+        let m8_bar_bc = build_m8_live_range_shrink_barrier_module();
+        std::fs::write(dir.join("m8_live_range_shrink_barrier.metallib"), super::super::metallib::build_mtlb(&m8_bar_bc, "main")).unwrap();
     }
 
     fn build_ps_ff_pad_module() -> Vec<u8> {
@@ -3635,5 +3645,243 @@ mod tests {
         let ps_bc = build_m7_frag_tex_atomic64_module();
         let _ = verify_bc("cs", &cs_bc);
         let _ = verify_bc("ps", &ps_bc);
+    }
+
+    fn build_m8_invariant_licm_noclamp_module() -> Vec<u8> {
+        let mut m = DxModule::default();
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let props_t = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let cb_ret_t = m.named_struct("dx.types.CBufRet.i32", vec![i32t; 4]);
+        let res_i32 = m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+        let void_t = m.void();
+
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let bh_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let bh_f = m.function("dx.op.createHandleFromBinding", bh_ty, Some(Attr::ReadNone), false);
+        let ch_ty = m.func_ty(handle_t, vec![i32t, i32t, i1t, i1t]);
+        let ch_f = m.function("dx.op.createHandleFromHeap", ch_ty, Some(Attr::ReadNone), false);
+        let ann_ty = m.func_ty(handle_t, vec![i32t, handle_t, props_t]);
+        let ann_f = m.function("dx.op.annotateHandle", ann_ty, Some(Attr::ReadNone), false);
+        let cb_ty = m.func_ty(cb_ret_t, vec![i32t, handle_t, i32t]);
+        let cb_f = m.function("dx.op.cbufferLoadLegacy.i32", cb_ty, Some(Attr::ReadOnly), false);
+        let rbl_ty = m.func_ty(res_i32, vec![i32t, handle_t, i32t, i32t, i8t, i32t]);
+        let rbl_f = m.function("dx.op.rawBufferLoad.i32", rbl_ty, Some(Attr::ReadOnly), false);
+        let rbs_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let rbs_f = m.function("dx.op.rawBufferStore.i32", rbs_ty, Some(Attr::NoUnwind), false);
+
+        let entry = m.new_block();
+        let hdr = m.new_block();
+        let exit = m.new_block();
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c2_i8 = m.i8(2);
+        let c1_i8 = m.i8(1);
+        let c4 = m.i32(4);
+        let c59 = m.i32(59);
+        let c93 = m.i32(93);
+        let c139 = m.i32(139);
+        let c140 = m.i32(140);
+        let c216 = m.i32(216);
+        let c217 = m.i32(217);
+        let c218 = m.i32(218);
+        let cmax = m.i32(2_097_151);
+        let fl = m.bool(false);
+        let iu = m.undef(i32t);
+
+        let cb_bind = m.aggregate(bind_t, &[c0, c0, c0, c2_i8]);
+        let uav_bind = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_cb = m.call(entry, bh_f, vec![c217, cb_bind, c0, fl]);
+        let h_uav = m.call(entry, bh_f, vec![c217, uav_bind, c0, fl]);
+        let tid = m.call(entry, tid_f, vec![c93, c0]);
+        let gt_zero = m.cmp(entry, 34, c0, cmax); // pre-clamped via dynamic UserData below
+        let _ = gt_zero;
+        m.terminate(entry, Term::Br(hdr));
+
+        let iv = m.phi(hdr, i32t);
+        let acc = m.phi(hdr, i32t);
+        // Loop-invariant UserData row + pre-clamped heap buffer index (select ugt).
+        let row = m.call(hdr, cb_f, vec![c59, h_cb, c0]);
+        let h_idx_raw = m.extract(hdr, row, 0);
+        let k_add = m.extract(hdr, row, 1);
+        let is_gt = m.cmp(hdr, 34, h_idx_raw, cmax);
+        let h_idx = m.select(hdr, is_gt, cmax, h_idx_raw);
+        let h_raw = m.call(hdr, ch_f, vec![c218, h_idx, fl, fl]);
+        let pk = m.i32(11);
+        let p_buf = m.aggregate(props_t, &[pk, c0]);
+        let h_srv = m.call(hdr, ann_f, vec![c216, h_raw, p_buf]);
+        let off = m.bin(hdr, Bin::Mul, iv, c4);
+        let ld = m.call(hdr, rbl_f, vec![c139, h_srv, off, iu, c1_i8, c4]);
+        let v = m.extract(hdr, ld, 0);
+        let v_add = m.bin(hdr, Bin::Add, v, k_add);
+        let acc_next = m.bin(hdr, Bin::Add, acc, v_add);
+        let iv_next = m.bin(hdr, Bin::Add, iv, c1);
+        let cond = m.cmp(hdr, 36, iv_next, c4);
+        m.terminate(hdr, Term::CondBr(cond, hdr, exit));
+        m.set_phi(iv, vec![(c0, entry), (iv_next, hdr)]);
+        m.set_phi(acc, vec![(c0, entry), (acc_next, hdr)]);
+
+        let out_off = m.bin(exit, Bin::Mul, tid, c4);
+        let _ = m.call(exit, rbs_f, vec![c140, h_uav, out_off, iu, acc_next, iu, iu, iu, c1_i8, c4]);
+        m.terminate(exit, Term::Ret);
+
+        let slots = vec![
+            TopAbSlot::UserData { dwords: 4 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 16 },
+        ];
+        lower_compute_module_opts(&m, [32, 1, 1], &slots, false).expect("lower m8 licm")
+    }
+
+    fn build_m8_half_narrow_alu_module() -> Vec<u8> {
+        let mut m = DxModule::default();
+        m.fast_math_flags = 1;
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let f16t = m.half();
+        let f32t = m.float();
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let res_i32 = m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+        let void_t = m.void();
+        let bb = m.new_block();
+
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let bh_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let bh_f = m.function("dx.op.createHandleFromBinding", bh_ty, Some(Attr::ReadNone), false);
+        let rbl_ty = m.func_ty(res_i32, vec![i32t, handle_t, i32t, i32t, i8t, i32t]);
+        let rbl_f = m.function("dx.op.rawBufferLoad.i32", rbl_ty, Some(Attr::ReadOnly), false);
+        let rbs_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let rbs_f = m.function("dx.op.rawBufferStore.i32", rbs_ty, Some(Attr::NoUnwind), false);
+        let fma_ty = m.func_ty(f32t, vec![i32t, f32t, f32t, f32t]);
+        let fma_f = m.function("dx.op.tertiary.f32", fma_ty, Some(Attr::ReadNone), false);
+        let un_ty = m.func_ty(f32t, vec![i32t, f32t]);
+        let un_f = m.function("dx.op.unary.f32", un_ty, Some(Attr::ReadNone), false);
+        let l16_32_ty = m.func_ty(f32t, vec![i32t, i32t]);
+        let l16_32 = m.function("dx.op.legacyF16ToF32", l16_32_ty, Some(Attr::ReadNone), false);
+        let l32_16_ty = m.func_ty(i32t, vec![i32t, f32t]);
+        let l32_16 = m.function("dx.op.legacyF32ToF16", l32_16_ty, Some(Attr::ReadNone), false);
+
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c4 = m.i32(4);
+        let c7 = m.i32(7);
+        let c46 = m.i32(46);
+        let c93 = m.i32(93);
+        let c130 = m.i32(130);
+        let c131 = m.i32(131);
+        let c139 = m.i32(139);
+        let c140 = m.i32(140);
+        let c217 = m.i32(217);
+        let c1_i8 = m.i8(1);
+        let fl = m.bool(false);
+        let iu = m.undef(i32t);
+
+        let uav_bind = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_uav = m.call(bb, bh_f, vec![c217, uav_bind, c0, fl]);
+        let tid = m.call(bb, tid_f, vec![c93, c0]);
+        let off = m.bin(bb, Bin::Mul, tid, c4);
+        let ld = m.call(bb, rbl_f, vec![c139, h_uav, off, iu, c1_i8, c4]);
+        let raw = m.extract(bb, ld, 0);
+        let f_in = m.call(bb, l16_32, vec![c131, raw]);
+        let half_k = m.f32(0.5f32.to_bits());
+        let quarter_k = m.f32(0.25f32.to_bits());
+        let fma = m.call(bb, fma_f, vec![c46, f_in, half_k, quarter_k]);
+        let sat = m.call(bb, un_f, vec![c7, fma]);
+        let is_big = m.cmp(bb, 2, f_in, half_k); // OGT
+        let chosen = m.select(bb, is_big, sat, f_in);
+        let back = m.call(bb, l32_16, vec![c130, chosen]);
+        let _ = m.call(bb, rbs_f, vec![c140, h_uav, off, iu, back, iu, iu, iu, c1_i8, c4]);
+        let _ = f16t;
+        m.terminate(bb, Term::Ret);
+
+        let slots = vec![TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 0 }];
+        lower_compute_module_opts(&m, [32, 1, 1], &slots, false).expect("lower m8 half")
+    }
+
+    fn build_m8_live_range_shrink_barrier_module() -> Vec<u8> {
+        let mut m = DxModule::default();
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let cb_ret_t = m.named_struct("dx.types.CBufRet.i32", vec![i32t; 4]);
+        let res_i32 = m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+        let void_t = m.void();
+        let bb = m.new_block();
+
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let bh_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let bh_f = m.function("dx.op.createHandleFromBinding", bh_ty, Some(Attr::ReadNone), false);
+        let cb_ty = m.func_ty(cb_ret_t, vec![i32t, handle_t, i32t]);
+        let cb_f = m.function("dx.op.cbufferLoadLegacy.i32", cb_ty, Some(Attr::ReadOnly), false);
+        let bar_ty = m.func_ty(void_t, vec![i32t, i32t]);
+        let bar_f = m.function("dx.op.barrier", bar_ty, Some(Attr::NoDuplicate), false);
+        let rbl_ty = m.func_ty(res_i32, vec![i32t, handle_t, i32t, i32t, i8t, i32t]);
+        let rbl_f = m.function("dx.op.rawBufferLoad.i32", rbl_ty, Some(Attr::ReadOnly), false);
+        let rbs_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let rbs_f = m.function("dx.op.rawBufferStore.i32", rbs_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c2 = m.i32(2);
+        let c4 = m.i32(4);
+        let c9 = m.i32(9);
+        let c59 = m.i32(59);
+        let c80 = m.i32(80);
+        let c93 = m.i32(93);
+        let c139 = m.i32(139);
+        let c140 = m.i32(140);
+        let c217 = m.i32(217);
+        let c1_i8 = m.i8(1);
+        let c2_i8 = m.i8(2);
+        let c31 = m.i32(31);
+        let fl = m.bool(false);
+        let iu = m.undef(i32t);
+
+        let cb_bind = m.aggregate(bind_t, &[c0, c0, c0, c2_i8]);
+        let uav_bind = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_cb = m.call(bb, bh_f, vec![c217, cb_bind, c0, fl]);
+        let h_uav = m.call(bb, bh_f, vec![c217, uav_bind, c0, fl]);
+        let tid = m.call(bb, tid_f, vec![c93, c0]);
+
+        let r0 = m.call(bb, cb_f, vec![c59, h_cb, c0]);
+        let k_both = m.extract(bb, r0, 0);
+        let k_pre = m.extract(bb, r0, 1);
+        let k_post = m.extract(bb, r0, 2);
+
+        let my_off = m.bin(bb, Bin::Mul, tid, c4);
+        let pre_v = m.bin(bb, Bin::Add, k_both, k_pre);
+        let _ = m.call(bb, rbs_f, vec![c140, h_uav, my_off, iu, pre_v, iu, iu, iu, c1_i8, c4]);
+        let _ = m.call(bb, bar_f, vec![c80, c9]); // SYNC_THREAD_GROUP_UAV_MEMORY | SYNC_THREAD_GROUP_TYPE
+        let peer = m.bin(bb, Bin::Xor, tid, c31);
+        let peer_off = m.bin(bb, Bin::Mul, peer, c4);
+        let ld = m.call(bb, rbl_f, vec![c139, h_uav, peer_off, iu, c1_i8, c4]);
+        let pv = m.extract(bb, ld, 0);
+        let s0 = m.bin(bb, Bin::Add, pv, k_both);
+        let s1 = m.bin(bb, Bin::Add, s0, k_post);
+        let _ = m.call(bb, bar_f, vec![c80, c9]);
+        let c32 = m.i32(32);
+        let out_idx = m.bin(bb, Bin::Add, tid, c32);
+        let out_off = m.bin(bb, Bin::Mul, out_idx, c4);
+        let _ = m.call(bb, rbs_f, vec![c140, h_uav, out_off, iu, s1, iu, iu, iu, c1_i8, c4]);
+        let _ = c2;
+        m.terminate(bb, Term::Ret);
+
+        let slots = vec![
+            TopAbSlot::UserData { dwords: 4 },
+            TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 16 },
+        ];
+        lower_compute_module_opts(&m, [32, 1, 1], &slots, false).expect("lower m8 barrier")
     }
 }

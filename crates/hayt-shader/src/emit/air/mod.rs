@@ -11,6 +11,7 @@
 pub mod bitcode;
 pub mod lower;
 pub mod metallib;
+mod opt;
 
 pub use metallib::HAIR_MAGIC;
 
