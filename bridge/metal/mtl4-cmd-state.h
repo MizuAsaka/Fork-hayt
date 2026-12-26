@@ -113,6 +113,36 @@ static int mtl4_tbdr_pipe_on(void)
     return on;
 }
 
+static int mtl4_tbdr_dontcare_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HAYT_METAL_TBDR_DONTCARE");
+        on = (e && strcmp(e, "0") == 0) ? 0 : 1;
+    }
+    return on;
+}
+
+static int mtl4_pass_merge_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HAYT_MTL4_PASS_MERGE");
+        on = (e && strcmp(e, "0") == 0) ? 0 : 1;
+    }
+    return on;
+}
+
+static int mtl4_compute_lookahead_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HAYT_MTL4_COMPUTE_LOOKAHEAD");
+        on = (e && strcmp(e, "0") == 0) ? 0 : 1;
+    }
+    return on;
+}
+
 // HAYT_MTL4_CLAMP_BARRIER=1: a barrier in the open compute encoder orders a batch of clamped arguments before the
 // indirect dispatches that run from them. Without it the encoder ends after every batch and another begins.
 static int mtl4_clamp_barrier_on(void)

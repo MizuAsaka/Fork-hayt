@@ -732,6 +732,9 @@ static NTSTATUS submit(void *p)
                 if (wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)) compute_dirty = 0;
                 break;
             }
+            case K_DISCARD:
+                if (len != 4) { ok = 0; break; }
+                break;
             case K_SPATIAL_UPSCALE: {
                 if (len != 11) { ok = 0; break; }
                 id<MTLTexture> src_tex = OBJ(o[0]);

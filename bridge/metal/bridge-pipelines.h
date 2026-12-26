@@ -1451,6 +1451,7 @@ enum {
     K_RESOLVE = 43,  // ResolveSubresource: multisample texture, slice, level, single-sample texture, slice, level
     K_CLEAR_RECT = 44, // target, first slice, level, slices, type (0 float, 1 unsigned, 2 signed), x|y, w|h, v0|v1, v2|v3
     K_WIRE_RESOLVE = 45, // HAYT_WIRE_OVERLAY (wire-overlay.h)
+    K_DISCARD = 46, // backing texture, packed (first_mip | num_mips<<16 | first_slice<<32 | num_slices<<48) or ~0ull (all), aspect_mask (1 color, 2 depth, 4 stencil)
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 

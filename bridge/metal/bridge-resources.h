@@ -420,6 +420,10 @@ static void ct_note(int i, u64 ns)
     n += snprintf(line + n, sizeof line - n, " | passes %llu adjacent %llu same-targets %llu mergeable %llu (barrier between %llu: same-targets %llu mergeable %llu)",
                   atomic_exchange(&bp_passes, 0), atomic_exchange(&bp_pairs, 0), atomic_exchange(&bp_same, 0), atomic_exchange(&bp_merge, 0), atomic_exchange(&bp_bar, 0),
                   atomic_exchange(&bp_bar_same, 0), atomic_exchange(&bp_bar_merge, 0));
+    n += snprintf(line + n, sizeof line - n, " | tbdr: dc_color %llu dc_depth %llu merged %llu clamp_merged %llu preclamp_skip %llu",
+                  atomic_exchange(&tbdr_dc_color, 0), atomic_exchange(&tbdr_dc_depth, 0),
+                  atomic_exchange(&tbdr_pass_merged, 0), atomic_exchange(&tbdr_clamp_merged, 0),
+                  atomic_exchange(&tbdr_preclamp_skipped, 0));
     n += snprintf(line + n, sizeof line - n, " | gpu busy %llu ms idle %llu ms (gaps>1ms %llu ms/%llu) in %llu CBs",
                   atomic_exchange(&gap_busy_ns, 0) / 1000000, atomic_exchange(&gap_idle_ns, 0) / 1000000,
                   atomic_exchange(&gap_big_ns, 0) / 1000000, atomic_exchange(&gap_big_n, 0), atomic_exchange(&gap_cbs, 0));

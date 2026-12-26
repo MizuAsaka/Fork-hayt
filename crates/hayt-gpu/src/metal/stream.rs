@@ -92,6 +92,9 @@ pub(crate) enum Kind {
     ClearRect = 44,
     /// `HAYT_WIRE_OVERLAY`: darkens an upscaled output by a wire coverage target ([`Stream::wire_resolve`]).
     WireResolve = 45,
+    /// Explicit subresource discard (`DiscardResource` or Enhanced Barrier discard) for host cross-segment
+    /// `MTLStoreActionDontCare` lookahead: `[backing_tex_handle, packed_mip_slice_or_u64_max, aspect_mask]`.
+    Discard = 46,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -400,7 +403,7 @@ impl Stream {
             self.run_clear();
         }
         match kind {
-            Kind::Dispatch => {}
+            Kind::Dispatch | Kind::Discard => {}
             Kind::Pass | Kind::EndPass => self.run_clear(),
             Kind::Barrier => {
                 // One between dispatches (unscoped, or scoped from dispatches to dispatches).
@@ -844,6 +847,33 @@ impl Stream {
         }
         o[48..52].copy_from_slice(&[u64::from(size.0), u64::from(size.1), u64::from(samples), u64::from(layers)]);
         self.push(Kind::Pass, &o);
+    }
+
+    /// Operand index of the most recently pushed command.
+    pub(crate) fn last_op_index(&self) -> usize {
+        self.last_op
+    }
+
+    /// Upgrades a `Kind::Pass` attachment action word from `Store (0)` to `DontCare (1)`.
+    /// Returns `true` only when the word changed from `Store` to `DontCare`.
+    pub(crate) fn set_pass_store_dont_care(&mut self, actions_word_idx: usize) -> bool {
+        let Some(w) = self.words.get_mut(actions_word_idx) else {
+            return false;
+        };
+        if (*w >> 8) & 0xff == 0 {
+            *w = (*w & !0xff00) | (1u64 << 8);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records an explicit subresource discard (`DiscardResource` or Enhanced Barrier discard)
+    /// so host submission lookahead can prove `MTLStoreActionDontCare` across segment boundaries.
+    /// `mip_slice_packed` is `first_mip | (num_mips << 16) | (first_slice << 32) | (num_slices << 48)`
+    /// or `u64::MAX` for all subresources; `aspect_mask` is 1=color, 2=depth, 4=stencil.
+    pub(crate) fn discard(&mut self, backing_tex: Handle, mip_slice_packed: u64, aspect_mask: u64) {
+        self.push(Kind::Discard, &[backing_tex, mip_slice_packed, aspect_mask]);
     }
 
     pub(crate) fn end_pass(&mut self) {

@@ -437,6 +437,242 @@ fn append_constants(out: &mut Vec<u8>, dwords: u32) -> &mut [[u8; 4]] {
     out[base..].as_chunks_mut::<4>().0
 }
 
+/// `HAYT_METAL_TBDR_DONTCARE=1` (default on; set `0` to disable): automatically
+/// prove `MTLStoreActionDontCare` for render/depth attachments overwritten by a
+/// full clear or discarded via `DiscardResource` / Enhanced Barrier discard
+/// before any readable transition, and upgrade `MTLLoadActionLoad` to
+/// `MTLLoadActionDontCare` after an explicit discard.
+fn tbdr_dontcare_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HAYT_METAL_TBDR_DONTCARE").as_deref().map(str::trim) != Ok("0"))
+}
+
+/// `[store_color_dontcare, store_depth_stencil_dontcare, load_dontcare]` proved in `list::metal`.
+static TBDR_RS_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Since the last call: `[store_color_dc, store_depth_dc, load_dc]` proved on the Rust recording side.
+pub(crate) fn tbdr_dontcare_counts() -> [u64; 3] {
+    std::array::from_fn(|i| TBDR_RS_COUNTS[i].swap(0, Ordering::Relaxed))
+}
+
+const ASPECT_COLOR: u8 = 1;
+const ASPECT_DEPTH: u8 = 2;
+const ASPECT_STENCIL: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SubresRange {
+    first_mip: u16,
+    num_mips: u16,
+    first_slice: u16,
+    num_slices: u16,
+    aspects: u8,
+    all: bool,
+}
+
+impl SubresRange {
+    fn single(level: u16, slice: u16, layers: u32, aspect: u8) -> Self {
+        Self {
+            first_mip: level,
+            num_mips: 1,
+            first_slice: slice,
+            num_slices: layers.min(u32::from(u16::MAX)) as u16,
+            aspects: aspect,
+            all: false,
+        }
+    }
+
+    fn covers(&self, level: u16, slice: u16, layers: u32, aspect: u8) -> bool {
+        if self.aspects & aspect == 0 {
+            return false;
+        }
+        if self.all {
+            return true;
+        }
+        level >= self.first_mip
+            && level < self.first_mip.saturating_add(self.num_mips)
+            && slice >= self.first_slice
+            && u32::from(slice).saturating_add(layers) <= u32::from(self.first_slice).saturating_add(u32::from(self.num_slices))
+    }
+
+    fn overlaps(&self, level: u16, slice: u16, layers: u32, aspect: u8) -> bool {
+        if self.aspects & aspect == 0 {
+            return false;
+        }
+        if self.all {
+            return true;
+        }
+        let mip_hit = level >= self.first_mip && level < self.first_mip.saturating_add(self.num_mips);
+        let s0 = u32::from(slice);
+        let s1 = s0.saturating_add(layers.max(1));
+        let r0 = u32::from(self.first_slice);
+        let r1 = r0.saturating_add(u32::from(self.num_slices.max(1)));
+        mip_hit && s0 < r1 && r0 < s1
+    }
+
+    fn pack_for_stream(&self) -> u64 {
+        if self.all {
+            u64::MAX
+        } else {
+            u64::from(self.first_mip)
+                | (u64::from(self.num_mips) << 16)
+                | (u64::from(self.first_slice) << 32)
+                | (u64::from(self.num_slices) << 48)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LivePassWrite {
+    backing: Handle,
+    level: u16,
+    slice: u16,
+    layers: u32,
+    aspect: u8,
+    actions_word: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TexBarrierEvent {
+    resource: This,
+    is_discard: bool,
+    is_only_target_write: bool,
+    writes_or_common: bool,
+    index_or_first_mip: u32,
+    num_mips: u32,
+    first_slice: u32,
+    num_slices: u32,
+    first_plane: u32,
+    num_planes: u32,
+}
+
+fn decode_barrier_subresources(
+    t: &MetalTexture,
+    index_or_first_mip: u32,
+    num_mips: u32,
+    first_slice: u32,
+    num_slices: u32,
+    first_plane: u32,
+    num_planes: u32,
+) -> Option<SubresRange> {
+    decode_barrier_subresources_spec(
+        t.format,
+        t.kind,
+        t.mips,
+        t.depth_or_layers,
+        t.drop,
+        index_or_first_mip,
+        num_mips,
+        first_slice,
+        num_slices,
+        first_plane,
+        num_planes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_barrier_subresources_spec(
+    mtl_format: u64,
+    kind: u64,
+    tex_mips: u32,
+    depth_or_layers: u32,
+    drop_mips: u32,
+    index_or_first_mip: u32,
+    num_mips: u32,
+    first_slice: u32,
+    num_slices: u32,
+    first_plane: u32,
+    num_planes: u32,
+) -> Option<SubresRange> {
+    let has_depth = format::has_depth(mtl_format);
+    let has_stencil = format::has_stencil(mtl_format);
+    let tex_aspects = if has_depth {
+        ASPECT_DEPTH | if has_stencil { ASPECT_STENCIL } else { 0 }
+    } else if has_stencil {
+        ASPECT_STENCIL
+    } else {
+        ASPECT_COLOR
+    };
+    if num_mips == 0 && index_or_first_mip == u32::MAX {
+        return Some(SubresRange {
+            first_mip: 0,
+            num_mips: 0,
+            first_slice: 0,
+            num_slices: 0,
+            aspects: tex_aspects,
+            all: true,
+        });
+    }
+    let mips = tex_mips.max(1);
+    let slices = if kind == crate::metal::texture::kind::THREE { 1 } else { depth_or_layers.max(1) };
+    if num_mips == 0 {
+        let sub = index_or_first_mip;
+        let mip = sub % mips;
+        let slice = (sub / mips) % slices;
+        let plane = sub / (mips * slices);
+        if mip < drop_mips {
+            return None;
+        }
+        let aspect = if has_depth {
+            if plane == 0 {
+                ASPECT_DEPTH
+            } else if plane == 1 && has_stencil {
+                ASPECT_STENCIL
+            } else {
+                return None;
+            }
+        } else if plane == 0 {
+            ASPECT_COLOR
+        } else {
+            return None;
+        };
+        let adj_mip = u16::try_from(mip - drop_mips).ok()?;
+        let adj_slice = u16::try_from(slice).ok()?;
+        return Some(SubresRange::single(adj_mip, adj_slice, 1, aspect));
+    }
+    let mip_start = index_or_first_mip;
+    let mip_end = mip_start.saturating_add(num_mips).min(mips);
+    if mip_end <= drop_mips {
+        return None;
+    }
+    let adj_start = u16::try_from(mip_start.saturating_sub(drop_mips)).ok()?;
+    let adj_num = u16::try_from(mip_end - mip_start.max(drop_mips)).ok()?;
+    let sl_start = u16::try_from(first_slice).ok()?;
+    let raw_sl_num = if num_slices == 0 {
+        slices.saturating_sub(first_slice)
+    } else {
+        num_slices.min(slices.saturating_sub(first_slice))
+    };
+    let sl_num = u16::try_from(raw_sl_num).ok()?;
+    let mut aspects = 0u8;
+    let np = num_planes.max(1);
+    for p in first_plane..first_plane.saturating_add(np) {
+        if has_depth {
+            if p == 0 {
+                aspects |= ASPECT_DEPTH;
+            } else if p == 1 && has_stencil {
+                aspects |= ASPECT_STENCIL;
+            }
+        } else if has_stencil {
+            if p == 0 {
+                aspects |= ASPECT_STENCIL;
+            }
+        } else if p == 0 {
+            aspects |= ASPECT_COLOR;
+        }
+    }
+    if adj_num == 0 || sl_num == 0 || aspects == 0 {
+        return None;
+    }
+    Some(SubresRange {
+        first_mip: adj_start,
+        num_mips: adj_num,
+        first_slice: sl_start,
+        num_slices: sl_num,
+        aspects,
+        all: false,
+    })
+}
+
 /// One list's recording.
 pub(crate) struct Recording {
     /// Segments closed before the current one (cut at waits), in order.
@@ -510,6 +746,12 @@ pub(crate) struct Recording {
     wrap_cache_next: usize,
     root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
+    /// Open-segment render/depth/stencil attachment writes eligible for retroactive
+    /// `MTLStoreActionDontCare` if discarded or fully cleared before any readable transition.
+    live_pass_writes: Vec<LivePassWrite>,
+    /// Explicitly discarded subresources eligible to upgrade the next `MTLLoadActionLoad`
+    /// to `MTLLoadActionDontCare`.
+    discarded_subres: Vec<(Handle, SubresRange)>,
 }
 
 impl Default for Recording {
@@ -560,6 +802,8 @@ impl Default for Recording {
             wrap_cache_next: 0,
             root_cache: [None; 16],
             root_cache_next: 0,
+            live_pass_writes: Vec::new(),
+            discarded_subres: Vec::new(),
         }
     }
 }
@@ -787,6 +1031,9 @@ impl Recording {
     }
 
     fn note_texback(&mut self, resource: This) {
+        if let Some(t) = crate::metal::texture::texture(resource) {
+            self.invalidate_live_writes(t.handle, None);
+        }
         if !crate::texback::wanted(resource)
             || self.texback_targets.iter().any(|t| t.owner() == resource as usize && t.valid())
         {
@@ -795,6 +1042,95 @@ impl Recording {
         if let Some(target) = crate::texback::MetalTarget::new(resource) {
             self.texback_targets.push(target);
         }
+    }
+
+    fn kill_live_writes(
+        &mut self,
+        backing: Handle,
+        range: SubresRange,
+        emit_discard: bool,
+        keep_tex: Option<&Arc<MetalTexture>>,
+    ) {
+        if !tbdr_dontcare_on() || backing == 0 {
+            return;
+        }
+        let mut i = 0;
+        while i < self.live_pass_writes.len() {
+            let w = self.live_pass_writes[i];
+            if w.backing == backing && range.covers(w.level, w.slice, w.layers, w.aspect) {
+                if self.current.stream.set_pass_store_dont_care(w.actions_word) {
+                    let idx = if w.aspect == ASPECT_COLOR { 0 } else { 1 };
+                    TBDR_RS_COUNTS[idx].fetch_add(1, Ordering::Relaxed);
+                }
+                self.live_pass_writes.swap_remove(i);
+            } else if w.backing == backing && range.overlaps(w.level, w.slice, w.layers, w.aspect) {
+                self.live_pass_writes.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if emit_discard {
+            self.discarded_subres.retain(|&(b, r)| !(b == backing && r == range));
+            if self.discarded_subres.len() >= 256 {
+                self.discarded_subres.remove(0);
+            }
+            self.discarded_subres.push((backing, range));
+            if self.pass.is_none() {
+                self.current.stream.discard(backing, range.pack_for_stream(), u64::from(range.aspects));
+                if let Some(t) = keep_tex {
+                    self.current.keep.push(t.clone());
+                }
+            }
+        } else {
+            self.discarded_subres.retain(|&(b, r)| {
+                !(b == backing && (range.all || r.all || (r.aspects & range.aspects != 0 && r.overlaps(range.first_mip, range.first_slice, u32::from(range.num_slices), range.aspects))))
+            });
+        }
+    }
+
+    fn invalidate_live_writes(&mut self, backing: Handle, range: Option<SubresRange>) {
+        if backing == 0 || self.live_pass_writes.is_empty() {
+            return;
+        }
+        self.live_pass_writes.retain(|w| {
+            if w.backing != backing {
+                return true;
+            }
+            match range {
+                None => false,
+                Some(r) => !r.overlaps(w.level, w.slice, w.layers, w.aspect),
+            }
+        });
+    }
+
+    fn invalidate_discarded(&mut self, backing: Handle) {
+        if backing == 0 || self.discarded_subres.is_empty() {
+            return;
+        }
+        self.discarded_subres.retain(|&(b, _)| b != backing);
+    }
+
+    fn invalidate_all_live_writes(&mut self) {
+        self.live_pass_writes.clear();
+    }
+
+    fn consume_discarded(&mut self, backing: Handle, level: u16, slice: u16, layers: u32, aspect: u8) -> bool {
+        if !tbdr_dontcare_on() || backing == 0 || self.discarded_subres.is_empty() {
+            return false;
+        }
+        let mut covered = false;
+        self.discarded_subres.retain(|&(b, r)| {
+            if b != backing {
+                return true;
+            }
+            if r.covers(level, slice, layers, aspect) {
+                covered = true;
+                false
+            } else {
+                !r.overlaps(level, slice, layers, aspect)
+            }
+        });
+        covered
     }
 
     fn emit_clear(&mut self, c: PendingClear, why: &'static str) {
@@ -808,45 +1144,82 @@ impl Recording {
         let first = a.slice;
         let samples = c.tex.samples;
         let layered = c.slice_count > 1 && c.tex.kind != crate::metal::texture::kind::THREE;
+        let backing = c.tex.handle;
         if c.depth {
             let has_stencil = format::has_stencil(c.tex.format);
-            let emit = |stream: &mut crate::metal::Stream, base: Attachment, layers: u32| {
+            let clear_aspects = (if c.flags & 1 != 0 { ASPECT_DEPTH } else { 0 })
+                | (if has_stencil && (c.flags & 2 != 0) { ASPECT_STENCIL } else { 0 });
+            if clear_aspects != 0 {
+                let range = SubresRange {
+                    first_mip: a.level,
+                    num_mips: 1,
+                    first_slice: first,
+                    num_slices: c.slice_count.min(u32::from(u16::MAX)) as u16,
+                    aspects: clear_aspects,
+                    all: false,
+                };
+                self.kill_live_writes(backing, range, false, None);
+            }
+            let emit = |s: &mut Recording, base: Attachment, orig_slice: u16, layers: u32| {
                 let d = Attachment { load: if c.flags & 1 != 0 { 1 } else { 0 }, ..base };
-                let s = Attachment { load: if c.flags & 2 != 0 { 1 } else { 0 }, ..base };
-                stream.pass(&[], Some((d, c.dval)), has_stencil.then_some((s, c.sval)), c.size, samples, layers);
-                stream.end_pass();
+                let st = Attachment { load: if c.flags & 2 != 0 { 1 } else { 0 }, ..base };
+                s.current.stream.pass(&[], Some((d, c.dval)), has_stencil.then_some((st, c.sval)), c.size, samples, layers);
+                let op = s.current.stream.last_op_index();
+                if tbdr_dontcare_on() && backing != 0 {
+                    s.live_pass_writes.push(LivePassWrite { backing, level: base.level, slice: orig_slice, layers, aspect: ASPECT_DEPTH, actions_word: op + 42 });
+                    if has_stencil {
+                        s.live_pass_writes.push(LivePassWrite { backing, level: base.level, slice: orig_slice, layers, aspect: ASPECT_STENCIL, actions_word: op + 46 });
+                    }
+                }
+                s.current.stream.end_pass();
             };
             if layered && first == 0 {
-                emit(&mut self.current.stream, a, c.slice_count);
+                emit(self, a, first, c.slice_count);
             } else if layered
                 && let Some(v) = c.tex.view((c.view_format, c.tex.kind, 0, c.tex.mips, u32::from(first), c.slice_count, 0))
             {
                 a.texture = v.handle;
                 a.slice = 0;
-                emit(&mut self.current.stream, a, c.slice_count);
+                emit(self, a, first, c.slice_count);
             } else {
                 for s in 0..c.slice_count {
-                    a.slice = first + s as u16;
-                    emit(&mut self.current.stream, a, 1);
+                    let sl = first + s as u16;
+                    a.slice = sl;
+                    emit(self, a, sl, 1);
                 }
             }
         } else {
+            let range = SubresRange {
+                first_mip: a.level,
+                num_mips: 1,
+                first_slice: first,
+                num_slices: c.slice_count.min(u32::from(u16::MAX)) as u16,
+                aspects: ASPECT_COLOR,
+                all: false,
+            };
+            self.kill_live_writes(backing, range, false, None);
             a.load = 1;
+            let emit_c = |s: &mut Recording, att: Attachment, orig_slice: u16, layers: u32| {
+                s.current.stream.pass(&[(att, c.color)], None, None, c.size, samples, layers);
+                let op = s.current.stream.last_op_index();
+                if tbdr_dontcare_on() && backing != 0 {
+                    s.live_pass_writes.push(LivePassWrite { backing, level: att.level, slice: orig_slice, layers, aspect: ASPECT_COLOR, actions_word: op + 2 });
+                }
+                s.current.stream.end_pass();
+            };
             if layered && first == 0 {
-                self.current.stream.pass(&[(a, c.color)], None, None, c.size, samples, c.slice_count);
-                self.current.stream.end_pass();
+                emit_c(self, a, first, c.slice_count);
             } else if layered
                 && let Some(v) = c.tex.view((c.view_format, c.tex.kind, 0, c.tex.mips, u32::from(first), c.slice_count, 0))
             {
                 a.texture = v.handle;
                 a.slice = 0;
-                self.current.stream.pass(&[(a, c.color)], None, None, c.size, samples, c.slice_count);
-                self.current.stream.end_pass();
+                emit_c(self, a, first, c.slice_count);
             } else {
                 for s in 0..c.slice_count {
-                    a.slice = first + s as u16;
-                    self.current.stream.pass(&[(a, c.color)], None, None, c.size, samples, 1);
-                    self.current.stream.end_pass();
+                    let sl = first + s as u16;
+                    a.slice = sl;
+                    emit_c(self, a, sl, 1);
                 }
             }
         }
@@ -972,6 +1345,8 @@ impl Recording {
         self.wrap_cache = [None; 8];
         self.root_cache = [None; 16];
         self.cache_epoch = 0;
+        self.live_pass_writes.clear();
+        self.discarded_subres.clear();
         let mut segment = std::mem::take(&mut self.current);
         segment.twin_uses = self.twin_uses.drain().map(|(_, u)| u).collect();
         segment.uploads = uploads;
@@ -1016,6 +1391,8 @@ impl Recording {
         };
         if let Some(to_depth) = copy {
             self.end_pass();
+            self.invalidate_live_writes(t.handle, None);
+            self.invalidate_discarded(t.handle);
             if t.record_twin_sync(to_depth, &mut self.current.stream) {
                 self.current.keep.push(t.clone());
             }
@@ -1567,15 +1944,17 @@ impl Recording {
             layers = 1;
         }
         let mut colors = Vec::with_capacity(color_meta.len());
+        let mut color_track: Vec<Option<(Handle, u16, u16)>> = Vec::with_capacity(color_meta.len());
         let mut formats = [0u64; 8];
         for (i, entry) in color_meta.into_iter().enumerate() {
             if let (Some((_, _, _, view_format)), Some(f)) = (&entry, formats.get_mut(i)) {
                 *f = *view_format;
             }
-            let (a, clear_color) = match entry {
+            let (a, clear_color, track) = match entry {
                 Some((mut a, t, slice_count, view_format)) => {
                     let orig_tex = a.texture;
                     let orig_slice = a.slice;
+                    let backing = t.handle;
                     let mut cval = [0.0; 4];
                     if let Some(pos) = self.pending_clears.iter().position(|c| {
                         !c.depth
@@ -1597,17 +1976,21 @@ impl Recording {
                             layers = 1;
                         }
                     }
+                    let lvl = a.level;
                     self.current.keep.push(t);
-                    (a, cval)
+                    (a, cval, Some((backing, lvl, orig_slice)))
                 }
-                None => (Attachment::default(), [0.0; 4]),
+                None => (Attachment::default(), [0.0; 4], None),
             };
             colors.push((a, clear_color));
+            color_track.push(track);
         }
         self.pass_formats = formats;
+        let mut depth_track: Option<(Handle, u16, u16, bool)> = None;
         let depth = depth.take().map(|(mut a, t, view_format, stencil)| {
             let orig_tex = a.texture;
             let orig_slice = a.slice;
+            let backing = t.handle;
             let mut d_load = 0u8;
             let mut s_load = 0u8;
             let mut dval = 1.0f32;
@@ -1637,6 +2020,7 @@ impl Recording {
                     layers = 1;
                 }
             }
+            depth_track = Some((backing, a.level, orig_slice, stencil));
             self.current.keep.push(t);
             let d = Attachment { load: d_load, ..a };
             let s = Attachment { load: s_load, ..a };
@@ -1649,12 +2033,54 @@ impl Recording {
                 self.emit_clear(c, "another pass opens");
             }
         }
+        // Apply TBDR load/store analysis against earlier live writes and explicit discards.
+        for (i, track) in color_track.iter().enumerate() {
+            let Some(&(backing, lvl, orig_slice)) = track.as_ref() else { continue };
+            let range = SubresRange::single(lvl, orig_slice, layers, ASPECT_COLOR);
+            if colors[i].0.load == 1 {
+                self.kill_live_writes(backing, range, false, None);
+            } else if self.consume_discarded(backing, lvl, orig_slice, layers, ASPECT_COLOR) {
+                colors[i].0.load = 2;
+                TBDR_RS_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                self.kill_live_writes(backing, range, false, None);
+            } else {
+                self.invalidate_live_writes(backing, Some(range));
+            }
+        }
+        let depth = depth.map(|(mut d, dval, mut s)| {
+            if let Some((backing, lvl, orig_slice, stencil)) = depth_track {
+                let d_range = SubresRange::single(lvl, orig_slice, layers, ASPECT_DEPTH);
+                if d.load == 1 {
+                    self.kill_live_writes(backing, d_range, false, None);
+                } else if self.consume_discarded(backing, lvl, orig_slice, layers, ASPECT_DEPTH) {
+                    d.load = 2;
+                    TBDR_RS_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                    self.kill_live_writes(backing, d_range, false, None);
+                } else {
+                    self.invalidate_live_writes(backing, Some(d_range));
+                }
+                if stencil && let Some((ref mut st, _)) = s {
+                    let s_range = SubresRange::single(lvl, orig_slice, layers, ASPECT_STENCIL);
+                    if st.load == 1 {
+                        self.kill_live_writes(backing, s_range, false, None);
+                    } else if self.consume_discarded(backing, lvl, orig_slice, layers, ASPECT_STENCIL) {
+                        st.load = 2;
+                        TBDR_RS_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                        self.kill_live_writes(backing, s_range, false, None);
+                    } else {
+                        self.invalidate_live_writes(backing, Some(s_range));
+                    }
+                }
+            }
+            (d, dval, s)
+        });
         if colors.iter().all(|(a, _)| a.texture == 0) && depth.is_none() {
             if no_target_size == (0, 0) {
                 return false;
             }
             size = no_target_size;
             colors.clear();
+            color_track.clear();
             layers = Self::no_target_layers(size);
         }
         self.current.stream.pass(
@@ -1665,6 +2091,45 @@ impl Recording {
             samples,
             layers,
         );
+        if tbdr_dontcare_on() {
+            let op = self.current.stream.last_op_index();
+            for (i, track) in color_track.iter().take(8).enumerate() {
+                if let Some(&(backing, lvl, orig_slice)) = track.as_ref()
+                    && backing != 0
+                {
+                    self.live_pass_writes.push(LivePassWrite {
+                        backing,
+                        level: lvl,
+                        slice: orig_slice,
+                        layers,
+                        aspect: ASPECT_COLOR,
+                        actions_word: op + 5 * i + 2,
+                    });
+                }
+            }
+            if let Some((backing, lvl, orig_slice, stencil)) = depth_track
+                && backing != 0
+            {
+                self.live_pass_writes.push(LivePassWrite {
+                    backing,
+                    level: lvl,
+                    slice: orig_slice,
+                    layers,
+                    aspect: ASPECT_DEPTH,
+                    actions_word: op + 42,
+                });
+                if stencil {
+                    self.live_pass_writes.push(LivePassWrite {
+                        backing,
+                        level: lvl,
+                        slice: orig_slice,
+                        layers,
+                        aspect: ASPECT_STENCIL,
+                        actions_word: op + 46,
+                    });
+                }
+            }
+        }
         self.pass = Some(key);
         self.pass_kept = !targetless;
         self.pass_wires.clear();
@@ -2652,6 +3117,9 @@ pub(crate) fn spatial_upscale(list: This, src: This, dst: This, input: [u32; 2],
         r.flush_clears_for(src);
         r.flush_clears_for(dst);
         r.end_pass();
+        r.invalidate_live_writes(source.handle, None);
+        r.invalidate_live_writes(target.handle, None);
+        r.invalidate_discarded(target.handle);
         r.fresh(&source);
         r.current.stream.barrier();
         r.current.stream.spatial_upscale(source.handle, target.handle, input, output);
@@ -2717,6 +3185,13 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
         if reactive.is_some() { r.flush_clears_for(desc.reactive); }
         r.flush_clears_for(desc.output);
         r.end_pass();
+        r.invalidate_live_writes(color.handle, None);
+        if let Some(ref d) = depth { r.invalidate_live_writes(d.handle, None); }
+        if let Some(ref m) = motion { r.invalidate_live_writes(m.handle, None); }
+        if let Some(ref e) = exposure { r.invalidate_live_writes(e.handle, None); }
+        if let Some(ref rx) = reactive { r.invalidate_live_writes(rx.handle, None); }
+        r.invalidate_live_writes(target.handle, None);
+        r.invalidate_discarded(target.handle);
         r.fresh(&color);
         if let Some(ref d) = depth {
             r.fresh(d);
@@ -2979,6 +3454,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         None,
         false,
         &touched,
+        &[],
         syncs,
         false,
         false,
@@ -2989,6 +3465,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
 /// What a barrier does to the recording: `global` (and why, for the log) when it may be about anything, else
 /// about the resources `touched`. `ends_pass`: the open pass ends whatever its targets are. `clears_wait`: a
 /// clear waiting for the next pass on one of `touched` goes on waiting.
+#[allow(clippy::too_many_arguments)]
 fn barrier_apply(
     this: This,
     global: Option<&'static str>,
@@ -2996,6 +3473,7 @@ fn barrier_apply(
     scope: Option<u64>,
     hold: bool,
     touched: &[This],
+    tex_events: &[TexBarrierEvent],
     syncs: Vec<(Arc<MetalTexture>, bool)>,
     ends_pass: bool,
     clears_wait: bool,
@@ -3004,6 +3482,8 @@ fn barrier_apply(
         if let Some(why) = global {
             r.flush_pending_clears(why);
             r.end_pass();
+            r.invalidate_all_live_writes();
+            r.discarded_subres.clear();
         } else {
             let hits_target = r.pass.is_some()
                 && touched.iter().any(|&res| {
@@ -3030,6 +3510,37 @@ fn barrier_apply(
             }
             if hits_target || ends_pass {
                 r.end_pass();
+            }
+            if tex_events.is_empty() {
+                for &res in touched {
+                    if let Some(t) = crate::metal::texture::texture(res) {
+                        r.invalidate_live_writes(t.handle, None);
+                        r.invalidate_discarded(t.handle);
+                    }
+                }
+            } else {
+                for ev in tex_events {
+                    let Some(t) = crate::metal::texture::texture(ev.resource) else { continue };
+                    let decoded = decode_barrier_subresources(
+                        &t,
+                        ev.index_or_first_mip,
+                        ev.num_mips,
+                        ev.first_slice,
+                        ev.num_slices,
+                        ev.first_plane,
+                        ev.num_planes,
+                    );
+                    if ev.is_discard {
+                        if let Some(range) = decoded {
+                            r.kill_live_writes(t.handle, range, true, Some(&t));
+                        }
+                    } else if !ev.is_only_target_write {
+                        r.invalidate_live_writes(t.handle, decoded);
+                        if ev.writes_or_common {
+                            r.invalidate_discarded(t.handle);
+                        }
+                    }
+                }
             }
         }
         if need_barrier {
@@ -3101,6 +3612,8 @@ fn barrier_groups_scoped() -> bool {
 const BARRIER_ACCESS_READ_ONLY: u32 =
     0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x1_0000;
 const BARRIER_ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+const BARRIER_LAYOUT_UNDEFINED: u32 = 0xffff_ffff;
+const TEXTURE_BARRIER_FLAG_DISCARD: u32 = 0x1;
 const BARRIER_ACCESS_RENDER_ONLY: u32 = 0x1 | 0x4 | 0x8 | 0x20 | 0x40 | 0x100 | 0x1000 | 0x2000 | 0x1_0000;
 const BARRIER_ACCESS_RENDER_OR_COMPUTE: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x4000;
 const BARRIER_ACCESS_BLIT_ONLY: u32 = 0x400 | 0x800;
@@ -3174,6 +3687,17 @@ const _: () = {
             == BARRIER_ACCESS_READ_ONLY
     );
     assert!(D3D12_BARRIER_ACCESS_NO_ACCESS.0 as u32 == BARRIER_ACCESS_NO_ACCESS);
+    assert!(D3D12_BARRIER_LAYOUT_UNDEFINED.0 as u32 == BARRIER_LAYOUT_UNDEFINED);
+    assert!(D3D12_TEXTURE_BARRIER_FLAG_DISCARD.0 as u32 == TEXTURE_BARRIER_FLAG_DISCARD);
+    assert!(size_of::<D3D12_TEXTURE_BARRIER>() == 64);
+    assert!(std::mem::offset_of!(D3D12_TEXTURE_BARRIER, LayoutBefore) == 16);
+    assert!(std::mem::offset_of!(D3D12_TEXTURE_BARRIER, LayoutAfter) == 20);
+    assert!(std::mem::offset_of!(D3D12_TEXTURE_BARRIER, pResource) == 24);
+    assert!(std::mem::offset_of!(D3D12_TEXTURE_BARRIER, Subresources) == 32);
+    assert!(std::mem::offset_of!(D3D12_TEXTURE_BARRIER, Flags) == 56);
+    assert!(std::mem::offset_of!(D3D12_DISCARD_REGION, NumRects) == 0);
+    assert!(std::mem::offset_of!(D3D12_DISCARD_REGION, FirstSubresource) == 16);
+    assert!(std::mem::offset_of!(D3D12_DISCARD_REGION, NumSubresources) == 20);
     assert!(
         (D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0
             | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0
@@ -3331,7 +3855,16 @@ pub(crate) fn barrier_group_counts() -> [u64; 5] {
 /// # Safety
 /// Each group's `records` is null or `count` records of its kind.
 unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2], bool, u64), &'static str> {
+    // SAFETY: forwarded from caller.
+    let (textures, _events, records, need_barrier, scope) = unsafe { group_texture_events(groups) }?;
+    Ok((textures, records, need_barrier, scope))
+}
+
+unsafe fn group_texture_events(
+    groups: &[BarrierGroup],
+) -> Result<(Vec<This>, Vec<TexBarrierEvent>, [u64; 2], bool, u64), &'static str> {
     let mut textures: Vec<This> = Vec::new();
+    let mut events: Vec<TexBarrierEvent> = Vec::new();
     let mut records = [0u64; 2];
     let mut need_barrier = false;
     let mut before_scope = 0u64;
@@ -3376,13 +3909,50 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
             }
             // A buffer is no target and has no clear waiting: only the order matters, which the barrier in
             // the stream keeps.
-            if which == 0 && !textures.contains(&resource) {
-                textures.push(resource);
+            if which == 0 {
+                if !textures.contains(&resource) {
+                    textures.push(resource);
+                }
+                if tbdr_dontcare_on() {
+                    // SAFETY: `D3D12_TEXTURE_BARRIER` is 64 bytes with layout at +16/+20,
+                    // subresources (6x u32) at +32, and flags at +56.
+                    let (layout_before, layout_after, index_or_first_mip, num_mips, first_slice, num_slices, first_plane, num_planes, flags) = unsafe {
+                        (
+                            base.add(16).cast::<u32>().read_unaligned(),
+                            base.add(20).cast::<u32>().read_unaligned(),
+                            base.add(32).cast::<u32>().read_unaligned(),
+                            base.add(36).cast::<u32>().read_unaligned(),
+                            base.add(40).cast::<u32>().read_unaligned(),
+                            base.add(44).cast::<u32>().read_unaligned(),
+                            base.add(48).cast::<u32>().read_unaligned(),
+                            base.add(52).cast::<u32>().read_unaligned(),
+                            base.add(56).cast::<u32>().read_unaligned(),
+                        )
+                    };
+                    let is_discard = (flags & TEXTURE_BARRIER_FLAG_DISCARD != 0)
+                        || layout_before == BARRIER_LAYOUT_UNDEFINED
+                        || layout_after == BARRIER_LAYOUT_UNDEFINED;
+                    let is_only_target_write = !is_discard && (access_after == 0x8 || access_after == 0x20);
+                    let writes_or_common =
+                        access_after == 0 || (access_after != BARRIER_ACCESS_NO_ACCESS && !access_is_pure_read(access_after));
+                    events.push(TexBarrierEvent {
+                        resource,
+                        is_discard,
+                        is_only_target_write,
+                        writes_or_common,
+                        index_or_first_mip,
+                        num_mips,
+                        first_slice,
+                        num_slices,
+                        first_plane,
+                        num_planes,
+                    });
+                }
             }
         }
     }
     let scope = (before_scope & 0xf) | ((after_scope & 0xf) << 4) | if vis_device { SCOPE_VIS_DEVICE } else { 0 };
-    Ok((textures, records, need_barrier, scope))
+    Ok((textures, events, records, need_barrier, scope))
 }
 
 /// The textures `groups` take out of unordered access, once each.
@@ -3636,19 +4206,24 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: as above; the textures it names are live.
     let twins = unsafe { group_twins(groups) };
     if !barrier_groups_read() {
-        barrier_apply(this, Some("barrier: groups not read"), true, None, false, &[], twins, false, false);
+        barrier_apply(this, Some("barrier: groups not read"), true, None, false, &[], &[], twins, false, false);
         return;
     }
     // SAFETY: as above.
-    match unsafe { group_textures(groups) } {
-        Err(why) => barrier_apply(this, Some(why), true, None, false, &[], twins, false, false),
-        Ok((textures, records, need_barrier, scope)) => {
+    match unsafe { group_texture_events(groups) } {
+        Err(why) => barrier_apply(this, Some(why), true, None, false, &[], &[], twins, false, false),
+        Ok((textures, tex_events, records, need_barrier, scope)) => {
             GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
             GROUP_COUNTS[2].fetch_add(records[0], Ordering::Relaxed);
             GROUP_COUNTS[3].fetch_add(records[1], Ordering::Relaxed);
             let twinned = !twins.is_empty();
             if !need_barrier && !twinned && barrier_groups_filter() {
                 GROUP_COUNTS[4].fetch_add(1, Ordering::Relaxed);
+                // Even when the GPU barrier is a no-op (e.g. SyncBefore=NONE layout transition
+                // from LAYOUT_UNDEFINED or FLAG_DISCARD), still apply TBDR discard/invalidation events.
+                if !tex_events.is_empty() {
+                    barrier_apply(this, None, false, None, false, &textures, &tex_events, Vec::new(), false, true);
+                }
                 return;
             }
             if need_barrier {
@@ -3661,7 +4236,18 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             // is open while one waits (a clear ends it): whatever reads the target runs the clear first, a
             // pass that opens, a dispatch, a copy, the segment's end. A barrier reads nothing, so a clear of
             // a texture it names goes on waiting.
-            barrier_apply(this, None, true, scoped, need_barrier && !twinned && barrier_reach(), &textures, twins, true, true);
+            barrier_apply(
+                this,
+                None,
+                true,
+                scoped,
+                need_barrier && !twinned && barrier_reach(),
+                &textures,
+                &tex_events,
+                twins,
+                true,
+                true,
+            );
         }
     }
 }
@@ -3774,6 +4360,10 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
                     return;
                 }
             }
+            if !full_clear || inexact {
+                r.invalidate_live_writes(t.handle, None);
+                r.invalidate_discarded(t.handle);
+            }
             // Rectangles of a target the compute clear cannot write (made without shader write, as
             // `HAYT_METAL_RT_COMPRESS` makes them, or of a format shaders cannot write, sRGB among them):
             // drawn, so the texels outside them stay. Before, the whole target was cleared.
@@ -3798,6 +4388,20 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
                 r.current.keep.push(t);
                 return;
             }
+            // Full-target clear overwrites prior render-pass writes on this subresource range.
+            r.kill_live_writes(
+                t.handle,
+                SubresRange {
+                    first_mip: a.level,
+                    num_mips: 1,
+                    first_slice: a.slice,
+                    num_slices: slice_count.min(u32::from(u16::MAX)) as u16,
+                    aspects: ASPECT_COLOR,
+                    all: false,
+                },
+                false,
+                None,
+            );
             // Defer full-target clear so the next render pass can merge it into MTLLoadActionClear.
             r.flush_overlapping_clears(t.handle, a.level, a.slice, slice_count, false, a.texture);
             r.pending_clears.retain(|c| {
@@ -3827,15 +4431,32 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
     with_state(this, |r| {
         r.end_pass();
         if let Some((a, t, size, slice_count, view_format)) = attachment(&record, true) {
-            if !rects.is_empty()
-                && !(rects.len() == 1
+            let full_clear = rects.is_empty()
+                || (rects.len() == 1
                     && rects[0].left <= 0
                     && rects[0].top <= 0
                     && rects[0].right >= size.0 as i32
-                    && rects[0].bottom >= size.1 as i32)
-            {
+                    && rects[0].bottom >= size.1 as i32);
+            if !full_clear {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| tracing::warn!(count = rects.len(), ?size, "metal: partial-rect clear_dsv cleared whole target"));
+            }
+            let clear_aspects = (if flags & 1 != 0 { ASPECT_DEPTH } else { 0 })
+                | (if format::has_stencil(t.format) && (flags & 2 != 0) { ASPECT_STENCIL } else { 0 });
+            if clear_aspects != 0 {
+                r.kill_live_writes(
+                    t.handle,
+                    SubresRange {
+                        first_mip: a.level,
+                        num_mips: 1,
+                        first_slice: a.slice,
+                        num_slices: slice_count.min(u32::from(u16::MAX)) as u16,
+                        aspects: clear_aspects,
+                        all: false,
+                    },
+                    false,
+                    None,
+                );
             }
             r.use_depth_twin(&t, crate::metal::texture::DEPTH, true);
             r.flush_overlapping_clears(t.handle, a.level, a.slice, slice_count, true, a.texture);
@@ -3866,6 +4487,65 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
                     sval: stencil,
                 });
             }
+        }
+    });
+}
+
+extern "system" fn discard_resource(this: This, resource: This, region: *const u32) {
+    if crate::depth_touch::on() {
+        crate::depth_touch::discard(this, resource, region);
+    }
+    if !tbdr_dontcare_on() || resource.is_null() {
+        return;
+    }
+    let Some(t) = crate::metal::texture::texture(resource) else { return };
+    let mut ranges: Vec<SubresRange> = Vec::new();
+    if region.is_null() {
+        if let Some(range) = decode_barrier_subresources(&t, u32::MAX, 0, 0, 0, 0, 0) {
+            ranges.push(range);
+        }
+    } else {
+        // SAFETY: `D3D12_DISCARD_REGION` has NumRects at +0, FirstSubresource at +16, NumSubresources at +20.
+        let (num_rects, first_sub, num_subs) = unsafe {
+            (
+                region.read_unaligned(),
+                region.cast::<u8>().add(16).cast::<u32>().read_unaligned(),
+                region.cast::<u8>().add(20).cast::<u32>().read_unaligned(),
+            )
+        };
+        if num_rects > 0 {
+            return;
+        }
+        for s in 0..num_subs.min(64) {
+            if let Some(range) = decode_barrier_subresources(&t, first_sub.saturating_add(s), 0, 0, 0, 0, 0) {
+                ranges.push(range);
+            }
+        }
+    }
+    if ranges.is_empty() {
+        return;
+    }
+    with_state(this, |r| {
+        if r.pass.is_some()
+            && (r.colors.iter().flatten().any(|c| {
+                c.resource == resource
+                    || crate::metal::texture::texture(c.resource).is_some_and(|ct| ct.handle == t.handle)
+            }) || r.depth.is_some_and(|d| {
+                d.resource == resource
+                    || crate::metal::texture::texture(d.resource).is_some_and(|dt| dt.handle == t.handle)
+            }))
+        {
+            r.end_pass();
+        }
+        r.pending_clears.retain(|c| {
+            !(c.tex.handle == t.handle
+                && ranges.iter().any(|rg| {
+                    let aspect = if c.depth { ASPECT_DEPTH } else { ASPECT_COLOR };
+                    rg.covers(c.a.level, c.a.slice, c.slice_count, aspect)
+                }))
+        });
+        for range in ranges {
+            r.kill_live_writes(t.handle, range, true, Some(&t));
         }
     });
 }
@@ -4331,6 +5011,9 @@ impl Recording {
                         return false;
                     };
                     self.end_pass();
+                    self.invalidate_live_writes(from.handle, None);
+                    self.invalidate_live_writes(to.handle, None);
+                    self.invalidate_discarded(to.handle);
                     self.fresh(&from);
                     self.fresh_dst_if_skipped(&to);
                     let s = &mut self.current.stream;
@@ -4362,6 +5045,9 @@ impl Recording {
                         return false;
                     };
                     self.end_pass();
+                    self.invalidate_live_writes(from.handle, None);
+                    self.invalidate_live_writes(to.handle, None);
+                    self.invalidate_discarded(to.handle);
                     self.fresh(&from);
                     self.fresh_dst_if_skipped(&to);
                     self.use_depth_twin(&from, crate::metal::texture::DEPTH, false);
@@ -4400,6 +5086,9 @@ impl Recording {
                     }
                 };
                 self.end_pass();
+                self.invalidate_live_writes(from.handle, None);
+                self.invalidate_live_writes(to.handle, None);
+                self.invalidate_discarded(to.handle);
                 self.fresh(&from);
                 self.fresh_dst_if_skipped(&to);
                 self.use_depth_twin(&from, crate::metal::texture::DEPTH, false);
@@ -4432,6 +5121,8 @@ impl Recording {
                     return false;
                 }
                 self.fresh_dst_if_skipped(&to);
+                self.invalidate_live_writes(to.handle, None);
+                self.invalidate_discarded(to.handle);
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
                     self.end_pass();
@@ -4476,6 +5167,7 @@ impl Recording {
                     return false;
                 }
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
+                self.invalidate_live_writes(from.handle, None);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
                     self.end_pass();
                     self.fresh(&from);
@@ -4531,6 +5223,9 @@ impl Recording {
         self.flush_clears_for(src);
         self.flush_clears_for(dst);
         self.end_pass();
+        self.invalidate_live_writes(from.handle, None);
+        self.invalidate_live_writes(to.handle, None);
+        self.invalidate_discarded(to.handle);
         let s = &mut self.current.stream;
         s.barrier();
         s.resolve((from.handle, from_level, from_slice), (to.handle, to_level, to_slice));
@@ -4770,6 +5465,8 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         let Some(t) = t else { return };
         r.flush_clears_for(resource);
         r.end_pass();
+        r.invalidate_live_writes(t.handle, None);
+        r.invalidate_discarded(t.handle);
         crate::metal::texture::note_unordered(&t);
         r.note_texback(resource);
         let all = |n: u32, of: u32| if n == u32::MAX || n == 0 { of } else { n };
@@ -4977,7 +5674,7 @@ extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u
 
 /// The Metal method table: [`super::list_table`]'s, with these in their slots.
 pub(super) const fn table(newer: bool) -> [*const (); 160] {
-    const METHODS: [(usize, *const ()); 44] = [
+    const METHODS: [(usize, *const ()); 45] = [
         (9, close as *const ()),
         (10, reset as *const ()),
         (12, draw as *const ()),
@@ -5015,6 +5712,7 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (52, clear_rtv as *const ()),
         (53, clear_unordered_uint as *const ()),
         (54, clear_unordered_float as *const ()),
+        (55, discard_resource as *const ()),
         (59, execute_indirect as *const ()),
         (60, copy_memory as *const ()),
         (69, write32 as *const ()),
@@ -5663,5 +6361,124 @@ mod tests {
                 h.join().unwrap();
             }
         });
+    }
+
+    #[test]
+    fn stream_set_pass_store_dont_care_patches_exact_action_words() {
+        let mut s = Stream::default();
+        let c0 = Attachment { texture: 100, level: 0, slice: 0, load: 1, store: 0 };
+        let c1 = Attachment { texture: 101, level: 1, slice: 2, load: 0, store: 0 };
+        let dp = Attachment { texture: 200, level: 0, slice: 0, load: 1, store: 0 };
+        let st = Attachment { texture: 200, level: 0, slice: 0, load: 2, store: 0 };
+        s.pass(&[(c0, [0.1, 0.2, 0.3, 0.4]), (c1, [0.5, 0.6, 0.7, 0.8])], Some((dp, 0.5)), Some((st, 7)), (64, 64), 1, 1);
+        let op = s.last_op_index();
+        assert!(s.set_pass_store_dont_care(op + 2));
+        assert!(!s.set_pass_store_dont_care(op + 2)); // already DontCare
+        assert!(s.set_pass_store_dont_care(op + 42));
+        assert!(s.set_pass_store_dont_care(op + 46));
+        let w = s.words();
+        // Load bits preserved, store bit set to 1 on c0, depth, stencil; c1 untouched.
+        assert_eq!(w[op + 2], 1 | (1 << 8));
+        assert_eq!(w[op + 5 + 2], 0);
+        assert_eq!(w[op + 42], 1 | (1 << 8));
+        assert_eq!(w[op + 46], 2 | (1 << 8));
+        // Clear values untouched.
+        assert_eq!(w[op + 43], u64::from(0.5f32.to_bits()));
+        assert_eq!(w[op + 47], 7);
+    }
+
+    #[test]
+    fn decode_barrier_subresources_handles_all_flat_and_ranges() {
+        let two = crate::metal::texture::kind::TWO;
+        let d32s8 = format::mtl::DEPTH32_FLOAT_STENCIL8;
+        let rgba8 = format::mtl::RGBA8_UNORM;
+
+        let all_d = decode_barrier_subresources_spec(d32s8, two, 4, 2, 0, u32::MAX, 0, 0, 0, 0, 0).unwrap();
+        assert!(all_d.all);
+        assert_eq!(all_d.aspects, ASPECT_DEPTH | ASPECT_STENCIL);
+        assert_eq!(all_d.pack_for_stream(), u64::MAX);
+
+        // Flat index for depth/stencil: mip 2, slice 1, plane 1 (stencil) => 2 + 1*4 + 1*8 = 14.
+        let st_only = decode_barrier_subresources_spec(d32s8, two, 4, 2, 0, 14, 0, 0, 0, 0, 0).unwrap();
+        assert!(!st_only.all);
+        assert_eq!((st_only.first_mip, st_only.num_mips, st_only.first_slice, st_only.num_slices, st_only.aspects), (2, 1, 1, 1, ASPECT_STENCIL));
+
+        // Dropped top mip shifts adj mip down; referencing dropped mip 0 returns None.
+        assert!(decode_barrier_subresources_spec(rgba8, two, 4, 2, 1, 0, 0, 0, 0, 0, 0).is_none());
+        let shifted = decode_barrier_subresources_spec(rgba8, two, 4, 2, 1, 2, 0, 0, 0, 0, 0).unwrap();
+        assert_eq!((shifted.first_mip, shifted.num_mips, shifted.first_slice, shifted.num_slices), (1, 1, 0, 1));
+
+        // Explicit range across mips 1..3, slices 0..2 on depth plane 0 only.
+        let rng = decode_barrier_subresources_spec(d32s8, two, 4, 2, 0, 1, 2, 0, 2, 0, 1).unwrap();
+        assert_eq!((rng.first_mip, rng.num_mips, rng.first_slice, rng.num_slices, rng.aspects), (1, 2, 0, 2, ASPECT_DEPTH));
+        assert!(rng.covers(1, 0, 2, ASPECT_DEPTH));
+        assert!(!rng.covers(1, 0, 2, ASPECT_STENCIL));
+    }
+
+    #[test]
+    fn tbdr_live_pass_write_discard_and_invalidation_soundness() {
+        let mut r = Recording::default();
+        let tex: Handle = 0x1001;
+        let all_color = SubresRange { first_mip: 0, num_mips: 0, first_slice: 0, num_slices: 0, aspects: ASPECT_COLOR, all: true };
+
+        // Pass A -> DiscardResource => Pass A store becomes DontCare, Pass B load upgrades to DontCare.
+        r.current.stream.pass(&[(Attachment { texture: tex, level: 0, slice: 0, load: 0, store: 0 }, [0.0; 4])], None, None, (16, 16), 1, 1);
+        let op_a = r.current.stream.last_op_index();
+        r.live_pass_writes.push(LivePassWrite { backing: tex, level: 0, slice: 0, layers: 1, aspect: ASPECT_COLOR, actions_word: op_a + 2 });
+        r.current.stream.end_pass();
+        r.kill_live_writes(tex, all_color, true, None);
+        assert_eq!((r.current.stream.words()[op_a + 2] >> 8) & 0xff, 1);
+        assert!(r.consume_discarded(tex, 0, 0, 1, ASPECT_COLOR));
+        assert!(!r.consume_discarded(tex, 0, 0, 1, ASPECT_COLOR));
+
+        // Pass C -> readable invalidation (e.g. SHADER_RESOURCE or NO_ACCESS/PRESENT) -> Discard => Pass C KEEPS Store!
+        r.current.stream.pass(&[(Attachment { texture: tex, level: 0, slice: 0, load: 0, store: 0 }, [0.0; 4])], None, None, (16, 16), 1, 1);
+        let op_c = r.current.stream.last_op_index();
+        r.live_pass_writes.push(LivePassWrite { backing: tex, level: 0, slice: 0, layers: 1, aspect: ASPECT_COLOR, actions_word: op_c + 2 });
+        r.current.stream.end_pass();
+        r.invalidate_live_writes(tex, Some(all_color));
+        r.kill_live_writes(tex, all_color, true, None);
+        assert_eq!((r.current.stream.words()[op_c + 2] >> 8) & 0xff, 0);
+
+        // Pass D -> Pass E (load=0) -> full clear => Pass D KEEPS Store, Pass E becomes DontCare!
+        r.current.stream.pass(&[(Attachment { texture: tex, level: 0, slice: 0, load: 0, store: 0 }, [0.0; 4])], None, None, (16, 16), 1, 1);
+        let op_d = r.current.stream.last_op_index();
+        r.live_pass_writes.push(LivePassWrite { backing: tex, level: 0, slice: 0, layers: 1, aspect: ASPECT_COLOR, actions_word: op_d + 2 });
+        r.current.stream.end_pass();
+        r.invalidate_live_writes(tex, Some(SubresRange::single(0, 0, 1, ASPECT_COLOR)));
+        r.current.stream.pass(&[(Attachment { texture: tex, level: 0, slice: 0, load: 0, store: 0 }, [0.0; 4])], None, None, (16, 16), 1, 1);
+        let op_e = r.current.stream.last_op_index();
+        r.live_pass_writes.push(LivePassWrite { backing: tex, level: 0, slice: 0, layers: 1, aspect: ASPECT_COLOR, actions_word: op_e + 2 });
+        r.current.stream.end_pass();
+        r.kill_live_writes(tex, SubresRange::single(0, 0, 1, ASPECT_COLOR), false, None);
+        assert_eq!((r.current.stream.words()[op_d + 2] >> 8) & 0xff, 0);
+        assert_eq!((r.current.stream.words()[op_e + 2] >> 8) & 0xff, 1);
+    }
+
+    #[test]
+    fn tbdr_enhanced_barrier_discard_vs_present_no_access() {
+        let mut r = [0u8; 64];
+        r[0..4].copy_from_slice(&0u32.to_le_bytes()); // SYNC_NONE
+        r[4..8].copy_from_slice(&0x10u32.to_le_bytes()); // SYNC_RENDER_TARGET
+        r[8..12].copy_from_slice(&BARRIER_ACCESS_NO_ACCESS.to_le_bytes());
+        r[12..16].copy_from_slice(&0x8u32.to_le_bytes()); // ACCESS_RENDER_TARGET
+        r[16..20].copy_from_slice(&BARRIER_LAYOUT_UNDEFINED.to_le_bytes());
+        r[20..24].copy_from_slice(&1u32.to_le_bytes());
+        r[24..32].copy_from_slice(&0x1234usize.to_le_bytes());
+        let g = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: r.as_ptr() }];
+        // SAFETY: one valid 64-byte record.
+        let (_, events, _, need_bar, _) = unsafe { group_texture_events(&g) }.unwrap();
+        assert!(!need_bar); // SYNC_NONE => GPU barrier filtered
+        assert_eq!(events.len(), 1);
+        assert!(events[0].is_discard); // LAYOUT_UNDEFINED MUST still fire discard!
+
+        // NO_ACCESS with non-UNDEFINED layout (e.g. PRESENT=2) and no DISCARD flag MUST NOT be treated as discard!
+        r[12..16].copy_from_slice(&BARRIER_ACCESS_NO_ACCESS.to_le_bytes());
+        r[16..20].copy_from_slice(&1u32.to_le_bytes());
+        r[20..24].copy_from_slice(&2u32.to_le_bytes());
+        let (_, events2, _, _, _) = unsafe { group_texture_events(&g) }.unwrap();
+        assert_eq!(events2.len(), 1);
+        assert!(!events2[0].is_discard);
+        assert!(!events2[0].is_only_target_write);
     }
 }

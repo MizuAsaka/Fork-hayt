@@ -1467,6 +1467,18 @@ impl Metal {
                     );
                 }
             }
+            {
+                let [store_color, store_depth, load_dc] = crate::list::metal::tbdr_dontcare_counts();
+                if store_color + store_depth + load_dc != 0 {
+                    tracing::info!(
+                        frame,
+                        store_color,
+                        store_depth,
+                        load_dc,
+                        "metal TBDR DontCare (HAYT_METAL_TBDR_DONTCARE): store color/depth DontCare and load DontCare proved"
+                    );
+                }
+            }
             if memory::lazy_residency() {
                 let [steps, used, used_bytes, bytes] = memory::lazy_counts();
                 tracing::info!(

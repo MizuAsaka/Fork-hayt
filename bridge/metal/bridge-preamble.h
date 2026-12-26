@@ -173,6 +173,8 @@ static _Atomic u64 ind_direct, ind_clamped, ind_clamp_batches, ind_direct_splits
 static _Atomic u64 bp_pairs, bp_same, bp_merge, bp_bar, bp_passes;
 // Of the pairs with only barriers between: same targets / same targets and no clear.
 static _Atomic u64 bp_bar_same, bp_bar_merge;
+// Phase B TBDR & Metal 4 pass-graph lookahead counters.
+static _Atomic u64 tbdr_dc_color, tbdr_dc_depth, tbdr_pass_merged, tbdr_clamp_merged, tbdr_preclamp_skipped;
 // Encoders made, and the blit-type commands behind the blit ones.
 static _Atomic u64 enc_compute, enc_blit, cmd_copy, cmd_fill, cmd_upload, cmd_copytex, cmd_download, cmd_clearuav;
 // HAYT_METAL_TIMELINE=1: every 20 s the last 40 command buffers (commit, GPU start and end, completed handler) and the

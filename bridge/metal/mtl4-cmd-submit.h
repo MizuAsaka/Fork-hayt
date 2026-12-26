@@ -62,9 +62,176 @@ static int mtl4_pass_has_inpass_split(const u64 *w, u64 from, u64 words)
     return 0;
 }
 
-static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
-    const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
+static void mtl4_canon_tex(id<MTLTexture> t, u64 level, u64 slice, void **root_out, u64 *lvl_out, u64 *slc_out)
 {
+    while (t && t.parentTexture) {
+        level += t.parentRelativeLevel;
+        slice += t.parentRelativeSlice;
+        t = t.parentTexture;
+    }
+    *root_out = (__bridge void *)t;
+    *lvl_out = level;
+    *slc_out = slice;
+}
+
+static int mtl4_discard_covers(u64 packed, u64 level, u64 slice, u64 layers)
+{
+    if (packed == ~0ull) return 1;
+    u64 fm = packed & 0xffffull;
+    u64 nm = (packed >> 16) & 0xffffull;
+    u64 fs = (packed >> 32) & 0xffffull;
+    u64 ns = (packed >> 48) & 0xffffull;
+    return level >= fm && level < fm + nm && slice >= fs && slice + layers <= fs + ns;
+}
+
+static int mtl4_passes_compatible(const u64 *a, const u64 *b)
+{
+    for (int q = 0; q < 8; q++) {
+        if (a[5 * q] != b[5 * q] || a[5 * q + 1] != b[5 * q + 1]) return 0;
+        if (b[5 * q] && (b[5 * q + 2] & 0xff) % 3 == 1) return 0;
+    }
+    if (a[40] != b[40] || a[41] != b[41] || a[44] != b[44] || a[45] != b[45]) return 0;
+    if (a[48] != b[48] || a[49] != b[49] || a[50] != b[50] || a[51] != b[51]) return 0;
+    if (b[40] && (b[42] & 0xff) % 3 == 1) return 0;
+    if (b[44] && (b[46] & 0xff) % 3 == 1) return 0;
+    return 1;
+}
+
+static int mtl4_barrier_allows_pass_merge(u64 l, const u64 *bo)
+{
+    if (l != 2) return 0;
+    u64 bf = bo[0];
+    return !(bf & (1ULL << 9)) && !((bf & 8ULL) && (bf & 128ULL));
+}
+
+static int mtl4_clamp_scan_skippable(const u64 *w, u64 si, u64 sl, u64 skind, int compute_lookahead)
+{
+    if (skind == K_DISPATCH) return 1;
+    if (!compute_lookahead) return 0;
+    if (skind == K_DISCARD) return 1;
+    if (skind == K_BARRIER && sl == 2) {
+        u64 bf = w[si + 1];
+        return !(bf & (1ULL << 9)) && (!(bf & 16ULL) || !(bf & (1ULL << 8)));
+    }
+    return 0;
+}
+
+static uint32_t mtl4_lookahead_pass_store(const u64 *o, const u64 *w, u64 from_after_endpass, u64 words)
+{
+    struct {
+        void *root;
+        u64 level;
+        u64 slice;
+        u64 layers;
+        u64 aspect;
+    } att[10];
+    u64 layers = o[51] > 1 ? o[51] : 1;
+    uint32_t live_mask = 0, dc_mask = 0;
+    for (int i = 0; i < 8; i++) {
+        const u64 *c = o + 5 * i;
+        if (!c[0] || ((c[2] >> 8) & 0xff) % 2 != 0) continue;
+        __unsafe_unretained id<MTLTexture> t = OBJ(c[0]);
+        u64 lvl = c[1] & 0xffffull, slc = (c[1] >> 16) & 0xffffull;
+        mtl4_canon_tex(t, lvl, slc, &att[i].root, &att[i].level, &att[i].slice);
+        att[i].layers = layers;
+        att[i].aspect = 1;
+        live_mask |= (1u << i);
+    }
+    if (o[40] && ((o[42] >> 8) & 0xff) % 2 == 0) {
+        __unsafe_unretained id<MTLTexture> t = OBJ(o[40]);
+        mtl4_canon_tex(t, o[41] & 0xffffull, (o[41] >> 16) & 0xffffull, &att[8].root, &att[8].level, &att[8].slice);
+        att[8].layers = layers;
+        att[8].aspect = 2;
+        live_mask |= (1u << 8);
+    }
+    if (o[44] && ((o[46] >> 8) & 0xff) % 2 == 0) {
+        __unsafe_unretained id<MTLTexture> t = OBJ(o[44]);
+        mtl4_canon_tex(t, o[45] & 0xffffull, (o[45] >> 16) & 0xffffull, &att[9].root, &att[9].level, &att[9].slice);
+        att[9].layers = layers;
+        att[9].aspect = 4;
+        live_mask |= (1u << 9);
+    }
+    if (!live_mask) return 0;
+
+    u64 steps = 0;
+    for (u64 i = from_after_endpass; i < words && live_mask && steps < 64; steps++) {
+        u64 h = w[i], k = h & 0xffffull, l = (h >> 16) & 0xffffull;
+        if (!l || l > words - i) break;
+        const u64 *co = w + i + 1;
+        if (k == K_END_PASS || k == K_BARRIER || k == K_COPY || k == K_FILL
+            || k == K_BUILD_BOTTOM || k == K_BUILD_TOP || k == K_RT_COPY
+            || k == K_RT_SIZE || k == K_RT_DECODE || k == K_RT_POSITIONS) {
+            i += l;
+            continue;
+        }
+        if (k == K_DISCARD && l == 4) {
+            if (co[0]) {
+                __unsafe_unretained id<MTLTexture> dt = OBJ(co[0]);
+                void *droot = NULL; u64 dlvl = 0, dslc = 0;
+                mtl4_canon_tex(dt, 0, 0, &droot, &dlvl, &dslc);
+                for (int b = 0; b < 10; b++) {
+                    if (!(live_mask & (1u << b))) continue;
+                    if (att[b].root == droot && (co[2] & att[b].aspect)
+                        && mtl4_discard_covers(co[1], att[b].level, att[b].slice, att[b].layers)) {
+                        dc_mask |= (1u << b);
+                        live_mask &= ~(1u << b);
+                    }
+                }
+            }
+            i += l;
+            continue;
+        }
+        if (k == K_PASS && l == 53) {
+            const u64 *o2 = co;
+            u64 layers2 = o2[51] > 1 ? o2[51] : 1;
+            for (int b = 0; b < 10; b++) {
+                if (!(live_mask & (1u << b))) continue;
+                int lo = (b < 8) ? 0 : b;
+                int hi = (b < 8) ? 8 : (b + 1);
+                for (int j = lo; j < hi; j++) {
+                    const u64 *a2 = (j < 8) ? (o2 + 5 * j) : (j == 8 ? (o2 + 40) : (o2 + 44));
+                    if (!a2[0]) continue;
+                    __unsafe_unretained id<MTLTexture> t2 = OBJ(a2[0]);
+                    void *r2 = NULL; u64 l2 = 0, s2 = 0;
+                    mtl4_canon_tex(t2, a2[1] & 0xffffull, (a2[1] >> 16) & 0xffffull, &r2, &l2, &s2);
+                    if (r2 == att[b].root && l2 == att[b].level
+                        && s2 < att[b].slice + att[b].layers && att[b].slice < s2 + layers2) {
+                        if (s2 <= att[b].slice && s2 + layers2 >= att[b].slice + att[b].layers) {
+                            u64 load2 = (a2[2] & 0xffull) % 3;
+                            if (load2 == 1 || load2 == 2) dc_mask |= (1u << b);
+                        }
+                        live_mask &= ~(1u << b);
+                        break;
+                    }
+                }
+            }
+            int has_draw = 0;
+            u64 j = i + l;
+            while (j < words) {
+                u64 jh = w[j], jk = jh & 0xffffull, jl = (jh >> 16) & 0xffffull;
+                if (!jl || jl > words - j) { has_draw = 1; break; }
+                if (jk == K_END_PASS) { j += jl; break; }
+                if (jk == K_PASS) { has_draw = 1; break; }
+                if (jk == K_DRAW || jk == K_DRAW_INDEXED || jk == K_DRAW_MESH || jk == K_DRAW_GEOMETRY
+                    || jk == K_INDIRECT || jk == K_CLEAR_RECT) {
+                    has_draw = 1;
+                }
+                j += jl;
+            }
+            if (has_draw) break;
+            i = j;
+            continue;
+        }
+        break;
+    }
+    return dc_mask;
+}
+
+static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
+    const u64 *o, BOOL reopen_load, BOOL will_split,
+    const u64 *store_src, uint32_t dc_mask, int profile_cpu) API_AVAILABLE(macos(26.0))
+{
+    if (!store_src) store_src = o;
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     static const MTLLoadAction loads[3] = { MTLLoadActionLoad, MTLLoadActionClear, MTLLoadActionDontCare };
     static const MTLStoreAction stores[2] = { MTLStoreActionStore, MTLStoreActionDontCare };
@@ -78,7 +245,10 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
         if (ct.textureType == MTLTextureType3D) d.depthPlane = (c[1] >> 16) & 0xffff;
         else d.slice = (c[1] >> 16) & 0xffff;
         d.loadAction = reopen_load ? MTLLoadActionLoad : loads[(c[2] & 0xff) % 3];
-        d.storeAction = will_split ? MTLStoreActionStore : stores[((c[2] >> 8) & 0xff) % 2];
+        MTLStoreAction sa = will_split ? MTLStoreActionStore
+            : ((dc_mask & (1u << i)) ? MTLStoreActionDontCare : stores[((store_src[5 * i + 2] >> 8) & 0xff) % 2]);
+        d.storeAction = sa;
+        if (profile_cpu && sa == MTLStoreActionDontCare) atomic_fetch_add(&tbdr_dc_color, 1);
         d.clearColor = MTLClearColorMake(as_float(c[3]), as_float(c[3] >> 32),
                                          as_float(c[4]), as_float(c[4] >> 32));
     }
@@ -89,7 +259,10 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
         da.level = dp[1] & 0xffff;
         da.slice = (dp[1] >> 16) & 0xffff;
         da.loadAction = reopen_load ? MTLLoadActionLoad : loads[(dp[2] & 0xff) % 3];
-        da.storeAction = will_split ? MTLStoreActionStore : stores[((dp[2] >> 8) & 0xff) % 2];
+        MTLStoreAction sa = will_split ? MTLStoreActionStore
+            : ((dc_mask & (1u << 8)) ? MTLStoreActionDontCare : stores[((store_src[42] >> 8) & 0xff) % 2]);
+        da.storeAction = sa;
+        if (profile_cpu && sa == MTLStoreActionDontCare) atomic_fetch_add(&tbdr_dc_depth, 1);
         double cd = as_float(dp[3]);
         if (da.loadAction == MTLLoadActionClear
             && da.texture.pixelFormat == MTLPixelFormatDepth16Unorm
@@ -100,13 +273,16 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
         da.clearDepth = cd;
     }
     if (st[0]) {
-        __unsafe_unretained MTLRenderPassStencilAttachmentDescriptor *sa = pass.stencilAttachment;
-        sa.texture = OBJ(st[0]);
-        sa.level = st[1] & 0xffff;
-        sa.slice = (st[1] >> 16) & 0xffff;
-        sa.loadAction = reopen_load ? MTLLoadActionLoad : loads[(st[2] & 0xff) % 3];
-        sa.storeAction = will_split ? MTLStoreActionStore : stores[((st[2] >> 8) & 0xff) % 2];
-        sa.clearStencil = (uint32_t)st[3];
+        __unsafe_unretained MTLRenderPassStencilAttachmentDescriptor *sa_d = pass.stencilAttachment;
+        sa_d.texture = OBJ(st[0]);
+        sa_d.level = st[1] & 0xffff;
+        sa_d.slice = (st[1] >> 16) & 0xffff;
+        sa_d.loadAction = reopen_load ? MTLLoadActionLoad : loads[(st[2] & 0xff) % 3];
+        MTLStoreAction sa = will_split ? MTLStoreActionStore
+            : ((dc_mask & (1u << 9)) ? MTLStoreActionDontCare : stores[((store_src[46] >> 8) & 0xff) % 2]);
+        sa_d.storeAction = sa;
+        if (profile_cpu && sa == MTLStoreActionDontCare) atomic_fetch_add(&tbdr_dc_depth, 1);
+        sa_d.clearStencil = (uint32_t)st[3];
     }
     pass.renderTargetWidth = (NSUInteger)o[48];
     pass.renderTargetHeight = (NSUInteger)o[49];
@@ -205,6 +381,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int rt_overlap = rt_overlap_on();
         const int blit_coal = mtl4_blit_coalesce_mode();
         const int tbdr_pipe = mtl4_tbdr_pipe_on();
+        const int tbdr_dontcare = mtl4_tbdr_dontcare_on();
+        const int pass_merge = mtl4_pass_merge_on();
+        const int compute_lookahead = mtl4_compute_lookahead_on();
         const int mesh_war = mtl4_mesh_war_mode();
         const int rt_split = mtl4_rt_split_n();
         const int clamp_barrier = mtl4_clamp_barrier_on();
@@ -453,7 +632,11 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         int fg_pipe_rev_z = -1, fg_draw_rev_z = -1;
         const u64 *cur_begin = NULL, *prev_begin = NULL;
         const u64 *depth_gather = NULL;
-        int adj = 0;
+        int adj = 0, adj_bar = 0;
+        u64 merged_passes_remaining = 0;
+        int in_merged_gap = 0;
+        const u64 *merged_final_o = NULL;
+        uint32_t merged_final_dc = 0;
         struct rt_write_run rt_run = {0};
         u64 indirect_seen = 0;
         int ok = 1;
@@ -506,6 +689,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             gt_n++; gt_cur = NULL; \
         } \
         render_dirty = 0; rect_expanded_next = 0; r_draws = 0; pass_w = 0; pass_h = 0; \
+        merged_passes_remaining = 0; in_merged_gap = 0; merged_final_o = NULL; merged_final_dc = 0; \
         cur_begin = NULL; M4_RESET_R(); \
     } \
 } while (0)
@@ -721,8 +905,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             const u64 *o = w + at + 1;
             if (kind != K_RT_DECODE && kind != K_RT_POSITIONS) rt_run.buffer = 0;
             if (kind != K_PASS && kind != K_END_PASS) {
-                if (adj && kind == K_BARRIER && profile_cpu) atomic_fetch_add(&bp_bar, 1);
-                adj = 0;
+                if (adj && kind == K_BARRIER) {
+                    if (!adj_bar && profile_cpu) atomic_fetch_add(&bp_bar, 1);
+                    adj_bar = 1;
+                } else {
+                    adj = 0;
+                    adj_bar = 0;
+                }
             }
             if (gt_cur && r4
                 && (kind == K_DRAW || kind == K_DRAW_INDEXED || kind == K_DRAW_MESH || kind == K_DRAW_GEOMETRY))
@@ -822,6 +1011,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_BARRIER: {
                 if (len != 1 && len != 2) { ok = 0; break; }
+                if (in_merged_gap) {
+                    if (mtl4_barrier_allows_pass_merge(len, o)) break;
+                    in_merged_gap = 0;
+                    merged_passes_remaining = 0;
+                    M4_END_R4();
+                }
                 u64 bflags = (len == 2) ? o[0] : (0x0fULL | (0x0fULL << 4) | (1ULL << 8));
                 int vis_alias = (bflags & (1ULL << 9)) ? 1 : 0;
                 if (vis_alias) {
@@ -908,7 +1103,11 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 gt_n++; gt_cur = NULL;
                             }
                             BOOL more_splits = mtl4_pass_has_inpass_split(w, peek, a->words) ? YES : NO;
-                            MTL4RenderPassDescriptor *reopen = mtl4_make_render_pass_desc(saved_begin, YES, more_splits);
+                            MTL4RenderPassDescriptor *reopen = mtl4_make_render_pass_desc(
+                                saved_begin, YES, more_splits,
+                                merged_final_o ? merged_final_o : saved_begin,
+                                more_splits ? 0 : merged_final_dc,
+                                (!more_splits && profile_cpu) ? 1 : 0);
                             if (gt4_heap && gt_n < GT_MAX) {
                                 [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n)];
                                 gt_cur = &gt_rec[gt_n]; memset(gt_cur, 0, sizeof(*gt_cur)); M4_GT_PRE();
@@ -1135,15 +1334,21 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     } else if (clamped_at && clamped_at[k]) {
                         off = clamped_at[k];
                     } else if (scratch && clamped_at) {
-                        u64 n_jobs = 0;
+                        u64 n_jobs = 0, crossed_merged = 0;
+                        int crossed_bar = 0;
                         for (u64 si = at, sk = k; si < a->words;) {
                             u64 sh = w[si], sl = (sh >> 16) & 0xffff, skind = sh & 0xffff;
                             if (sl == 0) break;
                             if (skind == K_INDIRECT && sl == 17 && w[si + 1] == 2) {
                                 int sdirect = direct_dispatch(w + si + 1, direct_ind_c);
-                                if (!clamped_at[sk] && w[si + 5] && w[si + 2] && !sdirect) n_jobs++;
+                                if (!clamped_at[sk] && w[si + 5] && w[si + 2] && !sdirect) {
+                                    n_jobs++;
+                                    if (crossed_bar) crossed_merged++;
+                                }
                                 sk++;
-                            } else if (skind != K_DISPATCH) {
+                            } else if (skind == K_BARRIER && mtl4_clamp_scan_skippable(w, si, sl, skind, compute_lookahead)) {
+                                crossed_bar = 1;
+                            } else if (!mtl4_clamp_scan_skippable(w, si, sl, skind, compute_lookahead)) {
                                 break;
                             }
                             si += sl;
@@ -1179,17 +1384,22 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                         clamped_at[sk] = out_off;
                                     }
                                     sk++;
-                                } else if (skind != K_DISPATCH) {
+                                } else if (!mtl4_clamp_scan_skippable(w, si, sl, skind, compute_lookahead)) {
                                     break;
                                 }
                                 si += sl;
                             }
                             if (compute_dirty) {
-                                [ce4 barrierAfterEncoderStages:MTLStageDispatch
-                                           beforeEncoderStages:MTLStageDispatch
-                                             visibilityOptions:MTL4VisibilityOptionDevice];
-                                compute_dirty = 0;
+                                if (!compute_lookahead) {
+                                    [ce4 barrierAfterEncoderStages:MTLStageDispatch
+                                               beforeEncoderStages:MTLStageDispatch
+                                                 visibilityOptions:MTL4VisibilityOptionDevice];
+                                    compute_dirty = 0;
+                                } else if (profile_cpu) {
+                                    atomic_fetch_add(&tbdr_preclamp_skipped, 1);
+                                }
                             }
+                            if (profile_cpu && crossed_merged) atomic_fetch_add(&tbdr_clamp_merged, crossed_merged);
                             mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
                             if (profile_cpu) atomic_fetch_add(&ind_clamp_batches, 1);
                             if (clamp_barrier) {
@@ -1198,6 +1408,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                 [ce4 barrierAfterEncoderStages:MTLStageDispatch
                                            beforeEncoderStages:MTLStageDispatch
                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                compute_dirty = 0;
                                 M4_RESET_C();
                             } else {
                                 // End and restart compute encoder so the indirect command processor
@@ -1350,12 +1561,33 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_PASS: {
                 if (len != 53) { ok = 0; break; }
+                if (in_merged_gap && r4) {
+                    in_merged_gap = 0;
+                    merged_passes_remaining--;
+                    cur_begin = o;
+                    if (profile_cpu) {
+                        atomic_fetch_add(&bp_passes, 1);
+                        atomic_fetch_add(&tbdr_pass_merged, 1);
+                    }
+                    break;
+                }
                 if (profile_cpu) {
                     atomic_fetch_add(&bp_passes, 1);
                     if (prev_begin && adj) {
-                        atomic_fetch_add(&bp_pairs, 1);
-                        if (prev_begin[0] == o[0] && prev_begin[40] == o[40]) atomic_fetch_add(&bp_same, 1);
+                        if (!adj_bar) atomic_fetch_add(&bp_pairs, 1);
+                        int same = 1, clear = 0;
+                        for (int q = 0; q < 8; q++) {
+                            if (o[5 * q] != prev_begin[5 * q] || o[5 * q + 1] != prev_begin[5 * q + 1]) same = 0;
+                            if (o[5 * q] && (o[5 * q + 2] & 0xff) % 3 == 1) clear = 1;
+                        }
+                        if (o[40] != prev_begin[40] || o[41] != prev_begin[41] || o[44] != prev_begin[44] || o[45] != prev_begin[45]) same = 0;
+                        if (o[48] != prev_begin[48] || o[49] != prev_begin[49] || o[50] != prev_begin[50] || o[51] != prev_begin[51]) same = 0;
+                        if (o[40] && (o[42] & 0xff) % 3 == 1) clear = 1;
+                        if (o[44] && (o[46] & 0xff) % 3 == 1) clear = 1;
+                        if (same && !adj_bar) { atomic_fetch_add(&bp_same, 1); if (!clear) atomic_fetch_add(&bp_merge, 1); }
+                        if (same && adj_bar) { atomic_fetch_add(&bp_bar_same, 1); if (!clear) atomic_fetch_add(&bp_bar_merge, 1); }
                     }
+                    adj = 0; adj_bar = 0;
                 }
                 // Optional FG single-plane UI split / projection composite snapshot (before pass writes composite).
                 if (fg_ui_split_enabled && mfx_fg_enabled
@@ -1602,10 +1834,14 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         M4_PREP_DISPATCH();
                         if (!ok) break;
                         if (compute_dirty) {
-                            [ce4 barrierAfterEncoderStages:MTLStageDispatch
-                                       beforeEncoderStages:MTLStageDispatch
-                                         visibilityOptions:MTL4VisibilityOptionDevice];
-                            compute_dirty = 0;
+                            if (!compute_lookahead) {
+                                [ce4 barrierAfterEncoderStages:MTLStageDispatch
+                                           beforeEncoderStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice];
+                                compute_dirty = 0;
+                            } else if (profile_cpu) {
+                                atomic_fetch_add(&tbdr_preclamp_skipped, 1);
+                            }
                         }
                         mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
                         ce4_stages_dirty |= MTLStageDispatch;
@@ -1704,7 +1940,83 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 M4_END_CE4();
                 BOOL will_split = mtl4_pass_has_inpass_split(w, at + len, a->words) ? YES : NO;
-                MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split);
+                // Find Pass 1's end (and indirect count) for pass-merge and DontCare lookahead.
+                u64 pass1_after_end = a->words;
+                u64 scan_ind = indirect_seen;
+                for (u64 pi = at + len; pi < a->words;) {
+                    u64 ph = w[pi], pk = ph & 0xffffull, pl = (ph >> 16) & 0xffffull;
+                    if (!pl || pl > a->words - pi) break;
+                    if (pk == K_END_PASS) { pass1_after_end = pi + pl; break; }
+                    if (pk == K_PASS) { pass1_after_end = pi; break; }
+                    if (pk == K_INDIRECT && pl == 17) scan_ind++;
+                    pi += pl;
+                }
+                u64 chain_extra = 0, last_after_end = pass1_after_end;
+                const u64 *last_pass_o = o;
+                if (pass_merge && !gt_split && !will_split && pass1_after_end < a->words) {
+                    u64 cur_pos = pass1_after_end;
+                    while (cur_pos < a->words) {
+                        u64 tmp_pos = cur_pos;
+                        while (tmp_pos < a->words && (w[tmp_pos] & 0xffffull) == K_BARRIER) {
+                            u64 bh = w[tmp_pos], bl = (bh >> 16) & 0xffffull;
+                            if (!bl || bl > a->words - tmp_pos || !mtl4_barrier_allows_pass_merge(bl, w + tmp_pos + 1)) {
+                                tmp_pos = a->words;
+                                break;
+                            }
+                            tmp_pos += bl;
+                        }
+                        if (tmp_pos >= a->words) break;
+                        u64 nh = w[tmp_pos], nk = nh & 0xffffull, nl = (nh >> 16) & 0xffffull;
+                        if (nk != K_PASS || nl != 53 || tmp_pos + nl > a->words) break;
+                        const u64 *o2 = w + tmp_pos + 1;
+                        if (!mtl4_passes_compatible(o, o2)) break;
+                        // Never absorb a pass that needs FG pre-pass snapshots.
+                        if (fg_ui_split_enabled && mfx_fg_enabled
+                            && (atomic_load_explicit(&fg_snap_valid, memory_order_acquire)
+                                || atomic_load_explicit(&fg_pass_ready, memory_order_acquire))) {
+                            u64 cph2 = fg_composite_pipeline(o2, w, tmp_pos + nl, a->words);
+                            if (cph2 && objc_getAssociatedObject(OBJ(cph2), &fg_composite_tag) && o2[0]) break;
+                        }
+                        if (fg_project_enabled && fg_scene_pass(o2, w, tmp_pos + nl, a->words)) {
+                            fg_scene_layer = nil;
+                            break;
+                        }
+                        {
+                            struct fg_pass_targets *ow2 = NULL;
+                            if (fg_pass_will_overwrite(o2, &ow2) && ow2) break;
+                        }
+                        // Reject merging o2 if it contains any rect expansion or unclamped/compute indirect.
+                        int body_ok = 1;
+                        u64 o2_after = a->words, o2_ind = scan_ind;
+                        for (u64 pi = tmp_pos + nl; pi < a->words;) {
+                            u64 ph = w[pi], pk = ph & 0xffffull, pl = (ph >> 16) & 0xffffull;
+                            if (!pl || pl > a->words - pi) { body_ok = 0; break; }
+                            if (pk == K_END_PASS) { o2_after = pi + pl; break; }
+                            if (pk == K_PASS) { o2_after = pi; break; }
+                            if (pk == K_EXPAND_RECTS_INDIRECT) { body_ok = 0; break; }
+                            if (pk == K_INDIRECT && pl == 17) {
+                                if (w[pi + 1] == 2 || !clamped_at || !clamped_at[o2_ind]) { body_ok = 0; break; }
+                                o2_ind++;
+                            }
+                            pi += pl;
+                        }
+                        if (!body_ok) break;
+                        if (mtl4_pass_has_inpass_split(w, tmp_pos + nl, a->words)) break;
+                        chain_extra++;
+                        last_pass_o = o2;
+                        last_after_end = o2_after;
+                        scan_ind = o2_ind;
+                        cur_pos = o2_after;
+                    }
+                }
+                uint32_t dc_mask = (tbdr_dontcare && !will_split && last_after_end <= a->words)
+                    ? mtl4_lookahead_pass_store(last_pass_o, w, last_after_end, a->words)
+                    : 0;
+                MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split, last_pass_o, dc_mask, profile_cpu);
+                merged_passes_remaining = chain_extra;
+                in_merged_gap = 0;
+                merged_final_o = last_pass_o;
+                merged_final_dc = dc_mask;
                 if (gt4_heap && gt_n < GT_MAX) {
                     [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n)];
                     gt_cur = &gt_rec[gt_n]; memset(gt_cur, 0, sizeof(*gt_cur)); M4_GT_PRE();
@@ -1738,7 +2050,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 cur_begin = o;
                 r_draws = 0;
                 if (fg_pass_capture_enabled() && !fg_temporal_seen) {
-                    fg_pass_desc = will_split ? mtl4_make_render_pass_desc(o, NO, NO) : rpd4;
+                    fg_pass_desc = will_split ? mtl4_make_render_pass_desc(o, NO, NO, last_pass_o, dc_mask, 0) : rpd4;
                     fg_pass_w = (NSUInteger)o[48];
                     fg_pass_h = (NSUInteger)o[49];
                     fg_pass_arr = o[51] > 1 ? (NSUInteger)o[51] : 1;
@@ -1748,7 +2060,11 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 break;
             }
             case K_END_PASS:
-                if (cur_begin) { prev_begin = cur_begin; adj = 1; }
+                if (r4 && merged_passes_remaining > 0) {
+                    in_merged_gap = 1;
+                    break;
+                }
+                if (cur_begin) { prev_begin = cur_begin; adj = 1; adj_bar = 0; }
                 M4_END_R4();
                 break;
             case K_RENDER_PIPELINE:
@@ -2643,6 +2959,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 compute_dirty = 1;
                 break;
             }
+            case K_DISCARD:
+                if (len != 4) { ok = 0; break; }
+                break;
             case K_WIRE_RESOLVE: {
                 // HAYT_WIRE_OVERLAY (wire-overlay.h): darkens the upscaled output by the wire coverage.
                 if (len != 12) { ok = 0; break; }
