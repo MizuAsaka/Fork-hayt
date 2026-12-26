@@ -177,7 +177,7 @@ impl Heap {
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
         let step = u64::from(increment(self.desc.kind)?);
         let at = handle.checked_sub(self.start)?;
-        let index = at / step;
+        let index = if step == 32 { at >> 5 } else { at / step };
         (index < u64::from(self.desc.count)).then_some(index as u32)
     }
 

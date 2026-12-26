@@ -91,6 +91,36 @@ pub fn fast_exp2f_core(x: f32) -> Option<f32> {
     Some((poly * scale) as f32)
 }
 
+/// Bit-exact IEEE-754 `floorf` using pure SSE2 (`cvttss2si`/`cvtsi2ss`),
+/// avoiding `ucrtbase!floorf` calls under Mast.
+#[inline]
+pub fn fast_floorf_core(x: f32) -> f32 {
+    if x == 0.0 {
+        return x; // preserves +0.0 and -0.0
+    }
+    if x.abs() < 8_388_608.0 {
+        let t = (x as i32) as f32;
+        return if x < t { t - 1.0 } else { t };
+    }
+    // NaN (quieten via x + x), ±inf, or |x| >= 2^23 (already integral).
+    if x.is_nan() { x + x } else { x }
+}
+
+/// Bit-exact IEEE-754 `ceilf` using pure SSE2 (`cvttss2si`/`cvtsi2ss`),
+/// avoiding `ucrtbase!ceilf` calls under Mast.
+#[inline]
+pub fn fast_ceilf_core(x: f32) -> f32 {
+    if x == 0.0 {
+        return x;
+    }
+    if x.abs() < 8_388_608.0 {
+        let t = (x as i32) as f32;
+        let r = if x > t { t + 1.0 } else { t };
+        return if r == 0.0 { 0.0f32.copysign(x) } else { r };
+    }
+    if x.is_nan() { x + x } else { x }
+}
+
 pub const WALK_DETILE: u32 = 0;
 pub const WALK_DETILE_ROWS: u32 = 1;
 pub const WALK_DETILE_ROWS_BAND: u32 = 2;
@@ -415,6 +445,7 @@ mod imp {
     /// Raw `hayt_native_call` pointer for lock-free/re-entrancy-safe CRT fast paths.
     static FAST_MEM_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static REAL_EXP2F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_FMODF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// `HAYT_MAST_CRT` mode:
     /// - `0`: disabled
@@ -539,7 +570,7 @@ mod imp {
         use core::arch::x86_64::{_mm_loadu_si128, _mm_storeu_si128};
         let d_addr = dst as usize;
         let s_addr = src as usize;
-        if d_addr <= s_addr || d_addr >= s_addr.wrapping_add(n) {
+        if d_addr.wrapping_sub(s_addr) >= n {
             unsafe { copy_forward_sse2(dst, src, n) };
         } else {
             let mut rem = n;
@@ -616,19 +647,30 @@ mod imp {
         }
     }
 
-    /// Zero-ERMS overlap-safe `memcpy` for `hayt-rt.exe`'s own IAT: dispatches
-    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMMOVE` when enabled,
-    /// otherwise runs overlap-safe SSE2 / volatile ops.
-    ///
-    /// # Safety
-    /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
     #[cfg(target_arch = "x86_64")]
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn fast_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-        if n == 0 || dst == src as *mut u8 {
+    #[cold]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memcpy_native(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let f: NativeCall = unsafe { std::mem::transmute(raw) };
+            let mut args = MemCopyArgs {
+                dst: dst as u64,
+                src: src as u64,
+                len: n as u64,
+            };
+            unsafe { f(OP_MEMMOVE, (&raw mut args).cast()) };
             return dst;
         }
-        if n >= FAST_MEM_NATIVE_THRESHOLD {
+        unsafe { copy_overlap_safe_sse2(dst, src, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[cold]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memcpy_guest_native(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3 {
             let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
             if raw != 0 {
                 let f: NativeCall = unsafe { std::mem::transmute(raw) };
@@ -640,6 +682,65 @@ mod imp {
                 unsafe { f(OP_MEMMOVE, (&raw mut args).cast()) };
                 return dst;
             }
+        }
+        unsafe { copy_overlap_safe_sse2(dst, src, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[cold]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memset_native(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let f: NativeCall = unsafe { std::mem::transmute(raw) };
+            let mut args = MemSetArgs {
+                dst: dst as u64,
+                val: (c as u8) as u64,
+                len: n as u64,
+            };
+            unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
+            return dst;
+        }
+        unsafe { set_sse2(dst, c as u8, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[cold]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memset_guest_native(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        if CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3 {
+            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
+            if raw != 0 {
+                let f: NativeCall = unsafe { std::mem::transmute(raw) };
+                let mut args = MemSetArgs {
+                    dst: dst as u64,
+                    val: (c as u8) as u64,
+                    len: n as u64,
+                };
+                unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
+                return dst;
+            }
+        }
+        unsafe { set_sse2(dst, c as u8, n) };
+        dst
+    }
+
+    /// Zero-ERMS overlap-safe `memcpy` for `hayt-rt.exe`'s own IAT: dispatches
+    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMMOVE` when enabled,
+    /// otherwise runs leaf overlap-safe SSE2 / volatile ops with no stack frame.
+    ///
+    /// # Safety
+    /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn fast_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if n == 0 || dst == src as *mut u8 {
+            return dst;
+        }
+        if n >= FAST_MEM_NATIVE_THRESHOLD {
+            return unsafe { fast_memcpy_native(dst, src, n) };
         }
         unsafe { copy_overlap_safe_sse2(dst, src, n) };
         dst
@@ -667,20 +768,8 @@ mod imp {
         if n == 0 || dst == src as *mut u8 {
             return dst;
         }
-        if n >= FAST_MEM_NATIVE_THRESHOLD
-            && CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3
-        {
-            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
-            if raw != 0 {
-                let f: NativeCall = unsafe { std::mem::transmute(raw) };
-                let mut args = MemCopyArgs {
-                    dst: dst as u64,
-                    src: src as u64,
-                    len: n as u64,
-                };
-                unsafe { f(OP_MEMMOVE, (&raw mut args).cast()) };
-                return dst;
-            }
+        if n >= FAST_MEM_NATIVE_THRESHOLD {
+            return unsafe { fast_memcpy_guest_native(dst, src, n) };
         }
         unsafe { copy_overlap_safe_sse2(dst, src, n) };
         dst
@@ -698,7 +787,7 @@ mod imp {
 
     /// Zero-ERMS `memset` for `hayt-rt.exe`'s own IAT: dispatches
     /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMSET` when enabled,
-    /// otherwise runs explicit SSE2 / volatile ops.
+    /// otherwise runs leaf explicit SSE2 / volatile ops with no stack frame.
     ///
     /// # Safety
     /// Same contract as C `memset`.
@@ -706,17 +795,7 @@ mod imp {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
         if n >= FAST_MEM_NATIVE_THRESHOLD {
-            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
-            if raw != 0 {
-                let f: NativeCall = unsafe { std::mem::transmute(raw) };
-                let mut args = MemSetArgs {
-                    dst: dst as u64,
-                    val: (c as u8) as u64,
-                    len: n as u64,
-                };
-                unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
-                return dst;
-            }
+            return unsafe { fast_memset_native(dst, c, n) };
         }
         unsafe { set_sse2(dst, c as u8, n) };
         dst
@@ -731,20 +810,8 @@ mod imp {
     #[cfg(target_arch = "x86_64")]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memset_guest(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
-        if n >= FAST_MEM_NATIVE_THRESHOLD
-            && CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3
-        {
-            let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
-            if raw != 0 {
-                let f: NativeCall = unsafe { std::mem::transmute(raw) };
-                let mut args = MemSetArgs {
-                    dst: dst as u64,
-                    val: (c as u8) as u64,
-                    len: n as u64,
-                };
-                unsafe { f(OP_MEMSET, (&raw mut args).cast()) };
-                return dst;
-            }
+        if n >= FAST_MEM_NATIVE_THRESHOLD {
+            return unsafe { fast_memset_guest_native(dst, c, n) };
         }
         unsafe { set_sse2(dst, c as u8, n) };
         dst
@@ -764,6 +831,29 @@ mod imp {
     }
 
     #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_fmodf_hook(x: f32, y: f32) -> f32 {
+        if let Some(r) = fast_fmodf_core(x, y) {
+            return r;
+        }
+        let raw = REAL_FMODF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x % y
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_floorf_hook(x: f32) -> f32 {
+        fast_floorf_core(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_ceilf_hook(x: f32) -> f32 {
+        fast_ceilf_core(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
     unsafe extern "system" {
         fn VirtualProtect(
             lpaddress: *const c_void,
@@ -774,7 +864,8 @@ mod imp {
     }
 
     /// Walks the current executable's PE64 IAT and redirects CRT `memcpy`,
-    /// `memmove`, `memset`, and `exp2f` imports to zero-ERMS / native ARM64 fast paths.
+    /// `memmove`, `memset`, `exp2f`, `fmodf`, `floorf`, and `ceilf` imports
+    /// to zero-ERMS / native ARM64 / pure-SSE2 fast paths.
     #[cfg(target_arch = "x86_64")]
     pub fn install_crt_iat_hooks() -> usize {
         if !crt_accel_enabled() {
@@ -845,6 +936,18 @@ mod imp {
                                     );
                                     hayt_exp2f_hook as *const () as usize
                                 }
+                                b"fmodf" => {
+                                    let old_fn = (slot as *const usize).read_unaligned();
+                                    let _ = REAL_FMODF.compare_exchange(
+                                        0,
+                                        old_fn,
+                                        std::sync::atomic::Ordering::Release,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                    hayt_fmodf_hook as *const () as usize
+                                }
+                                b"floorf" => hayt_floorf_hook as *const () as usize,
+                                b"ceilf" => hayt_ceilf_hook as *const () as usize,
                                 _ => 0,
                             };
                             if replacement != 0 {
@@ -1031,6 +1134,56 @@ mod tests {
         assert_eq!(fast_exp2f_core(127.1), None);
         assert_eq!(fast_exp2f_core(f32::NAN), None);
         assert_eq!(fast_exp2f_core(f32::INFINITY), None);
+    }
+
+    #[test]
+    fn fast_floorf_core_bit_exact() {
+        let specials: [f32; 22] = [
+            0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::MIN_POSITIVE, -f32::MIN_POSITIVE,
+            1e-40, -1e-40, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0, 8_388_607.5, -8_388_607.5,
+            8_388_608.0, -8_388_608.0, 16_777_216.0, -16_777_216.0, f32::MAX, f32::MIN,
+        ];
+        for &x in &specials {
+            assert_eq!(
+                fast_floorf_core(x).to_bits(),
+                x.floor().to_bits(),
+                "floorf({x:?})"
+            );
+        }
+        assert!(fast_floorf_core(f32::NAN).is_nan());
+        for i in -50_000..=50_000i32 {
+            let x = (i as f32) * 0.02;
+            assert_eq!(
+                fast_floorf_core(x).to_bits(),
+                x.floor().to_bits(),
+                "floorf({x})"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_ceilf_core_bit_exact() {
+        let specials: [f32; 22] = [
+            0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::MIN_POSITIVE, -f32::MIN_POSITIVE,
+            1e-40, -1e-40, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0, 8_388_607.5, -8_388_607.5,
+            8_388_608.0, -8_388_608.0, 16_777_216.0, -16_777_216.0, f32::MAX, f32::MIN,
+        ];
+        for &x in &specials {
+            assert_eq!(
+                fast_ceilf_core(x).to_bits(),
+                x.ceil().to_bits(),
+                "ceilf({x:?})"
+            );
+        }
+        assert!(fast_ceilf_core(f32::NAN).is_nan());
+        for i in -50_000..=50_000i32 {
+            let x = (i as f32) * 0.02;
+            assert_eq!(
+                fast_ceilf_core(x).to_bits(),
+                x.ceil().to_bits(),
+                "ceilf({x})"
+            );
+        }
     }
 
     /// Mirrors `copy_overlap_safe_sse2` (64-byte unrolled forward, 16-byte forward,

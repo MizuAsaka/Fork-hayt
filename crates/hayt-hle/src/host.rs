@@ -116,6 +116,8 @@ impl HostPolicy {
                             );
                             return Some(imp::mast_title_exp2f as *const () as usize);
                         }
+                        "floorf" => return Some(imp::mast_title_floorf as *const () as usize),
+                        "ceilf" => return Some(imp::mast_title_ceilf as *const () as usize),
                         _ => {}
                     }
                 }
@@ -172,6 +174,16 @@ mod imp {
             return unsafe { real(x) };
         }
         x.exp2()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_floorf(x: f32) -> f32 {
+        hayt_metal_bridge::mast_native::fast_floorf_core(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_ceilf(x: f32) -> f32 {
+        hayt_metal_bridge::mast_native::fast_ceilf_core(x)
     }
 
     use hayt_pe::ImportSymbol;

@@ -149,31 +149,47 @@ fn lea_of(store: &[u8]) -> Option<[u8; 4]> {
     Some([0x48 | u8::from(x) << 1 | u8::from(b), 0x8d, 0x04, sib])
 }
 
+/// True when the bytes immediately after the store start with `movzx eax, byte [reg+disp]`
+/// where `reg` is neither `rax` nor `rsp`/SIB, so `rax` is unconditionally overwritten
+/// before any read and does not need to be saved/restored by the stub.
+fn rax_dead_after(after: &[u8]) -> bool {
+    after.len() >= 4
+        && after[0] == 0x0f
+        && after[1] == 0xb6
+        && (after[2] & 0x38) == 0 // dest = eax
+        && (after[2] & 0xc0) != 0xc0 // memory operand
+        && (after[2] & 0x07) != 0 // base != rax
+        && (after[2] & 0x07) != 4 // no SIB byte
+}
+
 /// The code at `to` for the store `store` at `at`: the store, the marks,
 /// back to `at + store.len()`. `None` for a store of another form, or with
 /// the way back out of a jump's reach.
-fn stub(store: &[u8], at: u64, to: u64, marks: u64) -> Option<Vec<u8>> {
+fn stub(store: &[u8], at: u64, to: u64, marks: u64, rax_dead: bool) -> Option<Vec<u8>> {
     let lea = lea_of(store)?;
     let mut out = store.to_vec();
-    out.push(0x50); // push rax
+    if !rax_dead {
+        out.push(0x50); // push rax
+    }
     out.extend(lea); // lea rax, [base+index]
     out.extend([0x52, 0x51]); // push rdx ; push rcx
     out.extend([0x48, 0xba]); // mov rdx, marks
     out.extend(marks.to_le_bytes());
     out.extend([0x48, 0x2b, 0x02]); // sub rax, [rdx]
     out.extend([0x48, 0x3b, 0x42, 0x08]); // cmp rax, [rdx+8]
-    out.extend([0x73, 0x1e]); // jae past the marks
+    out.extend([0x73, 0x18]); // jae past the marks
     let marking = out.len();
     out.extend([0x48, 0xc1, 0xe8, 0x05]); // shr rax, 5: the slot
     out.extend([0x48, 0x8b, 0x4a, 0x10]); // mov rcx, [rdx+16]
     out.extend([0xc6, 0x04, 0x01, 0x01]); // mov byte [rcx+rax], 1
     out.extend([0x48, 0xc1, 0xe8, 0x07]); // shr rax, 7: the chunk
     out.extend([0x48, 0x8b, 0x4a, 0x18]); // mov rcx, [rdx+24]
-    out.extend([0x80, 0x3c, 0x01, 0x00]); // cmp byte ptr [rcx+rax], 0
-    out.extend([0x75, 0x04]); // jne +4 (skip redundant write)
     out.extend([0xc6, 0x04, 0x01, 0x01]); // mov byte [rcx+rax], 1
-    debug_assert_eq!(out.len() - marking, 0x1e, "what the jae jumps over");
-    out.extend([0x59, 0x5a, 0x58]); // pop rcx ; pop rdx ; pop rax
+    debug_assert_eq!(out.len() - marking, 0x18, "what the jae jumps over");
+    out.extend([0x59, 0x5a]); // pop rcx ; pop rdx
+    if !rax_dead {
+        out.push(0x58); // pop rax
+    }
     let back = at as i64 + store.len() as i64;
     let next = to as i64 + out.len() as i64 + 5;
     out.push(0xe9); // jmp back
@@ -263,8 +279,9 @@ pub unsafe fn apply(base: usize, size: usize, marks: usize, sites: &[Site<'_>]) 
         let at = base + site.window + site.store;
         let to = page as usize + code.len();
         let store = &site.bytes[site.store..site.store + site.len];
+        let rax_dead = rax_dead_after(&site.bytes[site.store + site.len..]);
         let (Some(body), Some(jump)) =
-            (stub(store, at as u64, to as u64, marks as u64), crate::masked::jump(at as u64, site.len, to as u64))
+            (stub(store, at as u64, to as u64, marks as u64, rax_dead), crate::masked::jump(at as u64, site.len, to as u64))
         else {
             return Err(Refused::Form(site.window + site.store));
         };
@@ -337,23 +354,40 @@ mod tests {
     /// behind the store; out of a jump's reach there is none.
     #[test]
     fn the_code_does_the_store_first_and_comes_back_behind_it() {
-        for s in &SITES {
+        let expected_dead = [true, true, false, true, false, true];
+        for (idx, s) in SITES.iter().enumerate() {
             let store = &s.bytes[s.store..s.store + s.len];
+            let rax_dead = rax_dead_after(&s.bytes[s.store + s.len..]);
+            assert_eq!(rax_dead, expected_dead[idx], "site {idx} rax_dead");
             let (at, to, marks) = (0x1_4000_0000u64 + s.window as u64, 0x1_3ff0_0040u64, 0x7ff6_1234_5678u64);
-            let code = stub(store, at, to, marks).expect("the store's form");
+            let code = stub(store, at, to, marks, rax_dead).expect("the store's form");
             assert_eq!(&code[..s.len], store, "the store itself, unchanged");
-            assert_eq!(code[s.len], 0x50, "then rax is saved");
+            if rax_dead {
+                assert_ne!(code[s.len], 0x50, "dead rax should not be pushed");
+            } else {
+                assert_eq!(code[s.len], 0x50, "then rax is saved");
+            }
             let cells = code.windows(10).position(|w| w[..2] == [0x48, 0xba]).expect("mov rdx, marks");
             assert_eq!(code[cells + 2..cells + 10], marks.to_le_bytes());
-            assert_eq!(code[code.len() - 8..code.len() - 5], [0x59, 0x5a, 0x58], "rcx, rdx, rax are put back");
+            let pop_len = if rax_dead { 2 } else { 3 };
+            let pops = &code[code.len() - 5 - pop_len..code.len() - 5];
+            if rax_dead {
+                assert_eq!(pops, &[0x59, 0x5a], "rcx, rdx are put back");
+            } else {
+                assert_eq!(pops, &[0x59, 0x5a, 0x58], "rcx, rdx, rax are put back");
+            }
             let rel = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());
             assert_eq!(code[code.len() - 5], 0xe9);
             assert_eq!((to + code.len() as u64).wrapping_add_signed(i64::from(rel)), at + s.len as u64);
             // The jump past the marks lands on the pops.
-            let jae = code.windows(2).position(|w| w == [0x73, 0x1e]).expect("jae");
-            assert_eq!(jae + 2 + 0x1e, code.len() - 8);
-            assert!(code.len() <= 86, "{} bytes", code.len());
-            assert!(stub(store, at, at + (3 << 30), marks).is_none(), "out of reach");
+            let jae = code.windows(2).position(|w| w == [0x73, 0x18]).expect("jae");
+            assert_eq!(jae + 2 + 0x18, code.len() - 5 - pop_len);
+            if rax_dead {
+                assert!(code.len() <= 64, "site {idx}: {} bytes", code.len());
+            } else {
+                assert!(code.len() <= 80, "site {idx}: {} bytes", code.len());
+            }
+            assert!(stub(store, at, at + (3 << 30), marks, rax_dead).is_none(), "out of reach");
         }
     }
 

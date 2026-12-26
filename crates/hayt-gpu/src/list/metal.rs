@@ -1680,7 +1680,8 @@ impl Recording {
                 .filter_map(|u| {
                     let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(u.slot)) else { return None };
                     let (start, _, step, twin) = self.heap_spans.into_iter().flatten().find(|s| handle >= s.0 && handle < s.1)?;
-                    let index = ((handle + u64::from(u.table_offset_dwords) * 4 - start) / step) as usize;
+                    let diff = handle + u64::from(u.table_offset_dwords) * 4 - start;
+                    let index = if step == 32 { (diff >> 5) as usize } else { (diff / step) as usize };
                     let (entry, stride) = twin.peek(index)?;
                     Some(format!(
                         "{}+{:#x}:{:?} slot {index} stride {stride:#x} buffer {} typed {} bytes {}",
@@ -1725,7 +1726,11 @@ impl Recording {
             if at >= end {
                 continue;
             }
-            let index = ((at - start) / step) as u32;
+            let index = if step == 32 {
+                ((at - start) >> 5) as u32
+            } else {
+                ((at - start) / step) as u32
+            };
             if twin.needs_mirror(index, at) {
                 self.changed_slots[kind].push((index, at));
             } else {
