@@ -473,7 +473,7 @@ pub(crate) struct Built {
     /// A bottom level built to allow compaction: where its compacted size is written.
     compacted: Option<Arc<SizeSlot>>,
     /// Content hash of the last top-level build when `HAYT_METAL_RT_SKIP_STATIC_TLAS=1`.
-    tlas_hash: Option<[u8; 32]>,
+    tlas_hash: Option<[u64; 2]>,
 }
 
 /// Where the instance array begins in a top level's own buffer of `capacity` instances
@@ -522,7 +522,8 @@ pub(crate) enum Kept {
 }
 
 /// The Metal structures by name: the title address the console's structure is built at.
-static MAP: RwLock<BTreeMap<u64, Arc<Built>>> = RwLock::new(BTreeMap::new());
+static MAP: RwLock<Mixed<u64, Arc<Built>>> =
+    RwLock::new(HashMap::with_hasher(std::hash::BuildHasherDefault::new()));
 /// Bumped on every mutation to [`MAP`] so per-thread lookup caches invalidate without locking.
 static MAP_GEN: AtomicU64 = AtomicU64::new(1);
 /// Bumped only when a top-level (`Built::top`) entry in [`MAP`] changes.
@@ -587,11 +588,11 @@ thread_local! {
     static LIVE_CACHE: RefCell<LiveCache> = RefCell::new(LiveCache::new());
 }
 
-fn map() -> std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map() -> std::sync::RwLockWriteGuard<'static, Mixed<u64, Arc<Built>>> {
     MAP.write().unwrap_or_else(|e| e.into_inner())
 }
 
-fn map_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map_read() -> std::sync::RwLockReadGuard<'static, Mixed<u64, Arc<Built>>> {
     MAP.read().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -700,7 +701,7 @@ pub(crate) fn block(at: u64, size: u64) {
 fn end_range(from: u64, to: u64) -> u64 {
     let gone: Vec<Arc<Built>> = {
         let mut m = map();
-        let names: Vec<u64> = m.range(from..to).map(|(&a, _)| a).collect();
+        let names: Vec<u64> = m.keys().copied().filter(|&a| a >= from && a < to).collect();
         let removed: Vec<Arc<Built>> = names.into_iter().filter_map(|a| m.remove(&a)).collect();
         if !removed.is_empty() {
             MAP_GEN.fetch_add(1, Ordering::Release);
@@ -1078,7 +1079,14 @@ fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<
     let mut now: Vec<[f32; 3]> = then.now.iter().map(|p| std::array::from_fn(|c| p[c] + camera[c])).collect();
     // Whoever stands still is found by its bottom level and its spot (a cell of half a metre), whatever the order: nearly all.
     // (One number of both. Should two ever meet in it, the wrong one keeps the place warm for the other: no ray sees that.)
-    let spot = |level: u64, at: &[f32; 3]| at.iter().fold(level, |h, c| (h ^ (c * 2.0).floor() as i32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23));
+    let spot = |level: u64, at: &[f32; 3]| {
+        at.iter().fold(level, |h, c| {
+            let q = c * 2.0;
+            let qi = q as i32;
+            let floored = if q < qi as f32 { qi - 1 } else { qi };
+            (h ^ floored as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23)
+        })
+    };
     let mut still = Chains::new(old.len(), (0..old.len()).filter(had).map(|k| (k, spot(old[k].0, &now[old[k].2 as usize]))));
     let mut taken = vec![false; old.len()];
     let mut left = Vec::new();
@@ -2253,20 +2261,29 @@ struct Record {
 }
 const _: () = assert!(size_of::<Record>() == 72);
 
-/// Hashes all inputs that determine a top-level acceleration structure build:
-/// usage flags, instance count, every instance descriptor word, and each
-/// referenced bottom-level's `(handle, mutation_epoch, positions_offset)`.
+/// Fast 128-bit mixing hash over all inputs that determine a top-level
+/// acceleration structure build: usage flags, instance count, every instance
+/// descriptor word, and each referenced bottom-level's `(handle, mutation_epoch, positions_offset)`.
 fn hash_tlas_inputs(
     usage: u64,
     instances: &[[u32; 16]],
     mut lookup: impl FnMut(u64) -> Option<(Handle, u64, u32)>,
-) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(&usage.to_le_bytes());
-    h.update(&(instances.len() as u64).to_le_bytes());
+) -> [u64; 2] {
+    #[inline(always)]
+    fn fold(h0: &mut u64, h1: &mut u64, w: u64) {
+        *h0 = (*h0 ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(27);
+        *h1 = (*h1 ^ w.wrapping_add(0xbf58_476d_1ce4_e5b9))
+            .wrapping_mul(0x94d0_49bb_1331_11eb)
+            .rotate_left(31);
+    }
+    let mut h0: u64 = 0x243f_6a88_85a3_08d3;
+    let mut h1: u64 = 0x1319_8a2e_0370_7344;
+    fold(&mut h0, &mut h1, usage);
+    fold(&mut h0, &mut h1, instances.len() as u64);
     for d in instances {
-        for w in d {
-            h.update(&w.to_le_bytes());
+        for k in 0..8 {
+            let w = u64::from(d[k * 2]) | (u64::from(d[k * 2 + 1]) << 32);
+            fold(&mut h0, &mut h1, w);
         }
         let bottom = u64::from(d[14]) | (u64::from(d[15]) << 32);
         let (handle, epoch, pos_at) = if bottom == 0 {
@@ -2274,11 +2291,13 @@ fn hash_tlas_inputs(
         } else {
             lookup(bottom).unwrap_or((0, 0, NONE))
         };
-        h.update(&handle.to_le_bytes());
-        h.update(&epoch.to_le_bytes());
-        h.update(&pos_at.to_le_bytes());
+        fold(&mut h0, &mut h1, handle);
+        fold(&mut h0, &mut h1, epoch);
+        fold(&mut h0, &mut h1, u64::from(pos_at));
     }
-    *h.finalize().as_bytes()
+    let out0 = h0 ^ h1.rotate_left(17);
+    let out1 = h1 ^ h0.rotate_left(41);
+    [out0, out1]
 }
 
 /// The buffer of the top level `job` describes, built into `top`: the header, the count, the
@@ -2300,7 +2319,8 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
     // Fill the new shared buffer directly, before publishing it to any command.
     // Each record, contribution and position offset has its own aligned region.
     let mut holds: Vec<Arc<Object>> = vec![stand.object.clone()];
-    let mut held: HashSet<Handle> = HashSet::with_capacity(n);
+    let mut held: HashSet<Handle, std::hash::BuildHasherDefault<Mix>> =
+        HashSet::with_capacity_and_hasher(n, Default::default());
     let mut stats = InstanceStats::default();
     let mut positions = crate::mac_switches::metal_rt_view().then(|| Vec::with_capacity(n));
     let (mut unbuilt, mut null) = (0u64, 0u64);

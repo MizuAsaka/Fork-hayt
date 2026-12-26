@@ -648,9 +648,29 @@ mod imp {
     }
 
     #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memcpy_small(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if n == 0 || dst == src as *mut u8 {
+            return dst;
+        }
+        unsafe { copy_overlap_safe_sse2(dst, src, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    unsafe extern "C" fn fast_memset_small(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        unsafe { set_sse2(dst, c as u8, n) };
+        dst
+    }
+
+    #[cfg(target_arch = "x86_64")]
     #[cold]
     #[inline(never)]
     unsafe extern "C" fn fast_memcpy_native(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if dst == src as *mut u8 {
+            return dst;
+        }
         let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
         if raw != 0 {
             let f: NativeCall = unsafe { std::mem::transmute(raw) };
@@ -670,6 +690,9 @@ mod imp {
     #[cold]
     #[inline(never)]
     unsafe extern "C" fn fast_memcpy_guest_native(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        if dst == src as *mut u8 {
+            return dst;
+        }
         if CRT_MODE_FAST.load(std::sync::atomic::Ordering::Relaxed) == 3 {
             let raw = FAST_MEM_FN.load(std::sync::atomic::Ordering::Relaxed);
             if raw != 0 {
@@ -727,23 +750,24 @@ mod imp {
         dst
     }
 
-    /// Zero-ERMS overlap-safe `memcpy` for `hayt-rt.exe`'s own IAT: dispatches
-    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMMOVE` when enabled,
-    /// otherwise runs leaf overlap-safe SSE2 / volatile ops with no stack frame.
+    /// Zero-ERMS overlap-safe `memcpy` for `hayt-rt.exe`'s own IAT: 3-instruction
+    /// zero-frame shim dispatching `>= FAST_MEM_NATIVE_THRESHOLD` to native ARM64
+    /// `OP_MEMMOVE` and smaller copies to the pure-leaf SSE2 helper.
     ///
     /// # Safety
     /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-        if n == 0 || dst == src as *mut u8 {
-            return dst;
-        }
-        if n >= FAST_MEM_NATIVE_THRESHOLD {
-            return unsafe { fast_memcpy_native(dst, src, n) };
-        }
-        unsafe { copy_overlap_safe_sse2(dst, src, n) };
-        dst
+        core::arch::naked_asm!(
+            "cmp r8, {thresh}",
+            "jae {native}",
+            "jmp {small}",
+            thresh = const FAST_MEM_NATIVE_THRESHOLD,
+            native = sym fast_memcpy_native,
+            small = sym fast_memcpy_small,
+        )
     }
 
     /// Zero-ERMS overlap-safe `memmove` for `hayt-rt.exe`'s own IAT.
@@ -751,9 +775,13 @@ mod imp {
     /// # Safety
     /// Same contract as C `memmove`.
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-        unsafe { fast_memcpy(dst, src, n) }
+        core::arch::naked_asm!(
+            "jmp {target}",
+            target = sym fast_memcpy,
+        )
     }
 
     /// VEH-safe zero-ERMS overlap-safe `memcpy` for guest title imports.
@@ -763,16 +791,17 @@ mod imp {
     /// # Safety
     /// Same contract as Windows CRT `memcpy` (overlapping ranges allowed).
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memcpy_guest(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-        if n == 0 || dst == src as *mut u8 {
-            return dst;
-        }
-        if n >= FAST_MEM_NATIVE_THRESHOLD {
-            return unsafe { fast_memcpy_guest_native(dst, src, n) };
-        }
-        unsafe { copy_overlap_safe_sse2(dst, src, n) };
-        dst
+        core::arch::naked_asm!(
+            "cmp r8, {thresh}",
+            "jae {native}",
+            "jmp {small}",
+            thresh = const FAST_MEM_NATIVE_THRESHOLD,
+            native = sym fast_memcpy_guest_native,
+            small = sym fast_memcpy_small,
+        )
     }
 
     /// VEH-safe zero-ERMS `memmove` for guest title imports.
@@ -780,25 +809,33 @@ mod imp {
     /// # Safety
     /// Same contract as C `memmove`.
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memmove_guest(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-        unsafe { fast_memcpy_guest(dst, src, n) }
+        core::arch::naked_asm!(
+            "jmp {target}",
+            target = sym fast_memcpy_guest,
+        )
     }
 
-    /// Zero-ERMS `memset` for `hayt-rt.exe`'s own IAT: dispatches
-    /// `>= FAST_MEM_NATIVE_THRESHOLD` bytes to native ARM64 `OP_MEMSET` when enabled,
-    /// otherwise runs leaf explicit SSE2 / volatile ops with no stack frame.
+    /// Zero-ERMS `memset` for `hayt-rt.exe`'s own IAT: 3-instruction zero-frame
+    /// shim dispatching `>= FAST_MEM_NATIVE_THRESHOLD` to native ARM64 `OP_MEMSET`
+    /// and smaller fills to the pure-leaf SSE2 helper.
     ///
     /// # Safety
     /// Same contract as C `memset`.
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
-        if n >= FAST_MEM_NATIVE_THRESHOLD {
-            return unsafe { fast_memset_native(dst, c, n) };
-        }
-        unsafe { set_sse2(dst, c as u8, n) };
-        dst
+        core::arch::naked_asm!(
+            "cmp r8, {thresh}",
+            "jae {native}",
+            "jmp {small}",
+            thresh = const FAST_MEM_NATIVE_THRESHOLD,
+            native = sym fast_memset_native,
+            small = sym fast_memset_small,
+        )
     }
 
     /// VEH-safe zero-ERMS `memset` for guest title imports.
@@ -808,13 +845,17 @@ mod imp {
     /// # Safety
     /// Same contract as C `memset`.
     #[cfg(target_arch = "x86_64")]
+    #[unsafe(naked)]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memset_guest(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
-        if n >= FAST_MEM_NATIVE_THRESHOLD {
-            return unsafe { fast_memset_guest_native(dst, c, n) };
-        }
-        unsafe { set_sse2(dst, c as u8, n) };
-        dst
+        core::arch::naked_asm!(
+            "cmp r8, {thresh}",
+            "jae {native}",
+            "jmp {small}",
+            thresh = const FAST_MEM_NATIVE_THRESHOLD,
+            native = sym fast_memset_guest_native,
+            small = sym fast_memset_small,
+        )
     }
 
     #[cfg(target_arch = "x86_64")]

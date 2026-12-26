@@ -2208,13 +2208,37 @@ fn bury_pair(id: u32, va: u64, len: u64) {
     GRAVE.lock().unwrap_or_else(|e| e.into_inner()).push_back((crate::frame::current(), Gone::Pair { id, va, len }));
 }
 
+/// Fast 1-multiply hasher for Metal handles (already pointer/id-spread 64-bit integers).
+#[derive(Default)]
+struct HandleHasher(u64);
+
+impl std::hash::Hasher for HandleHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (n ^ (n >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type HandleMap<V> = std::collections::HashMap<super::Handle, V, std::hash::BuildHasherDefault<HandleHasher>>;
+type HandleSet = std::collections::HashSet<super::Handle, std::hash::BuildHasherDefault<HandleHasher>>;
+
 /// Objects lists or in-flight submissions still name, under one lock so
 /// `bury`, `Pins::drop` and `reap` cannot race between pin counts and the
 /// buried set.
 #[derive(Default)]
 struct PinState {
-    counts: std::collections::HashMap<super::Handle, u32>,
-    buried: std::collections::HashSet<super::Handle>,
+    counts: HandleMap<u32>,
+    buried: HandleSet,
 }
 
 static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
@@ -2223,10 +2247,10 @@ static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
 /// and spans), each pinned once until dropped.
 #[derive(Default)]
 pub(crate) struct Pins {
-    handles: std::collections::HashSet<super::Handle>,
-    /// 1-entry MRU skipping `HashSet::insert` on consecutive translations
-    /// hitting the same wrap handle.
-    last_handle: super::Handle,
+    handles: HandleSet,
+    /// 4-entry inline MRU skipping `HashSet::insert` on hot wraps.
+    recent: [super::Handle; 4],
+    recent_next: u8,
     /// True if any `translate` / `translate_root_view` missed or crossed a gap
     /// during this `collecting` scope.
     pub(crate) had_miss: bool,
@@ -2237,7 +2261,8 @@ impl Pins {
     /// duplicate pin counts.
     pub(crate) fn extend_from(&mut self, mut other: Pins) {
         self.had_miss |= other.had_miss;
-        self.last_handle = 0;
+        self.recent = [0; 4];
+        self.recent_next = 0;
         if other.handles.is_empty() {
             return;
         }
@@ -2338,10 +2363,17 @@ pub(crate) fn pin(handle: super::Handle) {
 fn collect(handle: super::Handle) {
     SINK.with(|s| {
         if let Some(pins) = s.borrow_mut().as_mut() {
-            if handle != 0 && pins.last_handle == handle {
+            if handle != 0
+                && (pins.recent[0] == handle
+                    || pins.recent[1] == handle
+                    || pins.recent[2] == handle
+                    || pins.recent[3] == handle)
+            {
                 return;
             }
-            pins.last_handle = handle;
+            let slot = (pins.recent_next & 3) as usize;
+            pins.recent[slot] = handle;
+            pins.recent_next = pins.recent_next.wrapping_add(1);
             if pins.handles.insert(handle) {
                 let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
                 let state = state.get_or_insert_with(PinState::default);
