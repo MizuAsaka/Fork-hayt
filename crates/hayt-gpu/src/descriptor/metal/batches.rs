@@ -3,31 +3,100 @@ use crate::descriptor::pool;
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
+const MAST_PAR_MIN_CHANGED: usize = 256;
+const MAX_PAR_CHUNKS: usize = 8;
+
+/// Partitions ascending `changed` slots into up to `max_chunks` (capped at 8)
+/// contiguous balanced slices, never splitting consecutive entries that share
+/// the same 256-slot stripe (`idx >> 8`).
+fn partition_changed_by_stripes(
+    changed: &[(u32, u64)],
+    max_chunks: usize,
+) -> ([(usize, usize); MAX_PAR_CHUNKS], usize) {
+    let mut out = [(0usize, 0usize); MAX_PAR_CHUNKS];
+    let n = changed.len();
+    let want = max_chunks.clamp(1, MAX_PAR_CHUNKS).min(n);
+    if n == 0 || want <= 1 {
+        if n > 0 {
+            out[0] = (0, n);
+            return (out, 1);
+        }
+        return (out, 0);
+    }
+    let mut count = 0usize;
+    let mut lo = 0usize;
+    while lo < n && count + 1 < want {
+        let rem_chunks = want - count;
+        let rem_items = n - lo;
+        let target = rem_items.div_ceil(rem_chunks).max(1);
+        let mut hi = (lo + target).min(n);
+        if hi < n {
+            let prev_stripe = changed[hi - 1].0 >> 8;
+            while hi < n && (changed[hi].0 >> 8) == prev_stripe {
+                hi += 1;
+            }
+        }
+        out[count] = (lo, hi);
+        count += 1;
+        lo = hi;
+    }
+    if lo < n {
+        out[count] = (lo, n);
+        count += 1;
+    }
+    (out, count)
+}
+
 impl MetalHeap {
     pub(crate) fn sync_batches(&self, ranges: &[(u32, u32)], start: u64, step: u64) {
-        static ASSIST: OnceLock<bool> = OnceLock::new();
-        let assist = *ASSIST.get_or_init(|| crate::switch::on("HAYT_METAL_HEAP_ASSIST"));
-        let mast_pool = if assist && pool::get().is_some() {
-            None
-        } else {
-            pool::mast_heap_pool()
-        };
-        if let Some(pool) = mast_pool {
-            let slots: u64 = ranges
-                .iter()
-                .map(|&(first, last)| u64::from(last - first))
-                .sum();
-            if slots <= 4096 {
-                self.sync_ranges(ranges, start, step);
-                return;
+        if let Some(pool) = pool::mast_heap_pool() {
+            thread_local! {
+                static PREFILTER: std::cell::RefCell<Vec<(u32, u64)>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
             }
-            let chunk = ranges.len().div_ceil(pool.threads() * 2);
-            pool.run(ranges.len().div_ceil(chunk), &|index| {
-                let first = index * chunk;
-                self.sync_ranges(&ranges[first..(first + chunk).min(ranges.len())], start, step);
+            let mut changed = PREFILTER.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut v) => std::mem::take(&mut *v),
+                Err(_) => Vec::new(),
             });
+            self.collect_changed_ranges(ranges, start, step, &mut changed);
+            if !changed.is_empty() {
+                if changed.len() < MAST_PAR_MIN_CHANGED {
+                    self.sync_changed(&changed);
+                } else {
+                    let (chunks, n_chunks) =
+                        partition_changed_by_stripes(&changed, pool.threads() * 2);
+                    if n_chunks < 2 {
+                        self.sync_changed(&changed);
+                    } else {
+                        static LOGGED: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            tracing::info!(
+                                changed = changed.len(),
+                                n_chunks,
+                                threads = pool.threads(),
+                                "mast_heap_pool: parallel sync_batches active"
+                            );
+                        }
+                        pool.run(n_chunks, &|index| {
+                            let (lo, hi) = chunks[index];
+                            self.sync_changed(&changed[lo..hi]);
+                        });
+                    }
+                }
+            }
+            changed.clear();
+            if changed.capacity() * size_of::<(u32, u64)>() <= 64 * 1024 {
+                PREFILTER.with(|cell| {
+                    if let Ok(mut slot) = cell.try_borrow_mut() {
+                        *slot = changed;
+                    }
+                });
+            }
             return;
         }
+        static ASSIST: OnceLock<bool> = OnceLock::new();
+        let assist = *ASSIST.get_or_init(|| crate::switch::on("HAYT_METAL_HEAP_ASSIST"));
         dispatch(ranges, assist, pool::get, |batch| {
             self.sync_ranges(batch, start, step)
         });
@@ -72,6 +141,51 @@ mod tests {
     use super::*;
     use crate::descriptor::{View, record_entry};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn partition_changed_by_stripes_balances_and_preserves_stripes() {
+        let (empty, n_empty) = partition_changed_by_stripes(&[], 8);
+        assert_eq!(n_empty, 0);
+        assert_eq!(empty[0], (0, 0));
+
+        // Entries within a single 256-slot stripe stay together.
+        let single_stripe = [(10u32, 0u64), (20, 0), (100, 0), (255, 0)];
+        let (chunks, n) = partition_changed_by_stripes(&single_stripe, 4);
+        assert_eq!(n, 1);
+        assert_eq!(chunks[0], (0, single_stripe.len()));
+
+        // Multi-stripe input covers 0..changed.len() once in order and never splits a stripe.
+        let changed = [
+            (0u32, 0u64),
+            (1, 0),
+            (2, 0),
+            (256, 0),
+            (260, 0),
+            (512, 0),
+            (513, 0),
+            (768, 0),
+            (1024, 0),
+            (1025, 0),
+            (1280, 0),
+        ];
+        let (chunks, n) = partition_changed_by_stripes(&changed, 4);
+        assert!(n >= 2 && n <= 4, "got {n} chunks");
+        let mut cursor = 0usize;
+        for i in 0..n {
+            let (lo, hi) = chunks[i];
+            assert_eq!(lo, cursor);
+            assert!(hi > lo && hi <= changed.len());
+            if i + 1 < n {
+                assert_ne!(
+                    changed[hi - 1].0 >> 8,
+                    changed[hi].0 >> 8,
+                    "chunk boundary split stripe at {hi}"
+                );
+            }
+            cursor = hi;
+        }
+        assert_eq!(cursor, changed.len());
+    }
 
     #[test]
     fn small_passes_stay_on_the_caller_without_starting_helpers() {

@@ -21,7 +21,7 @@
 #![cfg_attr(not(any(windows, test)), allow(dead_code))]
 
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock, RwLock};
 
 use super::{FxBuildHasher, FxHashMap, View};
@@ -62,7 +62,13 @@ const SHAPE_SLAB_SIZE: usize = 1 << SHAPE_SLAB_SHIFT;
 const SHAPE_SLAB_MASK: usize = SHAPE_SLAB_SIZE - 1;
 const SHAPE_SLAB_COUNT: usize = SHAPES >> SHAPE_SLAB_SHIFT;
 
-static SHAPE_SLABS: [OnceLock<Box<[OnceLock<Shape>]>>; SHAPE_SLAB_COUNT] =
+struct ShapeSlab {
+    shapes: Box<[OnceLock<Shape>]>,
+    /// Bit `i` is set iff shape `i` is a plain non-RTAS buffer (`resource[0] == 1 && (unordered || desc[1] != 11)`).
+    plain_buf: [AtomicU64; SHAPE_SLAB_SIZE / 64],
+}
+
+static SHAPE_SLABS: [OnceLock<ShapeSlab>; SHAPE_SLAB_COUNT] =
     [const { OnceLock::new() }; SHAPE_SLAB_COUNT];
 static SHAPE_NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -164,8 +170,38 @@ fn shape_get(id: usize) -> Option<&'static Shape> {
     }
     SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT]
         .get()?
+        .shapes
         .get(id & SHAPE_SLAB_MASK)?
         .get()
+}
+
+/// True when `(i, generation)` is an inline `PLACED` non-RTAS buffer view
+/// (never stored in `PLACED_CACHE`, which only caches texture views).
+#[inline]
+pub(super) fn is_placed_buffer(i: u32, generation: u32) -> bool {
+    if kind(generation) != PLACED {
+        return false;
+    }
+    let id = (payload(i, generation) >> PLACED_ADDRESS_BITS) as usize;
+    if id >= SHAPES {
+        return false;
+    }
+    let Some(slab) = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get() else {
+        return false;
+    };
+    let local = id & SHAPE_SLAB_MASK;
+    (slab.plain_buf[local >> 6].load(Ordering::Acquire) & (1u64 << (local & 63))) != 0
+}
+
+/// True when `(i, generation)` is an inline `CONSTANT` CBV or an inline `PLACED`
+/// non-RTAS buffer view (guaranteed never a texture, depth-twin, texback, or RTAS).
+#[inline]
+pub(super) fn is_plain_buffer_record(i: u32, generation: u32) -> bool {
+    match kind(generation) {
+        CONSTANT => true,
+        PLACED => is_placed_buffer(i, generation),
+        _ => false,
+    }
 }
 
 fn claim_shape_id() -> Option<u32> {
@@ -329,13 +365,19 @@ fn shape_number(shape: Shape) -> Option<u32> {
                     tracing::info!("heap profile: placed shape {at}: unordered {}, resource {:x?}, view {:x?}", shape.0, shape.1, shape.2);
                 }
                 let id = at as usize;
-                let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get_or_init(|| {
-                    (0..SHAPE_SLAB_SIZE)
+                let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get_or_init(|| ShapeSlab {
+                    shapes: (0..SHAPE_SLAB_SIZE)
                         .map(|_| OnceLock::new())
                         .collect::<Vec<_>>()
-                        .into_boxed_slice()
+                        .into_boxed_slice(),
+                    plain_buf: [const { AtomicU64::new(0) }; SHAPE_SLAB_SIZE / 64],
                 });
-                let _ = slab[id & SHAPE_SLAB_MASK].set(shape);
+                // Publish plain-buffer bit BEFORE storing the shape so any reader observing `at` sees it.
+                if shape.1[0] == 1 && (shape.0 || shape.2[1] != 11) {
+                    let local = id & SHAPE_SLAB_MASK;
+                    slab.plain_buf[local >> 6].fetch_or(1u64 << (local & 63), Ordering::Release);
+                }
+                let _ = slab.shapes[id & SHAPE_SLAB_MASK].set(shape);
                 map.insert(key, at);
                 at
             }
@@ -648,6 +690,50 @@ mod tests {
         let mut uav_2d_other_plane = uav_2d;
         uav_2d_other_plane[3] = 0;
         assert_ne!(shape_of(true, &clean_buf_res, &uav_2d_other_plane).0, shape_of(true, &clean_buf_res, &uav_2d).0);
+    }
+
+    #[test]
+    fn plain_buffer_classification_distinguishes_cbv_buffer_rtas_and_texture() {
+        let cbv = words(&View::Constant(0x1000, 256), true).unwrap();
+        assert!(is_plain_buffer_record(cbv[0], cbv[1]));
+        assert!(!is_placed_buffer(cbv[0], cbv[1]));
+
+        let mut buf_res = [0u32; 14];
+        buf_res[0] = 1;
+        buf_res[4] = 0x4000;
+        let mut buf_srv = [0u32; 16];
+        buf_srv[0] = 28;
+        buf_srv[1] = 1;
+        buf_srv[4] = 64;
+        buf_srv[10] = 0x2000;
+        let srv_rec = words(&View::Placed(false, buf_res, buf_srv), true).unwrap();
+        assert!(is_placed_buffer(srv_rec[0], srv_rec[1]));
+        assert!(is_plain_buffer_record(srv_rec[0], srv_rec[1]));
+
+        let uav_rec = words(&View::Placed(true, buf_res, buf_srv), true).unwrap();
+        assert!(is_placed_buffer(uav_rec[0], uav_rec[1]));
+        assert!(is_plain_buffer_record(uav_rec[0], uav_rec[1]));
+
+        let mut rtas_srv = buf_srv;
+        rtas_srv[1] = 11;
+        let rtas_rec = words(&View::Placed(false, buf_res, rtas_srv), true).unwrap();
+        assert!(!is_placed_buffer(rtas_rec[0], rtas_rec[1]));
+        assert!(!is_plain_buffer_record(rtas_rec[0], rtas_rec[1]));
+
+        let mut tex_res = [0u32; 14];
+        tex_res[0] = 3;
+        tex_res[4] = 512;
+        tex_res[6] = 512;
+        let mut tex_srv = [0u32; 16];
+        tex_srv[0] = 28;
+        tex_srv[1] = 4;
+        tex_srv[10] = 0x3000;
+        let tex_rec = words(&View::Placed(false, tex_res, tex_srv), true).unwrap();
+        assert!(!is_placed_buffer(tex_rec[0], tex_rec[1]));
+        assert!(!is_plain_buffer_record(tex_rec[0], tex_rec[1]));
+
+        assert!(!is_placed_buffer(7, 1));
+        assert!(!is_plain_buffer_record(7, 1));
     }
 
     #[test]

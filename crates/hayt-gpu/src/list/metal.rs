@@ -697,6 +697,9 @@ pub(crate) struct Recording {
     /// The slots of the view heap and of the sampler heap, each with its record's address, that the stages bound so far
     /// read and the title wrote since ([`Recording::collect_tables`]).
     changed_slots: [Vec<(u32, u64)>; 2],
+    /// Plain buffer/CBV/sampler slots deferred until `set_heaps` or `close_with` so
+    /// per-draw `sync_changed_slots` skips them without changing `note_attached` / RTAS semantics.
+    deferred_slots: [Vec<(u32, u64)>; 2],
     stage_args: Vec<(RenderStage, Vec<u8>, ArgFixes)>,
     /// `HAYT_WIRE_OVERLAY`: the open pass's wire draws, drawn again when it ends.
     pass_wires: Vec<crate::metal::wire_overlay::Capture>,
@@ -769,6 +772,7 @@ impl Default for Recording {
             arg_buf: Vec::new(),
             arg_places: Vec::new(),
             changed_slots: Default::default(),
+            deferred_slots: Default::default(),
             stage_args: Vec::new(),
             pass_wires: Vec::new(),
             colors: Vec::new(),
@@ -1353,6 +1357,7 @@ impl Recording {
     }
 
     fn close_with(&mut self, uploads: Vec<Arc<super::Upload>>) {
+        self.flush_deferred_slots();
         self.flush_pending_rt_collecting();
         self.flush_pending_clears("close_with");
         self.end_pass();
@@ -1696,6 +1701,7 @@ impl Recording {
         }
         // A replaced program (`HAYT_SHADER_REPLACE`): the views its tables hold, said once.
         if plan.counts_bind() && crate::shader_replace::logs_views(&shader.hash) {
+            self.flush_deferred_slots();
             let views: Vec<String> = shader
                 .translated()
                 .into_iter()
@@ -1769,11 +1775,46 @@ impl Recording {
             } else {
                 ((at - cached_start) / cached_step) as u32
             };
-            if twin.needs_mirror_in_bounds(index, at) {
-                self.changed_slots[cached_kind].push((index, at));
-            } else {
-                self.note_attached(twin, index);
+            match twin.classify_slot_in_bounds(index, at) {
+                0 => {
+                    if cached_kind == 0 {
+                        self.note_attached(twin, index);
+                    }
+                }
+                1 => self.deferred_slots[cached_kind].push((index, at)),
+                _ => self.changed_slots[cached_kind].push((index, at)),
             }
+        }
+    }
+
+    /// Syncs plain buffer/CBV/sampler descriptor slots batched across draws/dispatches
+    /// since the last heap bind or list reset in one `sync_indices` call per bound heap.
+    fn flush_deferred_slots(&mut self) {
+        let has_any = !self.deferred_slots[0].is_empty() || !self.deferred_slots[1].is_empty();
+        if !has_any {
+            return;
+        }
+        // If already inside `with_raw`'s `collecting_into` (`SINK` non-null), reuse it;
+        // otherwise pin directly into `self.current.pins` (e.g., from `close_with`/`set_heaps`).
+        let flush_inner = |this: &mut Self| {
+            for kind in 0..2 {
+                if this.deferred_slots[kind].is_empty() {
+                    continue;
+                }
+                let mut deferred = std::mem::take(&mut this.deferred_slots[kind]);
+                if let Some((_, _, _, twin)) = this.heap_spans[kind] {
+                    crate::metal::memory::ignoring_misses(|| twin.sync_indices(&mut deferred));
+                }
+                deferred.clear();
+                this.deferred_slots[kind] = deferred;
+            }
+        };
+        if crate::metal::memory::is_collecting() {
+            flush_inner(self);
+        } else {
+            let mut pins = std::mem::take(&mut self.current.pins);
+            crate::metal::memory::collecting_into(&mut pins, || flush_inner(self));
+            self.current.pins = pins;
         }
     }
 
@@ -1785,12 +1826,18 @@ impl Recording {
             }
             let Some((_, _, _, twin)) = self.heap_spans[kind] else { continue };
             let mut changed = std::mem::take(&mut self.changed_slots[kind]);
-            twin.sync_indices(&mut changed);
+            crate::metal::memory::ignoring_misses(|| twin.sync_indices(&mut changed));
             for &(index, _) in &changed {
                 self.note_attached(twin, index);
             }
             changed.clear();
             self.changed_slots[kind] = changed;
+        }
+        const DEFERRED_SLOTS_FLUSH: usize = 64;
+        if self.deferred_slots[0].len() >= DEFERRED_SLOTS_FLUSH
+            || self.deferred_slots[1].len() >= DEFERRED_SLOTS_FLUSH
+        {
+            self.flush_deferred_slots();
         }
     }
 
@@ -2655,16 +2702,93 @@ fn list_uploads(this: This) -> Vec<Arc<super::Upload>> {
     list.uploads.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+const MAX_PROMOTED_RECORD_THREADS: u32 = 8;
+const RECORD_PROMOTE_THRESHOLD: u8 = 4;
+
+fn parse_record_qos(raw: Option<&str>, under_mast: bool) -> bool {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "false" | "no" | "off") => false,
+        Some("1" | "true" | "yes" | "on") => true,
+        _ => under_mast,
+    }
+}
+
+fn record_qos_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = std::env::var("HAYT_METAL_RECORD_QOS").ok();
+        #[cfg(windows)]
+        let under_mast = hayt_core::under_mast();
+        #[cfg(not(windows))]
+        let under_mast = false;
+        let on = parse_record_qos(raw.as_deref(), under_mast);
+        if on {
+            tracing::info!(
+                "HAYT_METAL_RECORD_QOS=1: promoting active command-list recording threads to USER_INTERACTIVE QoS"
+            );
+        }
+        on
+    })
+}
+
+fn claim_record_qos_slot(counter: &std::sync::atomic::AtomicU32, max: u32) -> Option<u32> {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            (cur < max).then_some(cur + 1)
+        })
+        .ok()
+}
+
+fn maybe_promote_recording_thread(draws: u64, dispatches: u64) {
+    if draws == 0 && dispatches == 0 {
+        return;
+    }
+    thread_local! {
+        static RECORD_QOS_SEEN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+    let seen = RECORD_QOS_SEEN.with(std::cell::Cell::get);
+    if seen >= RECORD_PROMOTE_THRESHOLD {
+        return;
+    }
+    let next = seen + 1;
+    RECORD_QOS_SEEN.with(|c| c.set(next));
+    if next < RECORD_PROMOTE_THRESHOLD || !record_qos_enabled() {
+        return;
+    }
+    static PROMOTED_RECORD_THREADS: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
+    if let Some(slot) = claim_record_qos_slot(&PROMOTED_RECORD_THREADS, MAX_PROMOTED_RECORD_THREADS)
+    {
+        let (ok, qos_err, _, _) = crate::metal::bridge::promote_current_thread_qos(false);
+        if ok {
+            tracing::info!(
+                slot,
+                draws,
+                dispatches,
+                "metal: promoted command-list recording thread to USER_INTERACTIVE QoS"
+            );
+        } else {
+            tracing::warn!(
+                slot,
+                qos_err,
+                "metal: failed to promote command-list recording thread QoS"
+            );
+        }
+    }
+}
+
 extern "system" fn close(this: This) -> crate::object::HRESULT {
     let uploads = list_uploads(this);
-    let done = with_state(this, |r| {
+    let (done, draws, dispatches) = with_state(this, |r| {
+        let (draws, dispatches) = r.counted;
         r.count();
         r.close_with(uploads);
-        r.done.clone()
+        (r.done.clone(), draws, dispatches)
     });
     // SAFETY: called from the list's own methods; publishes closed segments
     // under the mutex for cross-thread queue submission (`segments()`).
     unsafe { &*this.cast::<List>() }.metal.publish(done);
+    maybe_promote_recording_thread(draws, dispatches);
     crate::object::S_OK
 }
 
@@ -2681,8 +2805,10 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
         let mut arg_places = std::mem::take(&mut r.arg_places);
         arg_places.clear();
         let changed_slots = std::mem::take(&mut r.changed_slots);
+        let mut deferred_slots = std::mem::take(&mut r.deferred_slots);
+        deferred_slots.iter_mut().for_each(Vec::clear);
         r.count();
-        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, changed_slots, ..Default::default() };
+        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, changed_slots, deferred_slots, ..Default::default() };
     });
     if crate::mask_count::on() {
         crate::mask_count::reset(this, pipeline);
@@ -2758,6 +2884,7 @@ extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
     // SAFETY: the title passes `count` heaps.
     let hs = unsafe { std::slice::from_raw_parts(heaps, count.min(2) as usize) };
     with_state(this, |r| {
+        r.flush_deferred_slots();
         r.heaps = [0; 2];
         r.heap_spans = [None; 2];
         for &h in hs {
@@ -6524,5 +6651,27 @@ mod tests {
         assert_eq!(events2.len(), 1);
         assert!(!events2[0].is_discard);
         assert!(!events2[0].is_only_target_write);
+    }
+
+    #[test]
+    fn record_qos_parse_and_slot_claim() {
+        assert!(!parse_record_qos(None, false));
+        assert!(parse_record_qos(None, true));
+        assert!(!parse_record_qos(Some("0"), true));
+        assert!(!parse_record_qos(Some(" off "), true));
+        assert!(!parse_record_qos(Some("false"), true));
+        assert!(!parse_record_qos(Some("no"), true));
+        assert!(parse_record_qos(Some("1"), false));
+        assert!(parse_record_qos(Some(" TRUE "), false));
+        assert!(parse_record_qos(Some("yes"), false));
+        assert!(parse_record_qos(Some("on"), false));
+        assert!(parse_record_qos(Some("unknown"), true));
+        assert!(!parse_record_qos(Some("unknown"), false));
+
+        let counter = std::sync::atomic::AtomicU32::new(0);
+        assert_eq!(claim_record_qos_slot(&counter, 2), Some(0));
+        assert_eq!(claim_record_qos_slot(&counter, 2), Some(1));
+        assert_eq!(claim_record_qos_slot(&counter, 2), None);
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
     }
 }

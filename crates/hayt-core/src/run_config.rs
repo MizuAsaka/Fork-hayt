@@ -588,6 +588,8 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_EVICT_MAX_PER_PASS", category: SettingCategory::EngineBaseline, default_value: "128", affects_shader_cache: false },
     SettingSpec { key: "HAYT_RES_REMOVE_LAZY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_SUBMIT_QOS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RECORD_QOS", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_PUMP_WRAP_CACHE", category: SettingCategory::EngineBaseline, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_THREAD_PRIORITY_CAP", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_XMEM_WS_TITLE_ONLY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DEPTH_TWIN_POOL", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
@@ -1122,6 +1124,24 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
             "HAYT_THREAD_PRIORITY_CAP",
             "0",
             ValueSource::HardwarePolicy("mast-thread-priority"),
+        );
+        // Elevating active D3D12 command-list recording threads to
+        // USER_INTERACTIVE QoS (matching HAYT_METAL_SUBMIT_QOS=1) keeps the
+        // title's 5 subrender workers on P-cores ahead of PRI 37T background
+        // job-pool threads.
+        set(
+            &mut entries,
+            "HAYT_METAL_RECORD_QOS",
+            "1",
+            ValueSource::HardwarePolicy("mast-thread-priority"),
+        );
+        // Reuse the thread-local wrap cache while queue::pump holds
+        // BUILDING.read() across segment address resolution.
+        set(
+            &mut entries,
+            "HAYT_METAL_PUMP_WRAP_CACHE",
+            "1",
+            ValueSource::HardwarePolicy("mast-wrap-cache"),
         );
     }
     set(
@@ -1705,6 +1725,14 @@ mod tests {
                             resolved.get("HAYT_THREAD_PRIORITY_CAP"),
                             if runtime == WineRuntime::Arm64Mast { "0" } else { "1" }
                         );
+                        assert_eq!(
+                            resolved.get("HAYT_METAL_RECORD_QOS"),
+                            if runtime == WineRuntime::Arm64Mast { "1" } else { "0" }
+                        );
+                        assert_eq!(
+                            resolved.get("HAYT_METAL_PUMP_WRAP_CACHE"),
+                            if runtime == WineRuntime::Arm64Mast { "1" } else { "0" }
+                        );
                     }
                 }
             }
@@ -1753,8 +1781,20 @@ mod tests {
             resolved.entries["HAYT_THREAD_PRIORITY_CAP"].source,
             ValueSource::HardwarePolicy("mast-thread-priority")
         );
+        assert_eq!(resolved.get("HAYT_METAL_RECORD_QOS"), "1");
+        assert_eq!(
+            resolved.entries["HAYT_METAL_RECORD_QOS"].source,
+            ValueSource::HardwarePolicy("mast-thread-priority")
+        );
+        assert_eq!(resolved.get("HAYT_METAL_PUMP_WRAP_CACHE"), "1");
+        assert_eq!(
+            resolved.entries["HAYT_METAL_PUMP_WRAP_CACHE"].source,
+            ValueSource::HardwarePolicy("mast-wrap-cache")
+        );
         let mut explicit_env = BTreeMap::new();
         explicit_env.insert("HAYT_THREAD_PRIORITY_CAP".to_owned(), "1".to_owned());
+        explicit_env.insert("HAYT_METAL_RECORD_QOS".to_owned(), "0".to_owned());
+        explicit_env.insert("HAYT_METAL_PUMP_WRAP_CACHE".to_owned(), "0".to_owned());
         let overridden = resolve(&ResolveInput {
             host,
             explicit_env,
@@ -1763,6 +1803,16 @@ mod tests {
         assert_eq!(overridden.get("HAYT_THREAD_PRIORITY_CAP"), "1");
         assert_eq!(
             overridden.entries["HAYT_THREAD_PRIORITY_CAP"].source,
+            ValueSource::ExplicitEnv
+        );
+        assert_eq!(overridden.get("HAYT_METAL_RECORD_QOS"), "0");
+        assert_eq!(
+            overridden.entries["HAYT_METAL_RECORD_QOS"].source,
+            ValueSource::ExplicitEnv
+        );
+        assert_eq!(overridden.get("HAYT_METAL_PUMP_WRAP_CACHE"), "0");
+        assert_eq!(
+            overridden.entries["HAYT_METAL_PUMP_WRAP_CACHE"].source,
             ValueSource::ExplicitEnv
         );
     }

@@ -490,6 +490,42 @@ fn mirror(handle: u64) {
     }
 }
 
+/// Mirrors `count` contiguous descriptor slots starting at `dst` (stride `step`),
+/// batching Metal updates under one `SHADER_HEAPS` read lock, one `BUILDING.read()`,
+/// and one stripe lock per stripe on the caller's thread.
+#[cfg(windows)]
+fn mirror_range(dst: u64, count: u32, step: u64) {
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        mirror(dst);
+        return;
+    }
+    let last = dst.saturating_add(u64::from(count - 1).saturating_mul(step));
+    if !maybe_in_shader_heap(dst) && !maybe_in_shader_heap(last) {
+        return;
+    }
+    if crate::metal::on() {
+        let heaps = SHADER_HEAPS.read();
+        if let Some(at) = heap_at(&heaps, dst) {
+            // SAFETY: registered heaps stay alive until `Heap::drop`, which takes
+            // the `SHADER_HEAPS` lock we hold here.
+            let heap = unsafe { &*(at as *const Heap) };
+            if let Some(first) = heap.index(dst)
+                && u64::from(first) + u64::from(count) <= u64::from(heap.desc.count)
+                && let Some(Some(twin)) = heap.metal.get()
+            {
+                twin.sync_ranges(&[(first, first + count)], heap.start, step);
+                return;
+            }
+        }
+    }
+    for i in 0..u64::from(count) {
+        mirror(dst + i * step);
+    }
+}
+
 /// Mirrors what the title wrote into its shader-visible heaps without a
 /// call: the title copies descriptors (our records) into its heap
 /// as bytes, so only a change of its memory shows them. Each slot of a page
@@ -611,10 +647,14 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                                 cur = next;
                             }
                         }
-                        if slots_n >= 4096 && ranges.len() >= 4 {
-                            twin.sync_batches(&ranges, start, step);
-                        } else if !ranges.is_empty() {
-                            twin.sync_ranges(&ranges, start, step);
+                        if !ranges.is_empty() {
+                            if pool::mast_heap_pool().is_some()
+                                || (slots_n >= 4096 && ranges.len() >= 4)
+                            {
+                                twin.sync_batches(&ranges, start, step);
+                            } else {
+                                twin.sync_ranges(&ranges, start, step);
+                            }
                         }
                     }
                 }
@@ -2085,9 +2125,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
         // SAFETY: both ranges are descriptor slots the title owns.
         unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, len as usize) };
         #[cfg(windows)]
-        for i in 0..u64::from(count) {
-            mirror(dst + i * step);
-        }
+        mirror_range(dst, count, step);
     }
 }
 

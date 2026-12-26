@@ -325,28 +325,35 @@ fn with_buffer_cache<R>(
     })
 }
 
-fn insert_buffer_cache(entries: &mut Vec<(u64, u64, CachedBufferView)>) {
+fn insert_buffer_cache_into(
+    bc: &mut Option<BufferShard>,
+    entries: &mut Vec<(u64, u64, CachedBufferView)>,
+) {
     if entries.is_empty() {
         return;
     }
     let now = crate::metal::memory::move_epoch();
-    BUFFER_CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        let shard = c.get_or_insert_with(|| BufferShard { epoch: now, entries: KeyMap::default() });
-        for (key, epoch, e) in entries.drain(..) {
-            if epoch != now {
-                continue;
-            }
-            if shard.epoch != now || shard.entries.len() >= BUFFER_CACHE_CAP {
-                if !shard.entries.is_empty() {
-                    BUFFER_CLEARS.fetch_add(1, Ordering::Relaxed);
-                }
-                shard.entries.clear();
-                shard.epoch = now;
-            }
-            shard.entries.insert(key, e);
+    let shard = bc.get_or_insert_with(|| BufferShard { epoch: now, entries: KeyMap::default() });
+    for (key, epoch, e) in entries.drain(..) {
+        if epoch != now {
+            continue;
         }
-    });
+        if shard.epoch != now || shard.entries.len() >= BUFFER_CACHE_CAP {
+            if !shard.entries.is_empty() {
+                BUFFER_CLEARS.fetch_add(1, Ordering::Relaxed);
+            }
+            shard.entries.clear();
+            shard.epoch = now;
+        }
+        shard.entries.insert(key, e);
+    }
+}
+
+fn insert_buffer_cache(entries: &mut Vec<(u64, u64, CachedBufferView)>) {
+    if entries.is_empty() {
+        return;
+    }
+    BUFFER_CACHE.with(|c| insert_buffer_cache_into(&mut c.borrow_mut(), entries));
 }
 
 /// mac: the buffer cache's line with the frame summary ([`buffer_cache_on`]).
@@ -1437,6 +1444,31 @@ impl MetalHeap {
         !((tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0))
     }
 
+    /// Classifies an in-bounds slot at `handle`:
+    /// - `0`: already up to date (check `note_attached` if view heap)
+    /// - `1`: stale AND guaranteed plain buffer / CBV / null / sampler (safe to batch until command-list close)
+    /// - `2`: stale and may be a texture, table entry, mip handle, or RTAS (must sync immediately for `note_attached` / `refresh_heap_structures`)
+    #[inline]
+    pub(crate) fn classify_slot_in_bounds(&self, index: u32, handle: u64) -> u8 {
+        debug_assert!(index < self.count);
+        // SAFETY: caller verified `index < self.count` and `handle` is mapped.
+        let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+        let key = u64::from(generation) << 32 | u64::from(i);
+        let cur = unsafe { self.keys.get_unchecked(index as usize) }.load(Ordering::Acquire);
+        if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
+            return 0;
+        }
+        if self.sampler
+            || tag != VIEW_TAG
+            || key == 0
+            || super::inline::is_plain_buffer_record(i, generation)
+        {
+            1
+        } else {
+            2
+        }
+    }
+
     /// Mirrors a batch of changed `(index, handle)` slots, sorting by slot index
     /// so adjacent slots in the same stripe share one stripe lock, one `VIEWS`
     /// read lock, one `WrapCacheGuard`, and one sharded `USES` update.
@@ -1463,6 +1495,33 @@ impl MetalHeap {
         self.sync_changed(slots);
     }
 
+    #[inline]
+    pub(super) fn collect_changed_ranges(
+        &self,
+        ranges: &[(u32, u32)],
+        start: u64,
+        step: u64,
+        out: &mut Vec<(u32, u64)>,
+    ) {
+        out.clear();
+        for &(first, last) in ranges {
+            let end = last.min(self.count);
+            for idx in first..end {
+                let handle = start + u64::from(idx) * step;
+                // SAFETY: caller verified the region containing `handle` is mapped.
+                let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+                let key = u64::from(generation) << 32 | u64::from(i);
+                let cur = unsafe { self.keys.get_unchecked(idx as usize) }.load(Ordering::Acquire);
+                if (tag == VIEW_TAG && key != 0 && cur == key)
+                    || ((tag != VIEW_TAG || key == 0) && cur == 0)
+                {
+                    continue;
+                }
+                out.push((idx, handle));
+            }
+        }
+    }
+
     /// Mirrors changed slots across mapped slot ranges `ranges` (each `[first, last)`
     /// in ascending order), fast-skipping unchanged/clean-null slots inline and
     /// hoisting `BUILDING.read()`, `WrapCacheGuard`, per-stripe locks, `VIEWS.read()`,
@@ -1479,21 +1538,7 @@ impl MetalHeap {
             } else {
                 ScratchGuard::Owned(Vec::new())
             };
-            changed.clear();
-            for &(first, last) in ranges {
-                let end = last.min(self.count);
-                for idx in first..end {
-                    let handle = start + u64::from(idx) * step;
-                    // SAFETY: caller verified the region containing `handle` is mapped.
-                    let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-                    let key = u64::from(generation) << 32 | u64::from(i);
-                    let cur = self.keys[idx as usize].load(Ordering::Acquire);
-                    if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
-                        continue;
-                    }
-                    changed.push((idx, handle));
-                }
-            }
+            self.collect_changed_ranges(ranges, start, step, &mut changed);
             if !changed.is_empty() {
                 self.sync_changed(&changed);
             }
@@ -1503,7 +1548,7 @@ impl MetalHeap {
         });
     }
 
-    fn sync_changed(&self, changed: &[(u32, u64)]) {
+    pub(super) fn sync_changed(&self, changed: &[(u32, u64)]) {
         let timed = make_kinds_on();
         let _timed = SyncTimer::start_if(timed, 1);
         if timed {
@@ -1545,34 +1590,31 @@ impl MetalHeap {
                 let _building = crate::metal::memory::BUILDING.read();
                 let move_epoch = if buf_cache { crate::metal::memory::move_epoch() } else { 0 };
                 drop(t);
-                let mut pos = 0usize;
-                while pos < changed.len() {
-                    let sid = (changed[pos].0 as usize >> 8) & (SLOT_LOCKS - 1);
-                    let mut end_pos = pos + 1;
-                    while end_pos < changed.len() && ((changed[end_pos].0 as usize >> 8) & (SLOT_LOCKS - 1)) == sid {
-                        end_pos += 1;
+                let mut run_stripes = |bc: &mut Option<BufferShard>| {
+                    if buf_cache
+                        && let Some(s) = bc.as_mut()
+                        && s.epoch != move_epoch
+                    {
+                        if !s.entries.is_empty() {
+                            BUFFER_CLEARS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        s.entries.clear();
+                        s.epoch = move_epoch;
                     }
-                    let t = SyncTimer::start_if(timed, 6);
-                    let mut stripe = self.slot_locks[sid].lock().unwrap_or_else(|e| e.into_inner());
-                    drop(t);
-                    stripe_live.clear();
-                    batch_keys.clear();
-                    if buf_cache {
-                        BUFFER_CACHE.with(|bc| {
-                            let mut bc = bc.borrow_mut();
-                            let shard = match bc.as_mut() {
-                                Some(s) => {
-                                    if s.epoch != move_epoch {
-                                        if !s.entries.is_empty() {
-                                            BUFFER_CLEARS.fetch_add(1, Ordering::Relaxed);
-                                        }
-                                        s.entries.clear();
-                                        s.epoch = move_epoch;
-                                    }
-                                    Some(&s.entries)
-                                }
-                                None => None,
-                            };
+                    let mut pos = 0usize;
+                    while pos < changed.len() {
+                        let sid = (changed[pos].0 as usize >> 8) & (SLOT_LOCKS - 1);
+                        let mut end_pos = pos + 1;
+                        while end_pos < changed.len() && ((changed[end_pos].0 as usize >> 8) & (SLOT_LOCKS - 1)) == sid {
+                            end_pos += 1;
+                        }
+                        let t = SyncTimer::start_if(timed, 6);
+                        let mut stripe = self.slot_locks[sid].lock().unwrap_or_else(|e| e.into_inner());
+                        drop(t);
+                        stripe_live.clear();
+                        batch_keys.clear();
+                        {
+                            let shard = if buf_cache { bc.as_ref().map(|s| &s.entries) } else { None };
                             for &(idx, handle) in &changed[pos..end_pos] {
                                 // Re-read under the stripe lock so a slower thread cannot overwrite a newer record.
                                 // SAFETY: the caller verified the page containing `handle` is mapped.
@@ -1586,7 +1628,6 @@ impl MetalHeap {
                                     self.clear_in_stripe(&mut stripe, idx, drops);
                                     continue;
                                 }
-                                let mut buf_hit = false;
                                 if let Some(entries) = shard
                                     && let Some(cached) = entries.get(&key)
                                     && self.write_cached_buffer_in_stripe(
@@ -1604,9 +1645,6 @@ impl MetalHeap {
                                     )
                                 {
                                     local_buf_hits += 1;
-                                    buf_hit = true;
-                                }
-                                if buf_hit {
                                     continue;
                                 }
                                 if self.try_write_view_or_placed_cached_in_stripe(
@@ -1627,80 +1665,55 @@ impl MetalHeap {
                                 stripe_live.push((idx, key));
                                 batch_keys.push((i, generation));
                             }
-                        });
-                    } else {
-                        for &(idx, handle) in &changed[pos..end_pos] {
-                            // Re-read under the stripe lock so a slower thread cannot overwrite a newer record.
-                            // SAFETY: the caller verified the page containing `handle` is mapped.
-                            let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-                            let key = u64::from(generation) << 32 | u64::from(i);
-                            let cur = self.keys[idx as usize].load(Ordering::Acquire);
-                            if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
-                                continue;
-                            }
-                            if tag != VIEW_TAG || key == 0 {
-                                self.clear_in_stripe(&mut stripe, idx, drops);
-                            } else if self.try_write_view_or_placed_cached_in_stripe(
-                                &mut stripe,
-                                idx,
-                                key,
-                                i,
-                                generation,
-                                cache,
-                                frame,
-                                &mut cache_hit,
-                                drops,
-                                &mut local_view_hits,
-                                timed,
-                            ) {
-                                // Written from view/placed cache.
-                            } else {
-                                stripe_live.push((idx, key));
-                                batch_keys.push((i, generation));
-                            }
                         }
-                    }
-                    if !batch_keys.is_empty() {
-                        // Defer `WrapCacheGuard::enter()` until a slot actually misses all caches
-                        // (strictly inside `_building` lifetime).
-                        let _wrap_cache = crate::metal::memory::WrapCacheGuard::enter();
-                        let forgot_before = super::views_forgot();
-                        let t = SyncTimer::start_if(timed, 7);
-                        super::views_at_batch(batch_keys, pins);
-                        drop(t);
-                        let records = stripe_live.iter().copied().zip(batch_keys.iter().copied());
-                        for (((idx, key), (i, generation)), pin) in records.zip(pins.iter_mut()) {
-                            self.write_view_in_stripe(
-                                &mut stripe,
-                                idx,
-                                key,
-                                i,
-                                generation,
-                                pin,
-                                cache,
-                                drops,
-                                noted,
-                                table_inserts,
-                                placed_inserts,
-                                buf_inserts,
-                                &mut local_view_misses,
-                                timed,
-                            );
-                        }
-                        // Held pins were already moved into `drops.views`; remaining
-                        // entries have `held == [0, 0]` so clearing here never drops COM refs.
-                        pins.clear();
-                        drop(stripe);
-                        drop(_wrap_cache);
-                        if !table_inserts.is_empty() || !placed_inserts.is_empty() || !buf_inserts.is_empty() {
-                            let t = SyncTimer::start_if(timed, 8);
-                            insert_view_cache_batch(table_inserts, forgot_before);
-                            insert_placed_cache_batch(placed_inserts);
-                            insert_buffer_cache(buf_inserts);
+                        if !batch_keys.is_empty() {
+                            // Defer `WrapCacheGuard::enter()` until a slot actually misses all caches
+                            // (strictly inside `_building` lifetime).
+                            let _wrap_cache = crate::metal::memory::WrapCacheGuard::enter();
+                            let forgot_before = super::views_forgot();
+                            let t = SyncTimer::start_if(timed, 7);
+                            super::views_at_batch(batch_keys, pins);
                             drop(t);
+                            let records = stripe_live.iter().copied().zip(batch_keys.iter().copied());
+                            for (((idx, key), (i, generation)), pin) in records.zip(pins.iter_mut()) {
+                                self.write_view_in_stripe(
+                                    &mut stripe,
+                                    idx,
+                                    key,
+                                    i,
+                                    generation,
+                                    pin,
+                                    cache,
+                                    drops,
+                                    noted,
+                                    table_inserts,
+                                    placed_inserts,
+                                    buf_inserts,
+                                    &mut local_view_misses,
+                                    timed,
+                                );
+                            }
+                            // Held pins were already moved into `drops.views`; remaining
+                            // entries have `held == [0, 0]` so clearing here never drops COM refs.
+                            pins.clear();
+                            drop(stripe);
+                            drop(_wrap_cache);
+                            if !table_inserts.is_empty() || !placed_inserts.is_empty() || !buf_inserts.is_empty() {
+                                let t = SyncTimer::start_if(timed, 8);
+                                insert_view_cache_batch(table_inserts, forgot_before);
+                                insert_placed_cache_batch(placed_inserts);
+                                insert_buffer_cache_into(bc, buf_inserts);
+                                drop(t);
+                            }
                         }
+                        pos = end_pos;
                     }
-                    pos = end_pos;
+                };
+                if buf_cache {
+                    BUFFER_CACHE.with(|bc| run_stripes(&mut bc.borrow_mut()));
+                } else {
+                    let mut none = None;
+                    run_stripes(&mut none);
                 }
                 if !noted.is_empty() {
                     let t = SyncTimer::start_if(timed, 9);
@@ -2005,7 +2018,7 @@ impl MetalHeap {
         let has_view = view.is_some();
         if cache
             && has_view
-            && self.cacheable(generation)
+            && self.cacheable(i, generation)
             && wrap_id == 0
             && meta.missed_va == 0
             && new_texback.is_none()
@@ -2061,7 +2074,7 @@ impl MetalHeap {
                 },
             ));
         }
-        if cache && has_view && self.cacheable(generation) {
+        if cache && has_view && self.cacheable(i, generation) {
             *local_view_misses += 1;
         }
         let defer_view = view.as_ref().is_some_and(|v| v.has_held());
@@ -2182,13 +2195,15 @@ impl MetalHeap {
         }
     }
 
-    /// Whether entries of views of record generation `generation` are kept:
-    /// table views, and with `HAYT_METAL_PLACED_CACHE` placed views in a
-    /// view heap.
-    fn cacheable(&self, generation: u32) -> bool {
+    /// Whether entries of views of record `(i, generation)` are kept:
+    /// table views, and with `HAYT_METAL_PLACED_CACHE` placed non-buffer views
+    /// in a view heap (buffers live in thread-local `BUFFER_CACHE`).
+    fn cacheable(&self, i: u32, generation: u32) -> bool {
         match super::inline::kind(generation) {
             0 => true,
-            super::inline::PLACED => !self.sampler && placed_cache_on(),
+            super::inline::PLACED => {
+                !self.sampler && placed_cache_on() && !super::inline::is_placed_buffer(i, generation)
+            }
             _ => false,
         }
     }
@@ -2210,7 +2225,7 @@ impl MetalHeap {
         local_view_hits: &mut u64,
         timed: bool,
     ) -> bool {
-        if !cache || !self.cacheable(generation) {
+        if !cache || !self.cacheable(i, generation) {
             return false;
         }
         let _timed = SyncTimer::start_if(timed, 2);

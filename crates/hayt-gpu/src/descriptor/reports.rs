@@ -262,11 +262,10 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
                 let chunk_count = count.div_ceil(CHUNK);
                 let (slots, chunks) = if chunk_count <= CHUNKS_PRE_BYTES {
                     let total = CHUNKS_PRE_BYTES + count;
-                    let buf: &'static [AtomicU8] = Box::leak((0..total).map(|_| AtomicU8::new(0)).collect());
+                    let buf = alloc_aligned_bytes(total);
                     (&buf[CHUNKS_PRE_BYTES..total], &buf[..chunk_count])
                 } else {
-                    let bytes = |n: usize| -> &'static [AtomicU8] { Box::leak((0..n).map(|_| AtomicU8::new(0)).collect()) };
-                    (bytes(count), bytes(chunk_count))
+                    (alloc_aligned_bytes(count), alloc_aligned_bytes(chunk_count))
                 };
                 let blocks = (count * 32).div_ceil(1 << 16);
                 (slots, chunks, &*Box::leak((0..blocks).map(|_| AtomicUsize::new(0)).collect()))
@@ -370,6 +369,14 @@ fn mark_slot(slot: usize, by: u8) {
     }
 }
 
+fn alloc_aligned_bytes(n: usize) -> &'static [AtomicU8] {
+    let words = n.div_ceil(8).max(1);
+    let leaked: &'static [AtomicU64] = Box::leak((0..words).map(|_| AtomicU64::new(0)).collect());
+    // SAFETY: `AtomicU64` has alignment 8 (>= 1) and size `words * 8 >= n`;
+    // every byte is initialized to 0 and leaked for `'static`.
+    unsafe { std::slice::from_raw_parts(leaked.as_ptr().cast::<AtomicU8>(), n) }
+}
+
 /// The told slots of the heap at `start`, each mark cleared, as runs of
 /// slots `(first, count)` in order; empty if it is not the marked heap.
 ///
@@ -383,13 +390,45 @@ pub(crate) fn take(start: u64) -> Vec<(u32, u32)> {
     };
     let mut runs: Vec<(u32, u32)> = Vec::new();
     let mut by = [0u64; 2];
-    for (c, chunk) in a.chunks.iter().enumerate() {
+    let chunks_len = a.chunks.len();
+    let chunks_ptr = a.chunks.as_ptr();
+    let slots_ptr = a.slots.as_ptr();
+    let take_chunk = |c: usize, runs: &mut Vec<(u32, u32)>, by: &mut [u64; 2]| {
         // Cleared before its slots are read: a mark set meanwhile sets it again.
-        if chunk.load(Relaxed) == 0 || chunk.swap(0, AcqRel) == 0 {
-            continue;
+        if a.chunks[c].load(Relaxed) == 0 || a.chunks[c].swap(0, AcqRel) == 0 {
+            return;
         }
         let first = c * CHUNK;
-        for (i, slot) in a.slots[first..(first + CHUNK).min(a.count)].iter().enumerate() {
+        let end = (first + CHUNK).min(a.count);
+        let mut s = first;
+        while s + 8 <= end {
+            // SAFETY: `a.slots` is 8-byte aligned (`alloc_aligned_bytes`), `CHUNK == 128`
+            // is a multiple of 8, and `s + 8 <= end <= a.count`.
+            let w = unsafe { &*(slots_ptr.add(s).cast::<AtomicU64>()) };
+            if w.load(Relaxed) == 0 {
+                s += 8;
+                continue;
+            }
+            let mut bits = w.swap(0, AcqRel);
+            if bits == 0 {
+                s += 8;
+                continue;
+            }
+            while bits != 0 {
+                let lane = (bits.trailing_zeros() / 8) as usize;
+                let mark = ((bits >> (lane * 8)) & 0xff) as u8;
+                bits &= !(0xffu64 << (lane * 8));
+                by[usize::from(mark != STORE)] += 1;
+                let index = (s + lane) as u32;
+                match runs.last_mut() {
+                    Some((at, len)) if *at + *len == index => *len += 1,
+                    _ => runs.push((index, 1)),
+                }
+            }
+            s += 8;
+        }
+        for idx in s..end {
+            let slot = &a.slots[idx];
             if slot.load(Relaxed) == 0 {
                 continue;
             }
@@ -398,12 +437,27 @@ pub(crate) fn take(start: u64) -> Vec<(u32, u32)> {
                 continue;
             }
             by[usize::from(mark != STORE)] += 1;
-            let index = (first + i) as u32;
+            let index = idx as u32;
             match runs.last_mut() {
                 Some((at, len)) if *at + *len == index => *len += 1,
                 _ => runs.push((index, 1)),
             }
         }
+    };
+    let mut c = 0usize;
+    while c + 8 <= chunks_len {
+        // SAFETY: `a.chunks` is 8-byte aligned (`alloc_aligned_bytes`) and `c + 8 <= chunks_len`.
+        let mut word = unsafe { &*(chunks_ptr.add(c).cast::<AtomicU64>()) }.load(Relaxed);
+        while word != 0 {
+            let lane = (word.trailing_zeros() / 8) as usize;
+            word &= !(0xffu64 << (lane * 8));
+            take_chunk(c + lane, &mut runs, &mut by);
+        }
+        c += 8;
+    }
+    while c < chunks_len {
+        take_chunk(c, &mut runs, &mut by);
+        c += 1;
     }
     COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
     COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
@@ -778,6 +832,19 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let_go_now(self.0);
         }
+    }
+
+    #[test]
+    fn take_handles_non_multiple_of_eight_count_and_tail_slots() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x9000_0000u64;
+        assert!(adopt_as(start, 1005, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        for slot in [0u64, 7, 8, 127, 128, 999, 1000, 1002, 1004] {
+            mark_slot(slot as usize, if slot & 1 == 0 { STORE } else { COPY });
+        }
+        assert_eq!(take(start), [(0, 1), (7, 2), (127, 2), (999, 2), (1002, 1), (1004, 1)]);
+        assert_eq!(take(start), []);
     }
 
     /// Slots marked as the stores mark them come out once each, as runs in

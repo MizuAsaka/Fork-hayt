@@ -1443,15 +1443,28 @@ thread_local! {
     static WRAP_CACHE: std::cell::RefCell<WrapCache> = const { std::cell::RefCell::new(WrapCache::new()) };
 }
 
-/// `HAYT_METAL_PUMP_WRAP_CACHE=1` (off unless
-/// set). A pump looks every address of a batch's commands up in the wraps,
-/// each lookup taking the wraps' lock; with the switch it keeps
-/// the thread's cache of the last wraps found ([`WrapCacheGuard`]) for the
-/// batch, as the heap slots' sync does, under the `BUILDING` it reads anyway.
+fn parse_pump_wrap_cache(raw: Option<&str>, under_mast: bool) -> bool {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "false" | "no" | "off") => false,
+        Some("1" | "true" | "yes" | "on") => true,
+        _ => under_mast,
+    }
+}
+
+/// `HAYT_METAL_PUMP_WRAP_CACHE=1` (off unless set, except under Mast where it
+/// defaults on). A pump looks every address of a batch's commands up in the
+/// wraps, each lookup taking the wraps' lock; with the switch it keeps the
+/// thread's cache of the last wraps found ([`WrapCacheGuard`]) for the batch,
+/// as the heap slots' sync does, under the `BUILDING` it reads anyway.
 pub(crate) fn pump_wrap_cache() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("HAYT_METAL_PUMP_WRAP_CACHE");
+        let raw = std::env::var("HAYT_METAL_PUMP_WRAP_CACHE").ok();
+        #[cfg(windows)]
+        let under_mast = hayt_core::under_mast();
+        #[cfg(not(windows))]
+        let under_mast = false;
+        let on = parse_pump_wrap_cache(raw.as_deref(), under_mast);
         if on {
             tracing::info!("HAYT_METAL_PUMP_WRAP_CACHE=1: a batch of submissions resolves its addresses with the thread's wrap cache");
         }
@@ -2458,6 +2471,35 @@ fn note_miss() {
         // for the entire dynamic extent `SINK` points to it.
         unsafe { (*ptr).had_miss = true };
     }
+}
+
+/// True while the current thread is inside [`collecting`] / [`collecting_into`].
+#[inline]
+pub(crate) fn is_collecting() -> bool {
+    !SINK.with(std::cell::Cell::get).is_null()
+}
+
+/// Runs `f` keeping active wrap pinning (`SINK`) intact, without letting
+/// descriptor-heap translation misses inside `f` set the enclosing segment's
+/// `Pins::had_miss` (descriptor slots re-mirror via `forgotten`, not `stream.resolved`).
+#[inline]
+pub(crate) fn ignoring_misses<R>(f: impl FnOnce() -> R) -> R {
+    let ptr = SINK.with(std::cell::Cell::get);
+    if ptr.is_null() {
+        return f();
+    }
+    // SAFETY: `collecting_into` holds exclusive access to `*ptr` on this thread.
+    let prev = unsafe { (*ptr).had_miss };
+    struct Guard(*mut Pins, bool);
+    impl Drop for Guard {
+        #[inline]
+        fn drop(&mut self) {
+            // SAFETY: same as above.
+            unsafe { (*self.0).had_miss = self.1 };
+        }
+    }
+    let _guard = Guard(ptr, prev);
+    f()
 }
 
 /// mac: pins `handle` as [`translate`] does when it finds it (a slot written from a kept buffer entry, which skips
@@ -4663,6 +4705,45 @@ mod tests {
         for k in 1..=12u64 {
             assert_eq!(count_of(base + k), 0, "handle {k} leaked");
         }
+    }
+
+    #[test]
+    fn ignoring_misses_preserves_pins_and_restores_had_miss() {
+        let base = 0xDEAD_0000_0002_0000u64;
+        let mut pins = Pins::default();
+        assert!(!is_collecting());
+        collecting_into(&mut pins, || {
+            assert!(is_collecting());
+            ignoring_misses(|| {
+                pin(base + 1);
+                note_miss();
+            });
+            assert!(!pins.had_miss, "ignoring_misses must restore false");
+            note_miss();
+            ignoring_misses(|| {
+                pin(base + 2);
+            });
+        });
+        assert!(!is_collecting());
+        assert!(pins.had_miss, "ignoring_misses must preserve true");
+        assert_eq!(pins.inline_len, 2);
+        drop(pins);
+    }
+
+    #[test]
+    fn pump_wrap_cache_parse() {
+        assert!(!parse_pump_wrap_cache(None, false));
+        assert!(parse_pump_wrap_cache(None, true));
+        assert!(!parse_pump_wrap_cache(Some("0"), true));
+        assert!(!parse_pump_wrap_cache(Some(" off "), true));
+        assert!(!parse_pump_wrap_cache(Some("false"), true));
+        assert!(!parse_pump_wrap_cache(Some("no"), true));
+        assert!(parse_pump_wrap_cache(Some("1"), false));
+        assert!(parse_pump_wrap_cache(Some(" TRUE "), false));
+        assert!(parse_pump_wrap_cache(Some("yes"), false));
+        assert!(parse_pump_wrap_cache(Some("on"), false));
+        assert!(parse_pump_wrap_cache(Some("unknown"), true));
+        assert!(!parse_pump_wrap_cache(Some("unknown"), false));
     }
 
     fn p1_placeholder(s: &[u64]) -> usize {

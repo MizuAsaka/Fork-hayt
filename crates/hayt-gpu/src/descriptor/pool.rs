@@ -106,11 +106,29 @@ impl Pool {
 
     /// Named variant of [`Pool::new`] so distinct pools can be identified in profiles.
     pub(crate) fn new_named(threads: usize, prefix: &str) -> Pool {
+        Self::new_named_qos(threads, prefix, false)
+    }
+
+    /// Named variant of [`Pool::new`] that optionally promotes worker threads to
+    /// `USER_INTERACTIVE` QoS under `HAYT_METAL_SUBMIT_QOS`.
+    pub(crate) fn new_named_qos(threads: usize, prefix: &str, promote_qos: bool) -> Pool {
         let shared = Arc::new(Shared::default());
         let mut workers = 0;
         for i in 1..threads.max(1) {
             let shared = shared.clone();
-            let started = std::thread::Builder::new().name(format!("{prefix}-{i}")).spawn(move || {
+            let worker_name = format!("{prefix}-{i}");
+            let started = std::thread::Builder::new().name(worker_name.clone()).spawn(move || {
+                #[cfg(windows)]
+                if promote_qos && std::env::var("HAYT_METAL_SUBMIT_QOS").as_deref() != Ok("0") {
+                    let (ok, qos_err, _, _) = crate::metal::bridge::promote_current_thread_qos(false);
+                    if ok {
+                        tracing::info!(thread = %worker_name, "metal: promoted Mast pool worker to USER_INTERACTIVE QoS");
+                    } else {
+                        tracing::warn!(thread = %worker_name, qos_err, "metal: failed to promote Mast pool worker QoS");
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = promote_qos;
                 let mut state = shared.state();
                 // The round this thread last worked in: its indices are all
                 // taken, so it is not entered again while it stays open.
@@ -225,7 +243,7 @@ pub(crate) fn mast_tex_pool() -> Option<&'static Pool> {
         if !mast_no_rayon() {
             return None;
         }
-        let pool = Pool::new_named(4, "hayt-mast-tex");
+        let pool = Pool::new_named_qos(4, "hayt-mast-tex", true);
         tracing::info!(
             threads = pool.threads(),
             "HAYT_MAST_NO_RAYON: using dedicated Pool for texture uploads (avoiding FlushProcessWriteBuffers)"
@@ -243,7 +261,7 @@ pub(crate) fn mast_heap_pool() -> Option<&'static Pool> {
         if !mast_no_rayon() {
             return None;
         }
-        let pool = Pool::new_named(4, "hayt-mast-heap");
+        let pool = Pool::new_named_qos(4, "hayt-mast-heap", true);
         tracing::info!(
             threads = pool.threads(),
             "HAYT_MAST_NO_RAYON: using dedicated Pool for heap syncs (avoiding FlushProcessWriteBuffers)"
