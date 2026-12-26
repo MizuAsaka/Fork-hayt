@@ -364,9 +364,44 @@ fn tile_all(
             .saturating_mul(s.depth as usize)
             .min(mapped.len() - from);
         let linear = &mapped[from..from + len];
-        layout
-            .tile(tiled, mip, slice, linear, pitch, pitch * s.rows as usize)
-            .map_err(|e| (e, mip, slice))?;
+        let tiled_res = if linear.len() >= 4096 {
+            let mut args = hayt_metal_bridge::mast_native::TextureWalkArgs {
+                dimension: match layout.desc.dimension {
+                    hayt_formats::texture::Dimension::Tex1d => 0,
+                    hayt_formats::texture::Dimension::Tex2d => 1,
+                    hayt_formats::texture::Dimension::Tex3d => 2,
+                },
+                width: layout.desc.width,
+                height: layout.desc.height,
+                depth: layout.desc.depth,
+                mips: layout.desc.mips,
+                element_bytes: layout.desc.element_bytes,
+                block: layout.desc.block,
+                samples: layout.desc.samples,
+                swizzle: layout.desc.swizzle.0,
+                kind: hayt_metal_bridge::mast_native::WALK_TILE,
+                mip,
+                slice,
+                row_start: 0,
+                row_end: 0,
+                row_pitch: pitch as u64,
+                depth_pitch: (pitch * s.rows as usize) as u64,
+                tiled_ptr: tiled.as_mut_ptr() as u64,
+                tiled_len: tiled.len() as u64,
+                linear_ptr: linear.as_ptr() as u64,
+                linear_len: linear.len() as u64,
+                ok: 0,
+            };
+            match hayt_metal_bridge::mast_native::texture_walk(&mut args) {
+                Some(true) => Ok(()),
+                Some(false) | None => {
+                    layout.tile(tiled, mip, slice, linear, pitch, pitch * s.rows as usize)
+                }
+            }
+        } else {
+            layout.tile(tiled, mip, slice, linear, pitch, pitch * s.rows as usize)
+        };
+        tiled_res.map_err(|e| (e, mip, slice))?;
     }
     Ok(())
 }

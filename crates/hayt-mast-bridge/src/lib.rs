@@ -7,6 +7,7 @@
 // workloads run directly on ARM64 in the shared guest address space without copies.
 
 pub mod abi;
+pub mod ops;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -171,9 +172,10 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
             // SAFETY: Caller passed a valid `VersionArgs`.
             let a = unsafe { &mut *args.cast::<VersionArgs>() };
             a.abi = NATIVE_ABI_VERSION;
-            // Bit 0: libdeflate zlib available, bit 1: BCPack decode available,
-            // bit 2: BCPack tables already initialized.
-            a.flags = 0x3 | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
+            // Bit 0: libdeflate zlib, bit 1: BCPack decode, bit 2: BCPack tables ready,
+            // bit 3: safe_copy, bit 4: hash_bytes, bit 5: copy_and_hash_pages,
+            // bit 6: texture_walk.
+            a.flags = 0x7b | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
             a.ok = 1;
             HAYT_MBI_OK
         }
@@ -237,6 +239,75 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
             if bcpack::decode(mode, src, dst, tables).is_ok() {
                 a.ok = 1;
             }
+            HAYT_MBI_OK
+        }
+        ops::OP_SAFE_COPY => {
+            // SAFETY: Caller passed a valid `SafeCopyArgs`.
+            let a = unsafe { &mut *args.cast::<ops::SafeCopyArgs>() };
+            a.ok = u64::from(ops::safe_copy_native(a.src, a.dst, a.len));
+            HAYT_MBI_OK
+        }
+        ops::OP_HASH_BYTES => {
+            // SAFETY: Caller passed a valid `HashBytesArgs`.
+            let a = unsafe { &mut *args.cast::<ops::HashBytesArgs>() };
+            a.hash = 0;
+            a.zero_hit = 0;
+            a.ok = 0;
+            let Some(bytes) = (unsafe { guest_slice(a.ptr, a.len) }) else {
+                return HAYT_MBI_OK;
+            };
+            let (h, hit) = ops::verify_page_hash_native(bytes, a.previous, a.fast != 0);
+            a.hash = h;
+            a.zero_hit = u64::from(hit);
+            a.ok = 1;
+            HAYT_MBI_OK
+        }
+        ops::OP_COPY_AND_HASH_PAGES => {
+            // SAFETY: Caller passed a valid `CopyAndHashPagesArgs`.
+            let a = unsafe { &mut *args.cast::<ops::CopyAndHashPagesArgs>() };
+            a.ok = 0;
+            let Ok(count) = usize::try_from(a.reqs_len) else {
+                return HAYT_MBI_OK;
+            };
+            if count == 0 {
+                a.ok = 1;
+                return HAYT_MBI_OK;
+            }
+            if a.reqs_ptr == 0 || a.dst_base == 0 {
+                return HAYT_MBI_OK;
+            }
+            // SAFETY: Caller guarantees `reqs` is live and mutable, and `dst_base` covers all ranges.
+            let reqs = unsafe {
+                std::slice::from_raw_parts_mut(a.reqs_ptr as *mut ops::PageVerifyReq, count)
+            };
+            let fast = a.fast != 0;
+            for req in reqs {
+                if req.off_hi <= req.off_lo {
+                    req.out_hash = 0;
+                    req.zero_hit = 0;
+                    continue;
+                }
+                let len = req.off_hi - req.off_lo;
+                let dst = a.dst_base.wrapping_add(req.off_lo);
+                if a.src_base != 0 {
+                    let src = a.src_base.wrapping_add(req.off_lo);
+                    // SAFETY: Caller guarantees `dst` covers `[off_lo, off_hi)`.
+                    unsafe { ops::copy_mapped_native(dst, src, len) };
+                }
+                // SAFETY: `dst..dst+len` was populated (either copied above or by the
+                // caller when `src_base == 0` hash-only batch mode) and is live.
+                let slice = unsafe { std::slice::from_raw_parts(dst as *const u8, len as usize) };
+                let (h, hit) = ops::verify_page_hash_native(slice, req.prev_hash, fast);
+                req.out_hash = h;
+                req.zero_hit = u64::from(hit);
+            }
+            a.ok = 1;
+            HAYT_MBI_OK
+        }
+        ops::OP_TEXTURE_WALK => {
+            // SAFETY: Caller passed a valid `TextureWalkArgs`.
+            let a = unsafe { &mut *args.cast::<ops::TextureWalkArgs>() };
+            a.ok = u64::from(unsafe { ops::run_texture_walk(a) });
             HAYT_MBI_OK
         }
         _ => HAYT_MBI_FAILED,
@@ -337,7 +408,7 @@ mod tests {
             assert_eq!(hayt_native_call(OP_VERSION, (&raw mut ver).cast()), HAYT_MBI_OK);
             assert_eq!(ver.ok, 1);
             assert_eq!(ver.abi, NATIVE_ABI_VERSION);
-            assert_eq!(ver.flags & 0x3, 0x3);
+            assert_eq!(ver.flags & 0x7b, 0x7b);
 
             (b.process_detach.unwrap())();
         }
@@ -416,5 +487,63 @@ mod tests {
         assert_eq!(unsafe { hayt_native_call(OP_BCPACK_DECODE, (&raw mut dec).cast()) }, HAYT_MBI_OK);
         assert_eq!(dec.ok, 1);
         assert_eq!(dst, expected);
+    }
+
+    #[test]
+    fn copy_and_hash_pages_hash_only_batch_matches_hash_bytes() {
+        let mut buf = vec![0u8; 8192];
+        for (i, b) in buf[4096..].iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(17).wrapping_add(3);
+        }
+        let mut single = ops::HashBytesArgs {
+            ptr: buf[4096..].as_ptr() as u64,
+            len: 4096,
+            previous: 0,
+            fast: 0,
+            hash: 0,
+            zero_hit: 0,
+            ok: 0,
+        };
+        // SAFETY: valid `HashBytesArgs` pointing to live buffer.
+        assert_eq!(
+            unsafe { hayt_native_call(ops::OP_HASH_BYTES, (&raw mut single).cast()) },
+            HAYT_MBI_OK
+        );
+        assert_eq!(single.ok, 1);
+
+        let mut reqs = [
+            ops::PageVerifyReq {
+                off_lo: 0,
+                off_hi: 4096,
+                prev_hash: 1,
+                out_hash: 0,
+                zero_hit: 0,
+            },
+            ops::PageVerifyReq {
+                off_lo: 4096,
+                off_hi: 8192,
+                prev_hash: 0,
+                out_hash: 0,
+                zero_hit: 0,
+            },
+        ];
+        let mut batch = ops::CopyAndHashPagesArgs {
+            src_base: 0,
+            dst_base: buf.as_mut_ptr() as u64,
+            reqs_ptr: reqs.as_mut_ptr() as u64,
+            reqs_len: reqs.len() as u64,
+            fast: 1,
+            ok: 0,
+        };
+        // SAFETY: valid `CopyAndHashPagesArgs` with `src_base == 0` hash-only mode.
+        assert_eq!(
+            unsafe { hayt_native_call(ops::OP_COPY_AND_HASH_PAGES, (&raw mut batch).cast()) },
+            HAYT_MBI_OK
+        );
+        assert_eq!(batch.ok, 1);
+        assert_eq!(reqs[0].out_hash, 1);
+        assert_eq!(reqs[0].zero_hit, 1);
+        assert_eq!(reqs[1].out_hash, single.hash);
+        assert_eq!(reqs[1].zero_hit, 0);
     }
 }

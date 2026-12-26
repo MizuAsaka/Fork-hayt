@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod dualsense;
 pub mod hdr;
 pub mod live;
+pub mod mast_native;
 #[cfg(windows)]
 pub mod mouse;
 pub mod overlay;

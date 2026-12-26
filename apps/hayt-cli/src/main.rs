@@ -402,6 +402,7 @@ fn ensure_mast_native_bridge(repo_root: &Path, bridge_dir: &Path) -> Result<()> 
         repo_root.join("crates/hayt-mast-bridge/Cargo.toml"),
         repo_root.join("crates/hayt-mast-bridge/src/abi.rs"),
         repo_root.join("crates/hayt-mast-bridge/src/lib.rs"),
+        repo_root.join("crates/hayt-mast-bridge/src/ops.rs"),
         repo_root.join("tools/macos/build-mast-native.sh"),
     ];
     let up_to_date = match (fresh(&dylib), fresh(&conf)) {

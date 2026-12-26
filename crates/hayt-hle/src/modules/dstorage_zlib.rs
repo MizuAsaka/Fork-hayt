@@ -53,7 +53,7 @@ fn backend() -> Backend {
 
 /// Inflates an RFC 1950 zlib stream into `out`, returning the bytes written.
 pub(crate) fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, i32> {
-    if let Some(res) = super::mast_native::zlib_inflate(source, out) {
+    if let Some(res) = hayt_metal_bridge::mast_native::zlib_inflate(source, out) {
         return res;
     }
     match backend() {

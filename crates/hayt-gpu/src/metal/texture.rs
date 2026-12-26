@@ -3610,10 +3610,79 @@ fn is_all_zero(bytes: &[u8]) -> bool {
     rest.iter().all(|&b| b == 0)
 }
 
+/// Minimum byte length before crossing Mast's MBI trampoline for native ARM64
+/// hashing or texture detiling/tiling.
+///
+/// Must be identical across `verify_page_hash`, `hash_bytes`, and the batched
+/// dirty-page path so initial subresource/page hashes match dirty-page hashes.
+const NATIVE_HASH_MIN_BYTES: usize = 4096;
+const NATIVE_WALK_MIN_BYTES: usize = 4096;
+
 /// [`hash_bytes`] of a page whose last hash was `previous`: with `fast`, a
 /// page last all zero that still is gives `1` without hashing.
 #[inline]
+fn native_detile(
+    layout: &hayt_formats::texture::Layout,
+    tiled: &[u8],
+    mip: u32,
+    slice: u32,
+    linear: &mut [u8],
+    row_pitch: usize,
+    depth_pitch: usize,
+    band: Option<std::ops::Range<u32>>,
+) -> Option<Result<(), hayt_formats::texture::Error>> {
+    if linear.len() < NATIVE_WALK_MIN_BYTES
+        || !hayt_metal_bridge::mast_native::has_cap(hayt_metal_bridge::mast_native::CAP_TEXTURE_WALK)
+    {
+        return None;
+    }
+    let (kind, row_start, row_end) = match band {
+        Some(r) => (hayt_metal_bridge::mast_native::WALK_DETILE_ROWS_BAND, r.start, r.end),
+        None => (hayt_metal_bridge::mast_native::WALK_DETILE, 0, 0),
+    };
+    let mut args = hayt_metal_bridge::mast_native::TextureWalkArgs {
+        dimension: match layout.desc.dimension {
+            hayt_formats::texture::Dimension::Tex1d => 0,
+            hayt_formats::texture::Dimension::Tex2d => 1,
+            hayt_formats::texture::Dimension::Tex3d => 2,
+        },
+        width: layout.desc.width,
+        height: layout.desc.height,
+        depth: layout.desc.depth,
+        mips: layout.desc.mips,
+        element_bytes: layout.desc.element_bytes,
+        block: layout.desc.block,
+        samples: layout.desc.samples,
+        swizzle: layout.desc.swizzle.0,
+        kind,
+        mip,
+        slice,
+        row_start,
+        row_end,
+        row_pitch: row_pitch as u64,
+        depth_pitch: depth_pitch as u64,
+        tiled_ptr: tiled.as_ptr() as u64,
+        tiled_len: tiled.len() as u64,
+        linear_ptr: linear.as_mut_ptr() as u64,
+        linear_len: linear.len() as u64,
+        ok: 0,
+    };
+    match hayt_metal_bridge::mast_native::texture_walk(&mut args)? {
+        true => Some(Ok(())),
+        false => None,
+    }
+}
+
+#[inline]
 fn verify_page_hash(bytes: &[u8], previous: u64, fast: bool, hits: &mut u64) -> u64 {
+    if bytes.len() >= NATIVE_HASH_MIN_BYTES
+        && let Some((h, hit)) = hayt_metal_bridge::mast_native::hash_bytes(bytes, previous, fast)
+    {
+        if hit {
+            *hits += 1;
+        }
+        return h;
+    }
     if fast && previous == 1 && bytes.len() <= crate::watch::PAGE && is_all_zero(bytes) {
         *hits += 1;
         return 1;
@@ -3668,6 +3737,11 @@ fn hash_bytes_scalar(bytes: &[u8]) -> u64 {
 /// Fast content hash of a subresource's tiled bytes: `1` if every byte is 0,
 /// else `(hash | 4)` (never 0, 1 or 2, the hashes' markers).
 fn hash_bytes(bytes: &[u8]) -> u64 {
+    if bytes.len() >= NATIVE_HASH_MIN_BYTES
+        && let Some((h, _)) = hayt_metal_bridge::mast_native::hash_bytes(bytes, 0, false)
+    {
+        return h;
+    }
     #[cfg(target_arch = "arm64ec")]
     {
         if has_arm64_aes() {
@@ -4716,29 +4790,110 @@ impl MetalTexture {
                     let tiled = &mut tiled_vec[..len];
                     let fast = VERIFY_FAST.load(Ordering::Relaxed);
                     let mut zero_hits = 0u64;
-                    for pi in dirty_pis {
-                        let p = first_page + pi;
-                        let (off_lo, off_hi) = page_range(pi);
-                        if off_lo >= off_hi {
-                            continue;
-                        }
-                        if st.unmapped.contains(&p) {
-                            if st.page_hashes[pi] != 1 {
-                                unmapped_pages.push((pi, off_lo, off_hi));
+                    if hayt_metal_bridge::mast_native::has_cap(
+                        hayt_metal_bridge::mast_native::CAP_COPY_AND_HASH_PAGES,
+                    ) {
+                        let mut batch_meta: Vec<(usize, usize, usize)> = Vec::with_capacity(dirty_pis.len());
+                        let mut batch_reqs: Vec<hayt_metal_bridge::mast_native::PageVerifyReq> =
+                            Vec::with_capacity(dirty_pis.len());
+                        for pi in dirty_pis {
+                            let p = first_page + pi;
+                            let (off_lo, off_hi) = page_range(pi);
+                            if off_lo >= off_hi {
+                                continue;
                             }
-                            continue;
+                            if st.unmapped.contains(&p) {
+                                if st.page_hashes[pi] != 1 {
+                                    unmapped_pages.push((pi, off_lo, off_hi));
+                                }
+                                continue;
+                            }
+                            let n = off_hi - off_lo;
+                            // Copy via Mast's fast user-space ReadProcessMemory first;
+                            // batch only the hash pass across the MBI trampoline (src_base = 0).
+                            crate::host::copy_mapped(
+                                tiled[off_lo..off_hi].as_mut_ptr(),
+                                (memory + off_lo) as *const u8,
+                                n,
+                                false,
+                            );
+                            if n >= NATIVE_HASH_MIN_BYTES {
+                                batch_meta.push((pi, off_lo, off_hi));
+                                batch_reqs.push(hayt_metal_bridge::mast_native::PageVerifyReq {
+                                    off_lo: off_lo as u64,
+                                    off_hi: off_hi as u64,
+                                    prev_hash: st.page_hashes[pi],
+                                    out_hash: 0,
+                                    zero_hit: 0,
+                                });
+                            } else {
+                                let new_hash = verify_page_hash(
+                                    &tiled[off_lo..off_hi],
+                                    st.page_hashes[pi],
+                                    fast,
+                                    &mut zero_hits,
+                                );
+                                if st.page_hashes[pi] != new_hash {
+                                    changed_pages.push((pi, off_lo, off_hi, new_hash));
+                                }
+                            }
                         }
-                        crate::host::copy_mapped(
-                            tiled[off_lo..off_hi].as_mut_ptr(),
-                            (memory + off_lo) as *const u8,
-                            off_hi - off_lo,
-                            false,
-                        );
-                        let new_hash = verify_page_hash(&tiled[off_lo..off_hi], st.page_hashes[pi], fast, &mut zero_hits);
-                        if st.page_hashes[pi] == new_hash {
-                            continue;
+                        if !batch_reqs.is_empty() {
+                            if hayt_metal_bridge::mast_native::copy_and_hash_pages(
+                                0,
+                                tiled.as_mut_ptr(),
+                                &mut batch_reqs,
+                                fast,
+                            ) {
+                                for ((pi, off_lo, off_hi), req) in
+                                    batch_meta.into_iter().zip(batch_reqs)
+                                {
+                                    if req.zero_hit != 0 {
+                                        zero_hits += 1;
+                                    }
+                                    if st.page_hashes[pi] != req.out_hash {
+                                        changed_pages.push((pi, off_lo, off_hi, req.out_hash));
+                                    }
+                                }
+                            } else {
+                                for (pi, off_lo, off_hi) in batch_meta {
+                                    let new_hash = verify_page_hash(
+                                        &tiled[off_lo..off_hi],
+                                        st.page_hashes[pi],
+                                        fast,
+                                        &mut zero_hits,
+                                    );
+                                    if st.page_hashes[pi] != new_hash {
+                                        changed_pages.push((pi, off_lo, off_hi, new_hash));
+                                    }
+                                }
+                            }
                         }
-                        changed_pages.push((pi, off_lo, off_hi, new_hash));
+                    } else {
+                        for pi in dirty_pis {
+                            let p = first_page + pi;
+                            let (off_lo, off_hi) = page_range(pi);
+                            if off_lo >= off_hi {
+                                continue;
+                            }
+                            if st.unmapped.contains(&p) {
+                                if st.page_hashes[pi] != 1 {
+                                    unmapped_pages.push((pi, off_lo, off_hi));
+                                }
+                                continue;
+                            }
+                            crate::host::copy_mapped(
+                                tiled[off_lo..off_hi].as_mut_ptr(),
+                                (memory + off_lo) as *const u8,
+                                off_hi - off_lo,
+                                false,
+                            );
+                            let new_hash = verify_page_hash(&tiled[off_lo..off_hi], st.page_hashes[pi], fast, &mut zero_hits);
+                            if st.page_hashes[pi] == new_hash {
+                                continue;
+                            }
+                            changed_pages.push((pi, off_lo, off_hi, new_hash));
+                        }
                     }
                     if zero_hits > 0 {
                         ZERO_PAGE_HITS.fetch_add(zero_hits, Ordering::Relaxed);
@@ -4929,7 +5084,20 @@ impl MetalTexture {
                         };
                         // SAFETY: `batch.alloc(band_bytes)` returned a unique slice of at least `band_bytes`.
                         let band_lin = unsafe { std::slice::from_raw_parts_mut(ptr, band_bytes) };
-                        if let Err(e) = layout.detile_rows_band(tiled, mip, slice, band_lin, row as usize, rows.clone()) {
+                        let band_res = native_detile(
+                            layout,
+                            tiled,
+                            mip,
+                            slice,
+                            band_lin,
+                            row as usize,
+                            0,
+                            Some(rows.clone()),
+                        )
+                        .unwrap_or_else(|| {
+                            layout.detile_rows_band(tiled, mip, slice, band_lin, row as usize, rows.clone())
+                        });
+                        if let Err(e) = band_res {
                             batch.rewind(saved);
                             tracing::debug!(?e, mip, slice, "metal: texture rows not detiled");
                             #[cfg(test)]
@@ -4984,10 +5152,34 @@ impl MetalTexture {
                         .try_for_each(|(bi, dst)| {
                             let r0 = bi as u32 * band_rows;
                             let r1 = (r0 + band_rows).min(info.height);
-                            layout.detile_rows_band(tiled, mip, slice, dst, row as usize, r0..r1)
+                            native_detile(
+                                layout,
+                                tiled,
+                                mip,
+                                slice,
+                                dst,
+                                row as usize,
+                                0,
+                                Some(r0..r1),
+                            )
+                            .unwrap_or_else(|| {
+                                layout.detile_rows_band(tiled, mip, slice, dst, row as usize, r0..r1)
+                            })
                         })
                 } else {
-                    layout.detile(tiled, mip, slice, linear, row as usize, image as usize)
+                    native_detile(
+                        layout,
+                        tiled,
+                        mip,
+                        slice,
+                        linear,
+                        row as usize,
+                        image as usize,
+                        None,
+                    )
+                    .unwrap_or_else(|| {
+                        layout.detile(tiled, mip, slice, linear, row as usize, image as usize)
+                    })
                 };
                 if let Err(e) = detile_res {
                     batch.rewind(saved);

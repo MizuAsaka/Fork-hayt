@@ -32,6 +32,22 @@ struct zlib_args {
     uint64_t src, src_len, dst, dst_len, written, ok;
 };
 
+struct safe_copy_args {
+    uint64_t src, dst, len, ok;
+};
+
+struct hash_bytes_args {
+    uint64_t ptr, len, previous, fast, hash, zero_hit, ok;
+};
+
+struct page_verify_req {
+    uint64_t off_lo, off_hi, prev_hash, out_hash, zero_hit;
+};
+
+struct copy_and_hash_pages_args {
+    uint64_t src_base, dst_base, reqs_ptr, reqs_len, fast, ok;
+};
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -70,7 +86,7 @@ int main(int argc, char **argv) {
     assert(native_call(0u, &ver) == HAYT_MBI_OK);
     assert(ver.ok == 1);
     assert(ver.abi == 1);
-    assert((ver.flags & 0x3) == 0x3);
+    assert((ver.flags & 0x7b) == 0x7b);
 
     static const uint8_t hello_zlib[16] = {
         0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57,
@@ -90,6 +106,50 @@ int main(int argc, char **argv) {
     assert(z.ok == 1);
     assert(z.written == strlen(expected));
     assert(memcmp(out, expected, strlen(expected)) == 0);
+
+    uint8_t copy_dst[64];
+    memset(copy_dst, 0, sizeof(copy_dst));
+    struct safe_copy_args sc = {
+        (uint64_t)(uintptr_t)out,
+        (uint64_t)(uintptr_t)copy_dst,
+        strlen(expected),
+        0,
+    };
+    assert(native_call(4u, &sc) == HAYT_MBI_OK);
+    assert(sc.ok == 1);
+    assert(memcmp(copy_dst, expected, strlen(expected)) == 0);
+
+    uint8_t zeros[256];
+    memset(zeros, 0, sizeof(zeros));
+    struct hash_bytes_args hb = { (uint64_t)(uintptr_t)zeros, sizeof(zeros), 1, 1, 0, 0, 0 };
+    assert(native_call(5u, &hb) == HAYT_MBI_OK);
+    assert(hb.ok == 1 && hb.hash == 1 && hb.zero_hit == 1);
+
+    struct hash_bytes_args hb2 = { (uint64_t)(uintptr_t)copy_dst, strlen(expected), 0, 0, 0, 0, 0 };
+    assert(native_call(5u, &hb2) == HAYT_MBI_OK);
+    assert(hb2.ok == 1 && (hb2.hash & 4) == 4 && hb2.zero_hit == 0);
+
+    struct page_verify_req reqs[2] = {
+        { 0, sizeof(zeros), 1, 0, 0 },
+        { 0, strlen(expected), 0, 0, 0 },
+    };
+    uint8_t batch_buf[256 + 64];
+    memset(batch_buf, 0, sizeof(batch_buf));
+    memcpy(batch_buf + sizeof(zeros), copy_dst, strlen(expected));
+    reqs[1].off_lo = sizeof(zeros);
+    reqs[1].off_hi = sizeof(zeros) + strlen(expected);
+    struct copy_and_hash_pages_args ch = {
+        0,
+        (uint64_t)(uintptr_t)batch_buf,
+        (uint64_t)(uintptr_t)reqs,
+        2,
+        1,
+        0,
+    };
+    assert(native_call(6u, &ch) == HAYT_MBI_OK);
+    assert(ch.ok == 1);
+    assert(reqs[0].out_hash == 1 && reqs[0].zero_hit == 1);
+    assert(reqs[1].out_hash == hb2.hash && reqs[1].zero_hit == 0);
 
     b->process_detach();
     dlclose(lib);

@@ -1913,7 +1913,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
     into_destination(request, size, |out| {
         let written = match tables {
             Some(tables) => {
-                let decoded = match super::mast_native::bcpack_decode(bc, &source, out) {
+                let decoded = match hayt_metal_bridge::mast_native::bcpack_decode(bc, &source, out) {
                     Some(res) => res.map_err(|e| fail(INVALID_DATA, e)),
                     None => bcpack::decode(bc, &source, out, tables)
                         .map_err(|e| fail(INVALID_DATA, &e.to_string())),
