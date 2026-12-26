@@ -274,15 +274,37 @@ def format_path_csv(samples: list[list[float]]) -> bytes:
     return ("\n".join(rows) + "\n").encode("utf-8")
 
 
-def resolve_mast_bin() -> str | None:
-    for cand in (shutil.which("mast"), "/opt/homebrew/bin/mast", "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast"):
+def resolve_mast_bin(repo: Path | None = None) -> str | None:
+    cands: list[str] = []
+    explicit = os.environ.get("HAYT_MAST_DIR", "").strip()
+    if explicit:
+        ep = Path(explicit)
+        cands.extend([
+            str(ep / "Versions/Current/Helpers/mast"),
+            str(ep / "Helpers/mast"),
+            str(ep / "Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast"),
+            str(ep / "mast.framework/Versions/Current/Helpers/mast"),
+        ])
+    if repo is not None:
+        cands.extend([
+            str(repo / "target/mast/mast.framework/Versions/Current/Helpers/mast"),
+            str(repo / "target/mast/mast.framework/Helpers/mast"),
+        ])
+    found = shutil.which("mast")
+    if found:
+        cands.append(found)
+    cands.extend([
+        "/opt/homebrew/bin/mast",
+        "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast",
+    ])
+    for cand in cands:
         if cand and Path(cand).is_file():
             return str(cand)
     return None
 
 
 def resolve_mast_drive_c(repo: Path) -> Path:
-    mast_bin = resolve_mast_bin()
+    mast_bin = resolve_mast_bin(repo)
     if not mast_bin:
         raise FileNotFoundError("Could not locate `mast` CLI binary (install with `brew install --cask metalsharp/tap/mast`).")
     rt_exe = repo / "target/x86_64-pc-windows-gnullvm/release/hayt-rt.exe"

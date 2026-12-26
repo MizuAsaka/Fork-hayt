@@ -329,10 +329,10 @@ fn find_mast_framework(repo_root: &Path) -> Option<PathBuf> {
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
+        repo_root.join("target/mast/mast.framework"),
         PathBuf::from("/Applications/Mast.app/Contents/Frameworks/mast.framework"),
         PathBuf::from(&home).join("Applications/Mast.app/Contents/Frameworks/mast.framework"),
         PathBuf::from("/Library/Frameworks/mast.framework"),
-        repo_root.join("target/mast/mast.framework"),
     ];
     candidates.into_iter().find(|p| mast_cli_bin(p).is_file())
 }
