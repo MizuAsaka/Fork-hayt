@@ -2788,16 +2788,6 @@ mod imp {
     }
 
     #[cfg(not(target_arch = "x86_64"))]
-    pub fn crt_accel_enabled() -> bool {
-        false
-    }
-
-    #[cfg(not(target_arch = "x86_64"))]
-    pub fn init_fast_crt() -> bool {
-        false
-    }
-
-    #[cfg(not(target_arch = "x86_64"))]
     pub fn install_crt_iat_hooks() -> usize {
         0
     }
