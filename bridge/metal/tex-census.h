@@ -8,11 +8,11 @@ static struct tex_census_group tex_census[TEX_CENSUS_MAX];
 static int tex_census_n;
 static os_unfair_lock tex_census_lock = OS_UNFAIR_LOCK_INIT;
 
-@interface WinmacTexNote : NSObject
+@interface HaytTexNote : NSObject
 @property (nonatomic) int group;
 @property (nonatomic) long long bytes;
 @end
-@implementation WinmacTexNote
+@implementation HaytTexNote
 - (void)dealloc
 {
     os_unfair_lock_lock(&tex_census_lock);
@@ -37,7 +37,7 @@ static void tex_census_note(id<MTLTexture> t, int pooled)
     struct tex_census_group g = { (uint32_t)t.width, (uint32_t)t.height, (uint32_t)t.depth, (uint32_t)t.arrayLength, (uint32_t)t.mipmapLevelCount,
                                   (uint32_t)t.pixelFormat, (uint32_t)t.usage, (uint32_t)(pooled != 0), 0, 0, 0, 0 };
     long long bytes = (long long)t.allocatedSize;
-    WinmacTexNote *note = [WinmacTexNote new];
+    HaytTexNote *note = [HaytTexNote new];
     os_unfair_lock_lock(&tex_census_lock);
     int i = 0;
     for (; i < tex_census_n && i < TEX_CENSUS_MAX - 1; i++) if (memcmp(&tex_census[i], &g, 8 * sizeof(uint32_t)) == 0) break;

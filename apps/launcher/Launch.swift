@@ -818,15 +818,12 @@ struct Settings: Codable {
         }
     }
 
-    /// Locates the native ARM64 Wine prefix in this checkout first, then shared alias caches.
+    /// Locates the native ARM64 Wine prefix in this checkout first, then the shared cache.
     static func arm64WineDir(root: URL, cache: URL = arm64Cache) -> URL? {
         let fm = FileManager.default
-        let homeCaches = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
         let candidates: [URL] = [
             root.appendingPathComponent("target/wine-arm64"),
             cache.appendingPathComponent("target/wine-arm64"),
-            homeCaches.appendingPathComponent("winmac-macos-arm64/target/wine-arm64"),
-            homeCaches.appendingPathComponent("victory-macos-arm64/target/wine-arm64"),
         ]
         for dir in candidates {
             let bin = dir.appendingPathComponent("bin/wine").path

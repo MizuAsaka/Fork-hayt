@@ -1,11 +1,9 @@
 //! Screen effects left out of the console's post-processing programs, ported
 //! from earlier GPL-3.0-or-later projects (see NOTICE), which ported
-//! them from Darner (crates/darner-shader/src/emit/postfx.rs, GPL-3.0, TrustNo1,
-//! git.gtahub.st/trustno1/Darner, release v2026.12.04.01). Darner ported it from VIda
-//! (`victory-shader`'s `emit`), the vignette from a VIctory-MTrv0-Ultra build (2026-11-29), per
-//! Darner's notes, and the gradient after ZiZc3's VI-Patch "No Dark Edges". The matchers are
-//! Darner's, shape for shape and constant for constant; Darner's whole-screen
-//! overlay strip is not ported. The strips are put back when the translation unwinds.
+//! them from Darner (GPL-3.0, TrustNo1). The gradient follows ZiZc3's
+//! "No Dark Edges" pattern. The matchers keep the same shapes and constants;
+//! Darner's whole-screen overlay strip is not ported. The strips are put back
+//! when the translation unwinds.
 //!
 //! The screen effects left out at the switches' request (each kept unless asked): the
 //! composite's vignette (`HAYT_VIGNETTE=0`), the screen gradient behind the dark screen

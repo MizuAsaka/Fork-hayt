@@ -289,8 +289,6 @@ fn find_arm64_wine(repo_root: &Path) -> Option<PathBuf> {
     let candidates = [
         repo_root.join("target/wine-arm64/bin/wine"),
         PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/wine-arm64/bin/wine"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/wine-arm64/bin/wine"),
     ];
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -306,8 +304,6 @@ fn find_arm64ec_sdk(repo_root: &Path) -> Option<PathBuf> {
     let candidates = [
         repo_root.join("target/arm64ec-sdk"),
         PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/arm64ec-sdk"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/arm64ec-sdk"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/arm64ec-sdk"),
     ];
     candidates
         .into_iter()
@@ -328,8 +324,6 @@ fn find_wine_prefix(repo_root: &Path, runtime: WineRuntime) -> PathBuf {
     for base in [
         repo_root.join("target"),
         PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target"),
     ] {
         let cand = base.join(suffix);
         if cand.is_dir() {
@@ -396,8 +390,6 @@ fn find_llvm_mingw(repo_root: &Path) -> Option<PathBuf> {
     let candidates = [
         repo_root.join("target/llvm-mingw"),
         PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/llvm-mingw"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/llvm-mingw"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/llvm-mingw"),
     ];
     candidates
         .into_iter()

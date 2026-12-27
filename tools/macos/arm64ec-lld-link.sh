@@ -10,10 +10,6 @@ elif [ -d "$ROOT/target/arm64ec-sdk/crt/lib/arm64ec" ]; then
     SDK_DIR="$ROOT/target/arm64ec-sdk"
 elif [ -d "$HOME/Library/Caches/hayt-macos-arm64/arm64ec-sdk/crt/lib/arm64ec" ]; then
     SDK_DIR="$HOME/Library/Caches/hayt-macos-arm64/arm64ec-sdk"
-elif [ -d "$HOME/Library/Caches/winmac-macos-arm64/arm64ec-sdk/crt/lib/arm64ec" ]; then
-    SDK_DIR="$HOME/Library/Caches/winmac-macos-arm64/arm64ec-sdk"
-elif [ -d "$HOME/Library/Caches/victory-macos-arm64/arm64ec-sdk/crt/lib/arm64ec" ]; then
-    SDK_DIR="$HOME/Library/Caches/victory-macos-arm64/arm64ec-sdk"
 else
     SDK_DIR="$HOME/Library/Caches/hayt-macos-arm64/arm64ec-sdk"
 fi
@@ -25,10 +21,6 @@ elif [ -x "$ROOT/target/llvm-mingw/bin/lld-link" ]; then
     LLD_LINK="$ROOT/target/llvm-mingw/bin/lld-link"
 elif [ -x "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin/lld-link" ]; then
     LLD_LINK="$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin/lld-link"
-elif [ -x "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin/lld-link" ]; then
-    LLD_LINK="$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin/lld-link"
-elif [ -x "$HOME/Library/Caches/victory-macos-arm64/target/llvm-mingw/bin/lld-link" ]; then
-    LLD_LINK="$HOME/Library/Caches/victory-macos-arm64/target/llvm-mingw/bin/lld-link"
 elif [ -x /opt/homebrew/opt/lld/bin/lld-link ]; then
     LLD_LINK=/opt/homebrew/opt/lld/bin/lld-link
 elif [ -x /opt/homebrew/bin/lld-link ]; then

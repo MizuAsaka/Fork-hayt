@@ -1,8 +1,7 @@
 //! Two fixes of the title's own races, for the supported build
 //! only, ported from earlier GPL-3.0-or-later projects (see NOTICE):
 //!
-//! - The range allocator (first by vMohammad24 in
-//!   Victory-xmem PR #466). Its slot ensure reads a slot's two sizes outside
+//! - The range allocator (first by vMohammad24; see NOTICE). Its slot ensure reads a slot's two sizes outside
 //!   the allocator's lock, so two workers can both pass the size test and
 //!   overwrite a live node: the free lists take a cycle (a walker spins, the
 //!   game hangs) or a link becomes -1, which `is_free_node` accepts and the
