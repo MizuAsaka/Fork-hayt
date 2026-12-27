@@ -62,6 +62,8 @@ mod capture;
 mod caption;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod character_graph;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod idle_memory;
 #[cfg(any(windows, test))]
 mod census_fast;
 #[cfg(any(windows, test))]

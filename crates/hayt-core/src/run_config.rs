@@ -849,6 +849,9 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_CHARACTER_GRAPH", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_PRO_LOOK", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
     SettingSpec { key: "HAYT_FULL_REFLECTIONS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_SERIES_S_POOLS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_IDLE_TEXTURE_MEMORY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DIRECT_TEXTURES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SKIP_LAUNCHER_BUILD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
 ];
 

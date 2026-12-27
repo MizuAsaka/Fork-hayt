@@ -1,6 +1,7 @@
 // Part of Hayt's ARM64 Metal bridge (bridge-pipelines.h); included in order by bridge.m.
 #pragma once
 #include "shadow-blur.h"
+#include "direct-textures.h"
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
@@ -35,6 +36,7 @@ static NTSTATUS release_handle(void *p)
                 atomic_fetch_sub(&mem_tex, (long long)((id<MTLTexture>)object).allocatedSize);
             }
         }
+        direct_released(object);
         object = nil;
         if (from_heap && is_tex) {
             atomic_fetch_add_explicit(&tex_heap_free_gen, 1, memory_order_release);

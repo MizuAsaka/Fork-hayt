@@ -274,7 +274,7 @@ impl Key {
 
 #[derive(Default)]
 struct Shard {
-    map: HashMap<Key, (CachedBytes, u64)>,
+    map: HashMap<Key, (CachedBytes, u64, u32)>,
     order: BTreeMap<u64, Key>,
     tick: u64,
     bytes: u64,
@@ -420,7 +420,7 @@ impl Pool {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (bytes, old_tick) = match shard.map.get(key) {
-            Some((b, t)) => (b.clone(), *t),
+            Some((b, t, _)) => (b.clone(), *t),
             None => {
                 self.counters.misses.fetch_add(1, Relaxed);
                 return None;
@@ -432,6 +432,7 @@ impl Pool {
         shard.order.insert(new_tick, key.clone());
         if let Some(entry) = shard.map.get_mut(key) {
             entry.1 = new_tick;
+            entry.2 = hayt_gpu::idle_memory::now();
         }
         self.counters.hits.fetch_add(1, Relaxed);
         self.counters
@@ -453,7 +454,7 @@ impl Pool {
             let mut shard = self.shards[key.shard()]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some((old, old_tick)) = shard.map.remove(&key) {
+            if let Some((old, old_tick, _)) = shard.map.remove(&key) {
                 shard.order.remove(&old_tick);
                 let old_len = old.len() as u64;
                 shard.bytes = shard.bytes.saturating_sub(old_len);
@@ -466,7 +467,7 @@ impl Pool {
                 };
                 let oldest_key = oldest_key.clone();
                 shard.order.remove(&oldest_tick);
-                if let Some((old, _)) = shard.map.remove(&oldest_key) {
+                if let Some((old, _, _)) = shard.map.remove(&oldest_key) {
                     let old_len = old.len() as u64;
                     shard.bytes = shard.bytes.saturating_sub(old_len);
                     delta_kept -= old_len as i64;
@@ -478,7 +479,7 @@ impl Pool {
                 shard.tick = shard.tick.wrapping_add(1);
                 let tick = shard.tick;
                 shard.order.insert(tick, key.clone());
-                shard.map.insert(key, (payload, tick));
+                shard.map.insert(key, (payload, tick, hayt_gpu::idle_memory::now()));
                 shard.bytes += len;
                 delta_kept += len as i64;
             }
@@ -500,7 +501,7 @@ impl Pool {
             let mut shard = self.shards[key.shard()]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            shard.map.remove(key).map(|(old, old_tick)| {
+            shard.map.remove(key).map(|(old, old_tick, _)| {
                 shard.order.remove(&old_tick);
                 let old_len = old.len() as u64;
                 shard.bytes = shard.bytes.saturating_sub(old_len);
@@ -511,6 +512,38 @@ impl Pool {
             drop(old);
             self.counters.kept.fetch_sub(old_len, Relaxed);
         }
+    }
+
+    /// Evicts entries untouched for at least `after_s` seconds and returns reclaimed bytes.
+    fn sweep_idle(&self, after_s: u32) -> u64 {
+        let now = hayt_gpu::idle_memory::now();
+        let mut dropped = 0u64;
+        let mut payloads = Vec::new();
+        for s in self.shards.iter() {
+            let Ok(mut shard) = s.try_lock() else { continue };
+            while let Some((&oldest_tick, oldest_key)) = shard.order.iter().next() {
+                let is_idle = shard
+                    .map
+                    .get(oldest_key)
+                    .is_some_and(|(_, _, at)| now.saturating_sub(*at) >= after_s);
+                if !is_idle {
+                    break;
+                }
+                let oldest_key = oldest_key.clone();
+                shard.order.remove(&oldest_tick);
+                if let Some((old, _, _)) = shard.map.remove(&oldest_key) {
+                    let len = old.len() as u64;
+                    shard.bytes = shard.bytes.saturating_sub(len);
+                    dropped += len;
+                    payloads.push(old);
+                }
+            }
+        }
+        drop(payloads);
+        if dropped > 0 {
+            self.counters.kept.fetch_sub(dropped, Relaxed);
+        }
+        dropped
     }
 
     pub(crate) fn note_mismatch(&self) {
@@ -548,14 +581,32 @@ impl Pool {
     }
 }
 
+static BCPACK_POOL: OnceLock<Pool> = OnceLock::new();
+static ZLIB_POOL: OnceLock<Pool> = OnceLock::new();
+
+fn sweep_idle_caches(after_s: u32) -> u64 {
+    let mut gone = 0u64;
+    if let Some(p) = BCPACK_POOL.get() {
+        gone += p.sweep_idle(after_s);
+    }
+    if let Some(p) = ZLIB_POOL.get() {
+        gone += p.sweep_idle(after_s);
+    }
+    gone
+}
+
 pub(crate) fn bcpack_pool() -> &'static Pool {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(bcpack_budget_bytes()))
+    BCPACK_POOL.get_or_init(|| {
+        hayt_gpu::idle_memory::register(sweep_idle_caches);
+        Pool::new(bcpack_budget_bytes())
+    })
 }
 
 pub(crate) fn zlib_pool() -> &'static Pool {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(zlib_budget_bytes()))
+    ZLIB_POOL.get_or_init(|| {
+        hayt_gpu::idle_memory::register(sweep_idle_caches);
+        Pool::new(zlib_budget_bytes())
+    })
 }
 
 #[cfg(test)]

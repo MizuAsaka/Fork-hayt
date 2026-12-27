@@ -182,12 +182,20 @@ impl SharedRender {
             return h;
         }
         let Some(m) = crate::metal::metal() else { return self.handle };
-        let first = match &src.geometry {
-            Some(gs) => Program::Geometry { vertex: &src.containers[0], geometry: gs },
-            None if src.mesh => Program::Mesh(&src.containers[0]),
-            None => Program::Vertex(&src.containers[0]),
+        let Some(containers) = stage_containers(
+            &src.stages,
+            &src.root,
+            src.use_hair,
+            src.fused_geom_hair.as_deref(),
+        ) else {
+            return self.handle;
         };
-        let fragment = (src.containers.len() > 1).then(|| src.containers[1].as_slice());
+        let first = match &src.geometry {
+            Some(gs) => Program::Geometry { vertex: &containers[0], geometry: gs },
+            None if src.mesh => Program::Mesh(&containers[0]),
+            None => Program::Vertex(&containers[0]),
+        };
+        let fragment = (containers.len() > 1).then(|| containers[1].as_slice());
         let targets = RenderTargets { colors: want, ..src.targets };
         let made_again = match src.glass.as_deref() {
             Some(bytes) => m
@@ -379,9 +387,37 @@ fn scene_wire(g: &GraphicsState, blend: &D3D12_BLEND_DESC, stencil_on: bool) -> 
             .all(|i| !blend.RenderTarget[if independent { i } else { 0 }].BlendEnable.as_bool())
 }
 
-/// The parts of a render pipeline that is made again for other target formats.
+fn stage_containers(
+    stages: &[(Arc<Shader>, Visibility)],
+    root: &hayt_shader::emit::root::RootLayout,
+    use_hair: [bool; 2],
+    fused_geom_hair: Option<&[u8]>,
+) -> Option<Vec<Vec<u8>>> {
+    stages
+        .iter()
+        .enumerate()
+        .map(|(i, (s, v))| {
+            if i == 0 && let Some(f) = fused_geom_hair {
+                return Some(f.to_vec());
+            }
+            let dxil = &s.translated()?.host.dxil;
+            if i < 2 && use_hair[i] {
+                if let Some(hair) = hayt_shader::emit::air::extract_hair_part(dxil) {
+                    return Some(hair.to_vec());
+                }
+            }
+            with_root_signature(dxil, &root.for_stage(*v).serialize()).ok()
+        })
+        .collect()
+}
+
+/// The parts of a render pipeline that is made again for other target formats,
+/// without holding a duplicate copy of each stage's compiled container bytes.
 struct VariantSource {
-    containers: Vec<Vec<u8>>,
+    stages: Vec<(Arc<Shader>, Visibility)>,
+    root: hayt_shader::emit::root::RootLayout,
+    use_hair: [bool; 2],
+    fused_geom_hair: Option<Vec<u8>>,
     /// The pixel program `HAYT_GLASS_LIMIT` swapped in, tried first, as when the title's pipeline was made.
     glass: Option<Vec<u8>>,
     geometry: Option<Vec<u8>>,
@@ -1136,23 +1172,11 @@ impl MetalPipeline {
         } else {
             None
         };
-        let make_hair_vsrc = |cs: &[Vec<u8>], uh: [bool; 2], fh: &Option<Vec<u8>>, gbytes: &Option<Vec<u8>>| VariantSource {
-            containers: cs
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    if i == 0 && let Some(f) = fh {
-                        return f.clone();
-                    }
-                    if i < 2 && uh[i] {
-                        hayt_shader::emit::air::extract_hair_part(c)
-                            .map(Vec::from)
-                            .unwrap_or_else(|| c.clone())
-                    } else {
-                        c.clone()
-                    }
-                })
-                .collect(),
+        let make_hair_vsrc = |_cs: &[Vec<u8>], uh: [bool; 2], fh: &Option<Vec<u8>>, gbytes: &Option<Vec<u8>>| VariantSource {
+            stages: stages.clone(),
+            root: layout.root.clone(),
+            use_hair: uh,
+            fused_geom_hair: fh.clone(),
             glass: glass.clone(),
             geometry: gbytes.clone(),
             mesh: is_mesh,
@@ -1202,7 +1226,10 @@ impl MetalPipeline {
         let result = if grid && has_geometry {
             let fragment = (containers.len() > 1).then(|| pick_slice(&containers, use_hair, 1));
             let make_plain_vsrc = || VariantSource {
-                containers: containers.clone(),
+                stages: stages.clone(),
+                root: layout.root.clone(),
+                use_hair,
+                fused_geom_hair: None,
                 glass: glass.clone(),
                 geometry: None,
                 mesh: false,

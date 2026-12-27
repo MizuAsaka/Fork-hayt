@@ -866,11 +866,25 @@ pub fn ui_size(o: &Options) -> Option<(u32, u32)> {
     Some(hud_k(o).map_or(res, |k| ((res.0 as f64 * k).round() as u32, (res.1 as f64 * k).round() as u32)))
 }
 
+pub(crate) fn sized(o: &Options, read: Read, fit_pools: bool) -> Option<Vec<Patch>> {
+    let res = o.res?;
+    let ui = ui_size(o).unwrap_or(res);
+    let mut p = resolution(res, ui, pool_px(o), o.hosted, read)?;
+    if fit_pools {
+        crate::pools::fit(&mut p, o, ui);
+    }
+    Some(p)
+}
+
 pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     let mut p = Vec::new();
-    if let Some(res) = o.res {
-        let ui = ui_size(o).unwrap_or(res);
-        p.extend(resolution(res, ui, pool_px(o), o.hosted, read).ok_or_else(Vec::new)?);
+    if o.res.is_some() {
+        let fit = crate::pools::wanted(&|k| std::env::var(k).ok());
+        let made = sized(o, read, fit).ok_or_else(Vec::new)?;
+        if fit && let Some(msg) = crate::pools::line(&made) {
+            eprintln!("{msg}");
+        }
+        p.extend(made);
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);

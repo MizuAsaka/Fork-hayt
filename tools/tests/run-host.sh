@@ -115,7 +115,8 @@ for test_script in \
     tools/tests/ambient-hold-cache.sh \
     tools/tests/tile-kinds.sh \
     tools/tests/metal-occlusion.sh \
-    tools/tests/character-graph.sh
+    tools/tests/character-graph.sh \
+    tools/tests/direct-textures.sh
 do
     step "$test_script"
     sh "$test_script"

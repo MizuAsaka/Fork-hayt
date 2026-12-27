@@ -147,6 +147,31 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 #[cfg(any(windows, target_os = "macos"))]
 static SPILL_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+/// On-disk shader containers indexed once in the background at startup (`blake3 -> size`).
+#[cfg(any(windows, target_os = "macos"))]
+static SPILLED_BEFORE: OnceLock<HashMap<[u8; 32], u64>> = OnceLock::new();
+
+#[cfg(any(windows, target_os = "macos"))]
+fn list_spilled(dir: &std::path::Path) -> HashMap<[u8; 32], u64> {
+    let mut found = HashMap::new();
+    for shard in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            let Some(hash) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".bin"))
+                .and_then(|n| blake3::Hash::from_hex(n).ok())
+            else {
+                continue;
+            };
+            if let Ok(m) = file.metadata() {
+                found.insert(*hash.as_bytes(), m.len());
+            }
+        }
+    }
+    found
+}
+
 /// The file a container with BLAKE3 `full` is kept in.
 #[cfg(any(windows, target_os = "macos"))]
 fn spill_path(dir: &std::path::Path, full: &[u8; 32]) -> std::path::PathBuf {
@@ -160,15 +185,18 @@ fn spill_path(dir: &std::path::Path, full: &[u8; 32]) -> std::path::PathBuf {
 #[cfg(windows)]
 fn spill(shader: &Shader, full: &[u8; 32]) {
     if let Some(dir) = SPILL_DIR.get() {
-        spill_to(dir, shader, full);
+        spill_to(dir, SPILLED_BEFORE.get(), shader, full);
     }
 }
 
-/// [`spill`] into `dir`.
+/// [`spill`] into `dir`, skipping disk probes for files already listed in `before` with matching size.
 #[cfg(windows)]
-fn spill_to(dir: &std::path::Path, shader: &Shader, full: &[u8; 32]) {
+fn spill_to(dir: &std::path::Path, before: Option<&HashMap<[u8; 32], u64>>, shader: &Shader, full: &[u8; 32]) {
     let path = spill_path(dir, full);
-    let there = std::fs::File::open(&path).is_ok();
+    let there = match before.and_then(|b| b.get(full)) {
+        Some(&size) => size == shader.size as u64,
+        None => std::fs::File::open(&path).is_ok(),
+    };
     if !there {
         let Some(shard) = path.parent() else { return };
         let mut container = shader.container.lock().unwrap_or_else(|e| e.into_inner());
@@ -1586,7 +1614,22 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
         let spill = dir.with_file_name("shader-containers");
         if crate::make_dir(&spill).is_ok() {
             tracing::info!(dir = %spill.display(), "shader containers kept on disk until translated");
-            let _ = SPILL_DIR.set(spill);
+            if SPILL_DIR.set(spill).is_ok() {
+                let _ = std::thread::Builder::new()
+                    .name("hayt-spill-list".into())
+                    .spawn(|| {
+                        let started = std::time::Instant::now();
+                        let Some(found) = SPILL_DIR.get().map(|dir| list_spilled(dir)) else {
+                            return;
+                        };
+                        tracing::info!(
+                            containers = found.len(),
+                            ms = started.elapsed().as_millis() as u64,
+                            "shader containers on disk listed"
+                        );
+                        let _ = SPILLED_BEFORE.set(found);
+                    });
+            }
         }
     }
     library::use_pipeline_cache(dir);
@@ -1847,13 +1890,18 @@ mod tests {
         let bytes: Vec<u8> = (0..5000u32).map(|i| (i * 31) as u8).collect();
         let full = *blake3::hash(&bytes).as_bytes();
         let s = Shader::new("pixel", &bytes);
-        spill_to(dir.path(), &s, &full);
+        spill_to(dir.path(), None, &s, &full);
         assert!(s.container.lock().unwrap().is_empty(), "left memory");
         assert_eq!(s.spilled.get(), Some(&full));
         assert_eq!(crate::read_file(&spill_path(dir.path(), &full)).unwrap(), bytes);
         let again = Shader::new("pixel", &bytes);
-        spill_to(dir.path(), &again, &full);
+        spill_to(dir.path(), None, &again, &full);
         assert!(again.container.lock().unwrap().is_empty() && again.spilled.get() == Some(&full));
+        let listed = list_spilled(dir.path());
+        assert_eq!(listed.get(&full), Some(&(bytes.len() as u64)));
+        let hit = Shader::new("pixel", &bytes);
+        spill_to(dir.path(), Some(&listed), &hit, &full);
+        assert!(hit.container.lock().unwrap().is_empty() && hit.spilled.get() == Some(&full));
     }
 
     fn shaders(p: This) -> Vec<(&'static str, Vec<u8>)> {

@@ -210,7 +210,8 @@ pub struct MemoryArgs {
 /// `placed`'s: the title's alias pool as a placement heap
 /// (`super::poolheap`). `op` 0: the size and alignment a private texture of
 /// the description takes in a heap; 1: a placement heap of `size` bytes; 2:
-/// a texture of the description in `heap` at `offset`.
+/// a texture of the description in `heap` at `offset`; 3 to 7: `super::direct`'s
+/// (`bridge/metal/direct-textures.h` says what the fields hold).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PlacedArgs {

@@ -38,12 +38,12 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
     return u;
 }
 
-struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
     struct placed_args *a = p;
     @autoreleasepool {
         if (!device) return 0;
+        if (a->op >= 3) { direct_textures(a); return 0; }
         if (a->op == 1) {
             MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
             hd.type = MTLHeapTypePlacement;
