@@ -451,6 +451,7 @@ fn rewrite_mast_posix_path(val: &str, game_dir: &Path) -> Option<String> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_codesign_field(output: &str, field: &str) -> Option<String> {
     let prefix = format!("{field}=");
     output
