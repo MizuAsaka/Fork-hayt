@@ -14,7 +14,17 @@ if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
 else
     SWIFTC=(swiftc)
 fi
-"${SWIFTC[@]}" -target arm64-apple-macosx15.0 -O "$src"/{RunConfig,Launch,Bindings,Controls,Update,Session,Style,SetupGuide,DualSense,App,CommunityModel,Community}.swift -o "$work/Hayt"
+err_log="$work/swiftc.err"
+if ! "${SWIFTC[@]}" -target arm64-apple-macosx15.0 -O "$src"/{RunConfig,Launch,Bindings,Controls,Update,Session,Style,SetupGuide,DualSense,App,CommunityModel,Community}.swift -o "$work/Hayt" 2>"$err_log"; then
+    if grep -q 'SwiftUIMacros' "$err_log" && [[ ! -d /Applications/Xcode.app/Contents/Developer ]]; then
+        echo "Building Hayt.app from source on macOS 27 requires full Xcode.app (Apple's Command Line Tools omit the SwiftUIMacros plugin)." >&2
+        echo "Install Xcode from the App Store, download a prebuilt Hayt.app release, or launch directly with: ./target/release/hayt run" >&2
+    else
+        cat "$err_log" >&2
+    fi
+    exit 1
+fi
+rm -f "$err_log"
 swift "$src/Icon.swift" "$work/Hayt.iconset"
 iconutil -c icns "$work/Hayt.iconset" -o "$bundle/Resources/Hayt.icns"
 # Reflect changes to registered switches and documented flags on each build.

@@ -130,6 +130,10 @@ struct LauncherTests {
         }
         precondition(Settings.arm64Installed(root: repo, cache: arm64Cache))
         precondition(!Settings.arm64CrossArchInstalled(root: repo, cache: arm64Cache))
+        precondition(
+            Settings.preferredDefaultTranslator(root: repo, cache: arm64Cache, hasDevSigning: false) == "fex",
+            "FEX-only ARM64 Wine without CrossArch must default to fex"
+        )
         try fm.createDirectory(
             at: arm64Wine.appendingPathComponent("lib/external/CrossArchitecture.framework"),
             withIntermediateDirectories: true
@@ -140,6 +144,10 @@ struct LauncherTests {
             try Data().write(to: f)
         }
         precondition(Settings.arm64CrossArchInstalled(root: repo, cache: arm64Cache))
+        precondition(
+            Settings.preferredDefaultTranslator(root: repo, cache: arm64Cache, hasDevSigning: false) == "crossarch",
+            "ARM64 Wine with CrossArch staged must default to crossarch"
+        )
 
         // 5b. Mast bridge readiness detection (freshness checked without Wine DLL)
         precondition(!Settings.mastBridgesInstalled(root: repo))
@@ -163,6 +171,10 @@ struct LauncherTests {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeMastHelper.path)
         precondition(Settings.mastSupportsExternalBridges(root: repo))
         precondition(Settings.mastReady(root: repo))
+        precondition(
+            Settings.preferredDefaultTranslator(root: repo, cache: arm64Cache, hasDevSigning: false) == "mast",
+            "Usable Mast must default to mast"
+        )
 
         let fakeFsrRuntime = temp.appendingPathComponent("fsr4-rt")
         try fm.createDirectory(at: fakeFsrRuntime.appendingPathComponent("build/fsr412_native_1080"), withIntermediateDirectories: true)

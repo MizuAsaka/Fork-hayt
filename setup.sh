@@ -10,9 +10,9 @@
 set -eu
 ROOT="${0:A:h}"
 cd "$ROOT"
-say() { print -P "%F{cyan}==>%f $*"; }
-warn() { print -P "%F{yellow}note:%f $*" >&2; }
-die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
+say() { print -nP "%F{cyan}==>%f "; print -r -- "$*"; }
+warn() { print -nP "%F{yellow}note:%f " >&2; print -r -- "$*" >&2; }
+die() { print -nP "%F{red}error:%f " >&2; print -r -- "$*" >&2; exit 1; }
 
 
 

@@ -1039,8 +1039,14 @@ sys.exit(1)
         return p.terminationStatus == 0
     }
 
-    static func preferredDefaultTranslator(root: URL) -> String {
-        (mastSupportsExternalBridges(root: root) || hasLocalCrossArchSigning()) ? "mast" : "crossarch"
+    static func preferredDefaultTranslator(root: URL, cache: URL = arm64Cache, hasDevSigning: Bool? = nil) -> String {
+        if mastSupportsExternalBridges(root: root) || (hasDevSigning ?? hasLocalCrossArchSigning()) {
+            return "mast"
+        }
+        if arm64WineDir(root: root, cache: cache) != nil && !arm64CrossArchInstalled(root: root, cache: cache) {
+            return "fex"
+        }
+        return "crossarch"
     }
 
     func effectiveTranslator(root: URL) -> String {

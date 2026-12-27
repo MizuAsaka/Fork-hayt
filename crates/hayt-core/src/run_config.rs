@@ -166,6 +166,10 @@ impl HostCaps {
             _ => {
                 if detect_mast_usable(repo_root) {
                     WineRuntime::Arm64Mast
+                } else if let Some(wine_dir) = detect_arm64_wine_dir(repo_root)
+                    && !wine_has_crossarch(&wine_dir)
+                {
+                    WineRuntime::Arm64Fex
                 } else {
                     WineRuntime::Arm64CrossArch
                 }
@@ -359,6 +363,31 @@ fn detect_mast_usable(repo_root: &Path) -> bool {
         return mast_framework_allows_external_bridges(&fw);
     }
     false
+}
+
+fn detect_arm64_wine_dir(repo_root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HAYT_WINE_DIR")
+        && !explicit.trim().is_empty()
+    {
+        let p = PathBuf::from(explicit.trim());
+        if p.join("bin/wine").is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        repo_root.join("target/wine-arm64"),
+        PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/wine-arm64"),
+        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/wine-arm64"),
+        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/wine-arm64"),
+    ];
+    candidates.into_iter().find(|p| p.join("bin/wine").is_file())
+}
+
+fn wine_has_crossarch(wine_dir: &Path) -> bool {
+    wine_dir.join("lib/external/CrossArchitecture.framework").is_dir()
+        && wine_dir.join("lib/wine/aarch64-unix/libcrossarchitecture.so").is_file()
+        && wine_dir.join("lib/wine/aarch64-windows/libcrossarchitecture.dll").is_file()
 }
 
 fn detect_fsr4_installed_in(repo_root: &Path) -> bool {
@@ -2072,5 +2101,29 @@ mod tests {
             ValueSource::Fallback("fsr4-not-installed")
         );
         assert!(resolved.fallback_count() >= 1);
+    }
+
+    #[test]
+    fn wine_has_crossarch_checks_all_three_artifacts() {
+        let base = std::env::temp_dir().join(format!("hayt-ca-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("bin")).unwrap();
+        assert!(!wine_has_crossarch(&base));
+
+        let fw = base.join("lib/external/CrossArchitecture.framework");
+        let so = base.join("lib/wine/aarch64-unix/libcrossarchitecture.so");
+        let dll = base.join("lib/wine/aarch64-windows/libcrossarchitecture.dll");
+        std::fs::create_dir_all(&fw).unwrap();
+        assert!(!wine_has_crossarch(&base));
+
+        std::fs::create_dir_all(so.parent().unwrap()).unwrap();
+        std::fs::write(&so, b"").unwrap();
+        assert!(!wine_has_crossarch(&base));
+
+        std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        std::fs::write(&dll, b"").unwrap();
+        assert!(wine_has_crossarch(&base));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
