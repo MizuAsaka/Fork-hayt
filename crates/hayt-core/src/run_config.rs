@@ -309,31 +309,43 @@ fn detect_macos_major() -> Option<u32> {
     ver.split('.').next()?.parse().ok()
 }
 
-fn mast_framework_allows_external_bridges(fw: &Path) -> bool {
+fn entitlements_allow_disable_library_validation(xml: &str) -> bool {
+    if let Some(pos) = xml.find("com.apple.security.cs.disable-library-validation") {
+        let tail = &xml[pos..];
+        return tail.lines().take(3).any(|l| l.contains("<true/>"));
+    }
+    false
+}
+
+/// Return true if any `mast-host*.app` helper inside `fw` (including Mast 1.0.2+
+/// `mast-host-own-game.app` / `mast-host-own.app`) enables `disable-library-validation`.
+pub fn mast_framework_allows_external_bridges(fw: &Path) -> bool {
     let helpers = [
+        "Versions/Current/Helpers/mast-host-own-game.app",
+        "Versions/Current/Helpers/mast-host-own.app",
         "Versions/Current/Helpers/mast-host-arm-game.app",
         "Versions/Current/Helpers/mast-host-arm.app",
         "Versions/Current/Helpers/mast-host-game.app",
         "Versions/Current/Helpers/mast-host.app",
+        "Helpers/mast-host-own-game.app",
+        "Helpers/mast-host-own.app",
         "Helpers/mast-host-arm-game.app",
         "Helpers/mast-host-arm.app",
         "Helpers/mast-host-game.app",
         "Helpers/mast-host.app",
     ];
-    let Some(app) = helpers.into_iter().map(|r| fw.join(r)).find(|p| p.is_dir()) else {
-        return false;
-    };
-    let Ok(out) = std::process::Command::new("codesign")
-        .args(["-d", "--entitlements", ":-"])
-        .arg(&app)
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    if let Some(pos) = text.find("com.apple.security.cs.disable-library-validation") {
-        let tail = &text[pos..];
-        return tail.lines().take(3).any(|l| l.contains("<true/>"));
+    for app in helpers.into_iter().map(|r| fw.join(r)).filter(|p| p.is_dir()) {
+        let Ok(out) = std::process::Command::new("codesign")
+            .args(["-d", "--entitlements", ":-"])
+            .arg(&app)
+            .output()
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        if entitlements_allow_disable_library_validation(&text) {
+            return true;
+        }
     }
     false
 }
@@ -2250,6 +2262,22 @@ mod tests {
         std::fs::write(&dll, b"").unwrap();
         assert!(wine_has_crossarch(&base));
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mast_disable_library_validation_entitlement_parsing() {
+        let enabled = "<dict>\n<key>com.apple.security.cs.disable-library-validation</key>\n<true/>\n</dict>";
+        let disabled = "<dict>\n<key>com.apple.security.cs.disable-library-validation</key>\n<false/>\n</dict>";
+        let missing = "<dict>\n<key>com.apple.security.cs.allow-jit</key>\n<true/>\n</dict>";
+        assert!(entitlements_allow_disable_library_validation(enabled));
+        assert!(!entitlements_allow_disable_library_validation(disabled));
+        assert!(!entitlements_allow_disable_library_validation(missing));
+
+        let base = std::env::temp_dir().join(format!("hayt-mast-own-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(!mast_framework_allows_external_bridges(&base));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

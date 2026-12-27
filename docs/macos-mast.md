@@ -16,7 +16,9 @@ Hayt supports running its guest runtime (`hayt-rt.exe`, built as `x86_64-pc-wind
 
 ## Signing & Automatic Detection
 
-Official Mast `1.0.1` helpers (`mast-host-arm-game.app`) are signed with Hardened Runtime without `com.apple.security.cs.disable-library-validation`, so stock `Mast.app` currently rejects third-party bridge dylibs signed ad-hoc or with a different Team ID.
+Official Mast `1.0.1` helpers (`mast-host-arm-game.app`) are signed with Hardened Runtime without `com.apple.security.cs.disable-library-validation`, so stock `Mast.app` 1.0.1 rejects third-party bridge dylibs signed ad-hoc or with a different Team ID.
+
+Starting in Mast `1.0.2+`, upstream ships dedicated `mast-host-own-game.app` / `mast-host-own.app` helpers with `com.apple.security.cs.disable-library-validation` for `MAST_BRIDGE_FOLDER` plugins while keeping regular game helpers locked down. Hayt scans all `Helpers/mast-host*.app` bundles (including `mast-host-own*.app`) and automatically enables stock `Mast.app` with zero signing needed as soon as those helpers are present.
 
 Hayt handles this automatically with zero manual configuration:
 

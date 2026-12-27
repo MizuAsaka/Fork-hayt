@@ -43,8 +43,11 @@ auto_should_use_mast() {
   local app helper ent
   for app in "/Applications/Mast.app" "$HOME/Applications/Mast.app"; do
     for helper in \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-own-game.app" \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-own.app" \
       "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app" \
       "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app" \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-game.app" \
       "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app"; do
       [[ -d $helper ]] || continue
       ent="$(codesign -d --entitlements :- "$helper" 2>/dev/null || true)"

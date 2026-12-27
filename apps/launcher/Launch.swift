@@ -980,28 +980,46 @@ struct Settings: Codable {
             return true
         }
         let home = fm.homeDirectoryForCurrentUser.path
-        let helperCandidates = [
-            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
-            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app",
-            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app",
-            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
-            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app",
-            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app",
-            "/Library/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
+        let frameworkRoots = [
+            "/Applications/Mast.app/Contents/Frameworks/mast.framework",
+            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework",
+            "/Library/Frameworks/mast.framework",
         ]
-        guard let helper = helperCandidates.first(where: { fm.fileExists(atPath: $0) }) else { return false }
-        let p = Process()
-        let out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        p.arguments = ["-d", "--entitlements", ":-", helper]
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
-        guard let range = text.range(of: "com.apple.security.cs.disable-library-validation") else { return false }
-        return text[range.lowerBound...].split(separator: "\n").prefix(3).contains { $0.contains("<true/>") }
+        let helperRels = [
+            "Versions/Current/Helpers/mast-host-own-game.app",
+            "Versions/Current/Helpers/mast-host-own.app",
+            "Versions/Current/Helpers/mast-host-arm-game.app",
+            "Versions/Current/Helpers/mast-host-arm.app",
+            "Versions/Current/Helpers/mast-host-game.app",
+            "Versions/Current/Helpers/mast-host.app",
+            "Helpers/mast-host-own-game.app",
+            "Helpers/mast-host-own.app",
+            "Helpers/mast-host-arm-game.app",
+            "Helpers/mast-host-arm.app",
+            "Helpers/mast-host-game.app",
+            "Helpers/mast-host.app",
+        ]
+        for fw in frameworkRoots {
+            for rel in helperRels {
+                let helper = fw + "/" + rel
+                guard fm.fileExists(atPath: helper) else { continue }
+                let p = Process()
+                let out = Pipe()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                p.arguments = ["-d", "--entitlements", ":-", helper]
+                p.standardOutput = out
+                p.standardError = FileHandle.nullDevice
+                do { try p.run() } catch { continue }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                let text = String(decoding: data, as: UTF8.self)
+                guard let range = text.range(of: "com.apple.security.cs.disable-library-validation") else { continue }
+                if text[range.lowerBound...].split(separator: "\n").prefix(3).contains(where: { $0.contains("<true/>") }) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Whether this Mac has a valid Keychain signing cert matched to a non-expired

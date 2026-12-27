@@ -366,36 +366,7 @@ fn mast_allows_external_bridges(repo_root: &Path, mast_fw: &Path) -> bool {
     if mast_fw.starts_with(&local_mast) {
         return true;
     }
-    let helpers = [
-        "Versions/Current/Helpers/mast-host-arm-game.app",
-        "Versions/Current/Helpers/mast-host-arm.app",
-        "Versions/Current/Helpers/mast-host-game.app",
-        "Versions/Current/Helpers/mast-host.app",
-        "Helpers/mast-host-arm-game.app",
-        "Helpers/mast-host-arm.app",
-        "Helpers/mast-host-game.app",
-        "Helpers/mast-host.app",
-    ];
-    let Some(app) = helpers
-        .into_iter()
-        .map(|r| mast_fw.join(r))
-        .find(|p| p.is_dir())
-    else {
-        return false;
-    };
-    let Ok(out) = Command::new("codesign")
-        .args(["-d", "--entitlements", ":-"])
-        .arg(&app)
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    if let Some(pos) = text.find("com.apple.security.cs.disable-library-validation") {
-        let tail = &text[pos..];
-        return tail.lines().take(3).any(|l| l.contains("<true/>"));
-    }
-    false
+    hayt_core::run_config::mast_framework_allows_external_bridges(mast_fw)
 }
 
 fn default_host_cache_dir() -> Option<PathBuf> {

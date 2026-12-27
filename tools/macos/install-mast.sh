@@ -99,37 +99,35 @@ verify_mast_app() {
   fi
 }
 
-mast_helper_app() {
-  local fw="$1" rel
+mast_has_disable_lib_val() {
+  local fw="$1" rel helper ent
   for rel in \
+    Versions/Current/Helpers/mast-host-own-game.app \
+    Versions/Current/Helpers/mast-host-own.app \
     Versions/Current/Helpers/mast-host-arm-game.app \
     Versions/Current/Helpers/mast-host-arm.app \
     Versions/Current/Helpers/mast-host-game.app \
     Versions/Current/Helpers/mast-host.app \
+    Helpers/mast-host-own-game.app \
+    Helpers/mast-host-own.app \
     Helpers/mast-host-arm-game.app \
     Helpers/mast-host-arm.app \
     Helpers/mast-host-game.app \
     Helpers/mast-host.app; do
-    if [[ -d "$fw/$rel" ]]; then
-      print -r -- "$fw/$rel"
+    helper="$fw/$rel"
+    [[ -d $helper ]] || continue
+    ent="$(codesign -d --entitlements :- "$helper" 2>/dev/null || true)"
+    if python3 - "$ent" <<'PY'
+import sys
+t = sys.argv[1]
+i = t.find("com.apple.security.cs.disable-library-validation")
+sys.exit(0 if i >= 0 and any("<true/>" in line for line in t[i:].splitlines()[:3]) else 1)
+PY
+    then
       return 0
     fi
   done
   return 1
-}
-
-mast_has_disable_lib_val() {
-  local fw="$1" helper ent
-  helper="$(mast_helper_app "$fw")" || return 1
-  ent="$(codesign -d --entitlements :- "$helper" 2>/dev/null || true)"
-  python3 - "$ent" <<'PY'
-import sys
-t = sys.argv[1]
-i = t.find("com.apple.security.cs.disable-library-validation")
-if i >= 0 and any("<true/>" in line for line in t[i:].splitlines()[:3]):
-    sys.exit(0)
-sys.exit(1)
-PY
 }
 
 find_dev_signing_match() {
