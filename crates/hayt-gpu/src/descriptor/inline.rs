@@ -62,10 +62,26 @@ const SHAPE_SLAB_SIZE: usize = 1 << SHAPE_SLAB_SHIFT;
 const SHAPE_SLAB_MASK: usize = SHAPE_SLAB_SIZE - 1;
 const SHAPE_SLAB_COUNT: usize = SHAPES >> SHAPE_SLAB_SHIFT;
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PlacedBufferMeta {
+    pub metal_offset: u64,
+    pub metal_size: u64,
+    pub host_offset: Option<u64>,
+    pub records_count: u32,
+    pub stride_val: u32,
+    pub dxgi: u32,
+    pub stand_in_kind: u8,
+    pub unordered: bool,
+    pub is_typed: bool,
+}
+
 struct ShapeSlab {
     shapes: Box<[OnceLock<Shape>]>,
     /// Bit `i` is set iff shape `i` is a plain non-RTAS buffer (`resource[0] == 1 && (unordered || desc[1] != 11)`).
     plain_buf: [AtomicU64; SHAPE_SLAB_SIZE / 64],
+    #[cfg(windows)]
+    plain_buf_meta: Box<[OnceLock<PlacedBufferMeta>]>,
 }
 
 static SHAPE_SLABS: [OnceLock<ShapeSlab>; SHAPE_SLAB_COUNT] =
@@ -175,6 +191,42 @@ fn shape_get(id: usize) -> Option<&'static Shape> {
         .get()
 }
 
+#[cfg(windows)]
+fn compute_placed_buffer_meta(
+    unordered: bool,
+    resource: &[u32; 14],
+    rest: &[u32; 14],
+) -> PlacedBufferMeta {
+    let d: [u32; 10] = rest[..10].try_into().unwrap();
+    let len = u64::from(resource[4]) | (u64::from(resource[5]) << 32);
+    let (metal_offset, metal_size) = super::metal::buffer_range(&d, unordered, len);
+    let mut desc = [0u32; 16];
+    desc[..10].copy_from_slice(&rest[..10]);
+    desc[12..].copy_from_slice(&rest[10..]);
+    let dummy = View::Placed(unordered, *resource, desc);
+    let host_offset = super::host::buffer_range(&dummy).map(|(off, _)| off);
+    let records_count = super::host::address_words(Some(&dummy), true)[2];
+    let stride_val = super::host::view_stride(&dummy) | super::host::view_kind(&dummy);
+    let stand_in_kind = match super::host::integer_format(crate::resource::pc_format(d[0])) {
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+        None => 0u8,
+    };
+    let words_at = if unordered { 2 } else { 4 };
+    let is_typed = d[1] == 1 && d[0] != 0 && (d[8] & 1) == 0 && d[words_at + 3] == 0;
+    PlacedBufferMeta {
+        metal_offset,
+        metal_size,
+        host_offset,
+        records_count,
+        stride_val,
+        dxgi: d[0],
+        stand_in_kind,
+        unordered,
+        is_typed,
+    }
+}
+
 /// True when `(i, generation)` is an inline `PLACED` non-RTAS buffer view
 /// (never stored in `PLACED_CACHE`, which only caches texture views).
 #[inline]
@@ -191,6 +243,26 @@ pub(super) fn is_placed_buffer(i: u32, generation: u32) -> bool {
     };
     let local = id & SHAPE_SLAB_MASK;
     (slab.plain_buf[local >> 6].load(Ordering::Acquire) & (1u64 << (local & 63))) != 0
+}
+
+#[cfg(windows)]
+#[inline]
+pub(super) fn placed_buffer_meta(i: u32, generation: u32) -> Option<(u64, PlacedBufferMeta)> {
+    if kind(generation) != PLACED {
+        return None;
+    }
+    let p = payload(i, generation);
+    let id = (p >> PLACED_ADDRESS_BITS) as usize;
+    if id >= SHAPES {
+        return None;
+    }
+    let slab = SHAPE_SLABS[id >> SHAPE_SLAB_SHIFT].get()?;
+    let local = id & SHAPE_SLAB_MASK;
+    if (slab.plain_buf[local >> 6].load(Ordering::Acquire) & (1u64 << (local & 63))) == 0 {
+        return None;
+    }
+    let meta = *slab.plain_buf_meta[local].get()?;
+    Some((p & ((1 << PLACED_ADDRESS_BITS) - 1), meta))
 }
 
 /// True when `(i, generation)` is an inline `CONSTANT` CBV or an inline `PLACED`
@@ -256,12 +328,19 @@ fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
     Some(kind_words(CONSTANT, code << CONSTANT_ADDRESS_BITS | address))
 }
 
-/// The constant buffer view [`constant_words`] named.
-fn constant_of(i: u32, generation: u32) -> View {
+/// Decodes `(address, size)` from an inline `CONSTANT` record.
+#[inline]
+pub(super) fn constant_address_size(i: u32, generation: u32) -> (u64, u32) {
     let payload = payload(i, generation);
     let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
     let size = if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 };
-    View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+    (payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+}
+
+/// The constant buffer view [`constant_words`] named.
+fn constant_of(i: u32, generation: u32) -> View {
+    let (address, size) = constant_address_size(i, generation);
+    View::Constant(address, size)
 }
 
 /// `HAYT_VIEW_SHAPE_PADDING=0` leaves the padding words of a shape as the title had them
@@ -371,10 +450,20 @@ fn shape_number(shape: Shape) -> Option<u32> {
                         .collect::<Vec<_>>()
                         .into_boxed_slice(),
                     plain_buf: [const { AtomicU64::new(0) }; SHAPE_SLAB_SIZE / 64],
+                    #[cfg(windows)]
+                    plain_buf_meta: (0..SHAPE_SLAB_SIZE)
+                        .map(|_| OnceLock::new())
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
                 });
-                // Publish plain-buffer bit BEFORE storing the shape so any reader observing `at` sees it.
+                // Publish plain-buffer metadata & bit BEFORE storing the shape so any reader observing `at` sees them.
                 if shape.1[0] == 1 && (shape.0 || shape.2[1] != 11) {
                     let local = id & SHAPE_SLAB_MASK;
+                    #[cfg(windows)]
+                    {
+                        let _ = slab.plain_buf_meta[local]
+                            .set(compute_placed_buffer_meta(shape.0, &shape.1, &shape.2));
+                    }
                     slab.plain_buf[local >> 6].fetch_or(1u64 << (local & 63), Ordering::Release);
                 }
                 let _ = slab.shapes[id & SHAPE_SLAB_MASK].set(shape);
@@ -478,6 +567,12 @@ mod tests {
         // Different views never share their words.
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1000, 512));
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1100, 256));
+        for address in [0u64, 0x100, 0xd_6b60_0000, top] {
+            for size in [0u32, 1, 255, 256, (1 << 14) - 1, 1 << 14, 65536, (1 << 22) - 256] {
+                let [i, generation] = constant_words(address, size).expect("fits");
+                assert_eq!(constant_address_size(i, generation), (address, size));
+            }
+        }
         assert_ne!(constant_words(0x1000, 1 << 14), constant_words(0x1000, 64));
     }
 

@@ -2718,6 +2718,80 @@ pub(crate) fn unregister(resource: usize, start: u64) {
     }
 }
 
+/// Slow path for [`buffer_holding`] returning `(result, valid_lo, valid_hi)`
+/// where `[valid_lo, valid_hi)` is safe to cache under the current lookup epoch
+/// when `valid_lo < valid_hi`.
+pub(crate) fn buffer_holding_interval(address: u64, len: u64) -> (Option<(u64, u64)>, u64, u64) {
+    let Some(end) = address.checked_add(len.max(1)) else {
+        return (None, 0, 0);
+    };
+    let map = buffers_read();
+    let ceil_small = map.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
+    let lowest = end.saturating_sub(BIG_THRESHOLD);
+    let mut small_hit: Option<(u64, u64, u64, u64)> = None;
+    let mut small_skipped_max_end = 0u64;
+    if lowest <= address {
+        for (k, e) in map.range((lowest, 0)..=(address, usize::MAX)).rev() {
+            if e.end >= end {
+                let lo = k.0.max(small_skipped_max_end);
+                let hi = ceil_small.min(e.end).min(k.0.saturating_add(BIG_THRESHOLD));
+                small_hit = Some((k.0, e.end - k.0, lo, hi));
+                break;
+            }
+            small_skipped_max_end = small_skipped_max_end.max(e.end);
+        }
+    }
+    drop(map);
+    if let Some((start, blen, lo, hi)) = small_hit {
+        let (vlo, vhi) = if small_skipped_max_end <= address && lo <= address && end <= hi {
+            (lo, hi)
+        } else {
+            (0, 0)
+        };
+        (Some((start, blen)), vlo, vhi)
+    } else {
+        let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
+        let big_ceil = big.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
+        let max_span = MAX_SPAN.load(Ordering::Relaxed);
+        let big_low = end.saturating_sub(max_span);
+        let mut big_hit: Option<(u64, u64, u64)> = None;
+        let mut big_skipped_max_end = 0u64;
+        if big_low <= address {
+            for (k, &e) in big.range((big_low, 0)..=(address, usize::MAX)).rev() {
+                if e >= end {
+                    big_hit = Some((k.0, e - k.0, e));
+                    break;
+                }
+                big_skipped_max_end = big_skipped_max_end.max(e);
+            }
+        }
+        match big_hit {
+            Some((start, blen, bend)) => {
+                let can_cache = end == address.saturating_add(1)
+                    && small_skipped_max_end <= address
+                    && big_skipped_max_end <= address;
+                let hi = ceil_small.min(big_ceil).min(bend);
+                if can_cache && end <= hi {
+                    (Some((start, blen)), address, hi)
+                } else {
+                    (Some((start, blen)), 0, 0)
+                }
+            }
+            None => {
+                let can_cache = end == address.saturating_add(1)
+                    && small_skipped_max_end <= address
+                    && big_skipped_max_end <= address;
+                let hi = ceil_small.min(big_ceil);
+                if can_cache && end <= hi {
+                    (None, address, hi)
+                } else {
+                    (None, 0, 0)
+                }
+            }
+        }
+    }
+}
+
 /// The innermost title buffer `(start, len)` holding `[address, address + len)`.
 pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(len.max(1))?;
@@ -2752,73 +2826,7 @@ pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
     if let Some(res) = cached {
         return res;
     }
-    let (res, valid_lo, valid_hi) = {
-        let map = buffers_read();
-        let ceil_small = map.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
-        let lowest = end.saturating_sub(BIG_THRESHOLD);
-        let mut small_hit: Option<(u64, u64, u64, u64)> = None;
-        let mut small_skipped_max_end = 0u64;
-        if lowest <= address {
-            for (k, e) in map.range((lowest, 0)..=(address, usize::MAX)).rev() {
-                if e.end >= end {
-                    let lo = k.0.max(small_skipped_max_end);
-                    let hi = ceil_small.min(e.end).min(k.0.saturating_add(BIG_THRESHOLD));
-                    small_hit = Some((k.0, e.end - k.0, lo, hi));
-                    break;
-                }
-                small_skipped_max_end = small_skipped_max_end.max(e.end);
-            }
-        }
-        drop(map);
-        if let Some((start, blen, lo, hi)) = small_hit {
-            let (vlo, vhi) = if small_skipped_max_end <= address && lo <= address && end <= hi {
-                (lo, hi)
-            } else {
-                (0, 0)
-            };
-            (Some((start, blen)), vlo, vhi)
-        } else {
-            let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
-            let big_ceil = big.range((address.saturating_add(1), 0)..).next().map_or(u64::MAX, |(k, _)| k.0);
-            let max_span = MAX_SPAN.load(Ordering::Relaxed);
-            let big_low = end.saturating_sub(max_span);
-            let mut big_hit: Option<(u64, u64, u64)> = None;
-            let mut big_skipped_max_end = 0u64;
-            if big_low <= address {
-                for (k, &e) in big.range((big_low, 0)..=(address, usize::MAX)).rev() {
-                    if e >= end {
-                        big_hit = Some((k.0, e - k.0, e));
-                        break;
-                    }
-                    big_skipped_max_end = big_skipped_max_end.max(e);
-                }
-            }
-            match big_hit {
-                Some((start, blen, bend)) => {
-                    let can_cache = end == address.saturating_add(1)
-                        && small_skipped_max_end <= address
-                        && big_skipped_max_end <= address;
-                    let hi = ceil_small.min(big_ceil).min(bend);
-                    if can_cache && end <= hi {
-                        (Some((start, blen)), address, hi)
-                    } else {
-                        (Some((start, blen)), 0, 0)
-                    }
-                }
-                None => {
-                    let can_cache = end == address.saturating_add(1)
-                        && small_skipped_max_end <= address
-                        && big_skipped_max_end <= address;
-                    let hi = ceil_small.min(big_ceil);
-                    if can_cache && end <= hi {
-                        (None, address, hi)
-                    } else {
-                        (None, 0, 0)
-                    }
-                }
-            }
-        }
-    };
+    let (res, valid_lo, valid_hi) = buffer_holding_interval(address, len);
     if valid_lo < valid_hi {
         HOLD_CACHE.with(|c| {
             let mut g = c.borrow_mut();

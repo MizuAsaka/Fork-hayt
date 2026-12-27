@@ -1539,6 +1539,12 @@ pub(crate) fn translate(va: u64, len: u64) -> Option<Place> {
 /// contiguous wrap (safe to range-cache for smaller sub-ranges while
 /// `move_epoch` is unchanged) rather than a multi-wrap span.
 pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
+    translate_checked_pin(va, len, true)
+}
+
+/// Like [`translate_checked`], optionally skipping `collect(handle)` when the
+/// caller pins returned handles through its own deduplicated ring.
+pub(crate) fn translate_checked_pin(va: u64, len: u64, do_collect: bool) -> Option<(Place, bool)> {
     if va == 0 {
         MISSES.fetch_add(1, Ordering::Relaxed);
         note_miss();
@@ -1567,7 +1573,9 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
         }
         None
     }) {
-        collect(hit.handle);
+        if do_collect {
+            collect(hit.handle);
+        }
         return Some((hit, true));
     }
     let mut map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -1615,7 +1623,9 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
         }
     };
     if let Some(p) = found {
-        collect(p.handle);
+        if do_collect {
+            collect(p.handle);
+        }
         if is_single && (p.left as u64) >= len && p.wrap_offset <= va && p.wrap_offset <= p.offset && p.wrap_offset <= p.gpu {
             let now_owned = OWNED_SPAN_EPOCH.load(Ordering::Acquire);
             WRAP_CACHE.with(|c| {

@@ -462,8 +462,21 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
 
+enum VoiceDecoder {
+    Local(xma::Decoder),
+    Native(u64),
+}
+
+impl Drop for VoiceDecoder {
+    fn drop(&mut self) {
+        if let Self::Native(h) = *self {
+            hayt_metal_bridge::mast_native::xma_drop(h);
+        }
+    }
+}
+
 struct Voice {
-    decoder: Option<xma::Decoder>,
+    decoder: Option<VoiceDecoder>,
     pcm: VecDeque<i16>,
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
@@ -836,7 +849,12 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
             // Out of input: the overlap tail, then nothing.
             if let Some(decoder) = &mut voice.decoder {
                 let mut tail = Vec::new();
-                decoder.flush(&mut tail);
+                match decoder {
+                    VoiceDecoder::Local(d) => d.flush(&mut tail),
+                    VoiceDecoder::Native(h) => {
+                        let _ = hayt_metal_bridge::mast_native::xma_flush(*h, &mut tail);
+                    }
+                }
                 voice.pcm.extend(tail);
             }
             voice.ended = true;
@@ -875,11 +893,23 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     };
     let decoder = voice.decoder.get_or_insert_with(|| {
         const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
-        xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize])
+        let rate = RATES[context.field(1, 27, 2) as usize];
+        match hayt_metal_bridge::mast_native::xma_create(channels, rate) {
+            Some(h) => VoiceDecoder::Native(h),
+            None => VoiceDecoder::Local(xma::Decoder::new(channels, rate)),
+        }
     });
     let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
     voice.trace.frames += 1;
-    if let Err(e) = decoder.decode(&frame.data, frame.bits, &mut pcm) {
+    let err = match decoder {
+        VoiceDecoder::Local(d) => d.decode(&frame.data, frame.bits, &mut pcm).err().map(|e| e.to_string()),
+        VoiceDecoder::Native(h) => match hayt_metal_bridge::mast_native::xma_decode(*h, &frame.data, frame.bits, &mut pcm) {
+            Some(Ok(())) => None,
+            Some(Err(())) => Some("native XMA decode error".to_owned()),
+            None => Some("native XMA bridge call failed".to_owned()),
+        },
+    };
+    if let Some(e) = err {
         voice.trace.bad_frames += 1;
         if voice.trace.bad_frames <= 2 {
             tracing::debug!(

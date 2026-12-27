@@ -21,6 +21,15 @@ pub const OP_TEXTURE_WALK: u32 = 7;
 pub const OP_MEMCPY: u32 = 8;
 pub const OP_MEMMOVE: u32 = 9;
 pub const OP_MEMSET: u32 = 10;
+pub const OP_SHADOW_SYNC_BATCH: u32 = 11;
+pub const OP_SCAN_CHANGED_RANGES: u32 = 12;
+pub const OP_DSP_CONVOLVE_BLOCK: u32 = 13;
+pub const OP_XMA_OP: u32 = 14;
+
+pub const XMA_OP_CREATE: u32 = 0;
+pub const XMA_OP_DECODE: u32 = 1;
+pub const XMA_OP_FLUSH: u32 = 2;
+pub const XMA_OP_DROP: u32 = 3;
 
 pub const CAP_ZLIB: u64 = 1 << 0;
 pub const CAP_BCPACK: u64 = 1 << 1;
@@ -30,6 +39,29 @@ pub const CAP_HASH_BYTES: u64 = 1 << 4;
 pub const CAP_COPY_AND_HASH_PAGES: u64 = 1 << 5;
 pub const CAP_TEXTURE_WALK: u64 = 1 << 6;
 pub const CAP_MEM_OPS: u64 = 1 << 7;
+pub const CAP_SHADOW_SYNC: u64 = 1 << 8;
+pub const CAP_SCAN_RANGES: u64 = 1 << 9;
+pub const CAP_AUDIO_DSP: u64 = 1 << 10;
+pub const CAP_AUDIO_XMA: u64 = 1 << 11;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ShadowSyncItem {
+    pub src: u64,
+    pub dst: u64,
+    pub len: u64,
+    pub widen: u32,
+    pub has_widen: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ShadowSyncBatchArgs {
+    pub items_ptr: u64,
+    pub items_len: u64,
+    pub changed: u64,
+    pub ok: u64,
+}
 
 /// Minimum byte length before crossing Mast's MBI trampoline to native ARM64
 /// `memcpy` / `memmove` / `memset`. Below this threshold, inline SSE2 loops avoid
@@ -41,8 +73,16 @@ pub const FAST_MEM_NATIVE_THRESHOLD: usize = 512;
 /// Returns `None` outside that domain so callers fall back to the host `fmodf`.
 #[inline]
 pub fn fast_fmodf_core(x: f32, y: f32) -> Option<f32> {
-    if !x.is_finite() || !y.is_finite() || y == 0.0 {
+    let ax = x.to_bits() & 0x7fff_ffff;
+    let ay = y.to_bits() & 0x7fff_ffff;
+    if ax >= 0x7f80_0000 || ay.wrapping_sub(1) >= 0x7f7f_ffff {
         return None;
+    }
+    if ax < ay {
+        return Some(x);
+    }
+    if ax == ay {
+        return Some(0.0f32.copysign(x));
     }
     let xd = f64::from(x);
     let yd = f64::from(y);
@@ -426,6 +466,242 @@ mod imp {
         // SAFETY: Caller guarantees `tiled` and `linear` ranges are live and non-aliasing.
         let status = unsafe { f(OP_TEXTURE_WALK, (args as *mut TextureWalkArgs).cast()) };
         (status == 0).then_some(args.ok != 0)
+    }
+
+    pub fn shadow_sync_batch(items: &[ShadowSyncItem]) -> Option<u64> {
+        if items.is_empty() {
+            return Some(0);
+        }
+        let f = with_cap(CAP_SHADOW_SYNC)?;
+        let mut args = ShadowSyncBatchArgs {
+            items_ptr: items.as_ptr() as u64,
+            items_len: items.len() as u64,
+            changed: 0,
+            ok: 0,
+        };
+        // SAFETY: Caller guarantees every item's `src`/`dst` ranges are live and non-aliasing.
+        let status = unsafe { f(OP_SHADOW_SYNC_BATCH, (&raw mut args).cast()) };
+        (status == 0 && args.ok != 0).then_some(args.changed)
+    }
+
+    #[repr(C)]
+    struct ScanChangedRangesArgs {
+        ranges_ptr: u64,
+        ranges_len: u64,
+        start: u64,
+        step: u64,
+        keys_ptr: u64,
+        out_idx_ptr: u64,
+        out_cap: u64,
+        out_len: u64,
+        count: u32,
+        view_tag: u32,
+        ok: u64,
+    }
+
+    pub fn scan_changed_ranges(
+        ranges: &[[u32; 2]],
+        start: u64,
+        step: u64,
+        count: u32,
+        view_tag: u32,
+        keys: &[std::sync::atomic::AtomicU64],
+        out_idx: &mut Vec<u32>,
+    ) -> Option<usize> {
+        out_idx.clear();
+        if ranges.is_empty() {
+            return Some(0);
+        }
+        if keys.len() < count as usize {
+            return None;
+        }
+        let f = with_cap(CAP_SCAN_RANGES)?;
+        let max_slots = ranges
+            .iter()
+            .fold(0usize, |acc, &[first, last]| {
+                acc.saturating_add(last.min(count).saturating_sub(first) as usize)
+            })
+            .min(count as usize);
+        if out_idx.capacity() < max_slots {
+            out_idx.reserve(max_slots - out_idx.capacity());
+        }
+        let mut args = ScanChangedRangesArgs {
+            ranges_ptr: ranges.as_ptr() as u64,
+            ranges_len: ranges.len() as u64,
+            start,
+            step,
+            keys_ptr: keys.as_ptr() as u64,
+            out_idx_ptr: out_idx.as_mut_ptr() as u64,
+            out_cap: out_idx.capacity() as u64,
+            out_len: 0,
+            count,
+            view_tag,
+            ok: 0,
+        };
+        // SAFETY: Caller guarantees every slot covered by `ranges` (clamped to `count`) is
+        // mapped and readable for 12 bytes at `start + idx * step`; native side writes at
+        // most `out_cap` indices into `out_idx`'s spare capacity and sets `args.out_len`.
+        let status = unsafe { f(OP_SCAN_CHANGED_RANGES, (&raw mut args).cast()) };
+        if status == 0 && args.ok != 0 && args.out_len <= args.out_cap {
+            let n = args.out_len as usize;
+            // SAFETY: Native side initialized `out_idx[..n]`.
+            unsafe { out_idx.set_len(n) };
+            Some(n)
+        } else {
+            None
+        }
+    }
+
+    #[repr(C)]
+    struct DspConvolveBlockArgs {
+        x_re_ptr: u64,
+        x_im_ptr: u64,
+        h_re_ptr: u64,
+        h_im_ptr: u64,
+        input_ptr: u64,
+        output_ptr: u64,
+        parts: u32,
+        head: u32,
+        gain_bits: u32,
+        silent: u32,
+        ok: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct XmaOpArgs {
+        op: u32,
+        channels: u32,
+        rate: u32,
+        had_err: u32,
+        handle: u64,
+        src_ptr: u64,
+        src_len: u64,
+        bits: u64,
+        out_ptr: u64,
+        out_cap: u64,
+        out_len: u64,
+        ok: u64,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dsp_convolve_block(
+        x_re: &mut [f32],
+        x_im: &mut [f32],
+        h_re: &[f32],
+        h_im: &[f32],
+        parts: usize,
+        head: usize,
+        input: &[f32],
+        output: &mut [f32],
+        gain: f32,
+        silent: bool,
+    ) -> bool {
+        let Some(f) = with_cap(CAP_AUDIO_DSP) else {
+            return false;
+        };
+        let mut args = DspConvolveBlockArgs {
+            x_re_ptr: x_re.as_mut_ptr() as u64,
+            x_im_ptr: x_im.as_mut_ptr() as u64,
+            h_re_ptr: h_re.as_ptr() as u64,
+            h_im_ptr: h_im.as_ptr() as u64,
+            input_ptr: if silent { 0 } else { input.as_ptr() as u64 },
+            output_ptr: output.as_mut_ptr() as u64,
+            parts: parts as u32,
+            head: head as u32,
+            gain_bits: gain.to_bits(),
+            silent: u32::from(silent),
+            ok: 0,
+        };
+        // SAFETY: All slices are valid and non-aliasing for the call duration.
+        let status = unsafe { f(OP_DSP_CONVOLVE_BLOCK, (&raw mut args).cast()) };
+        status == 0 && args.ok != 0
+    }
+
+    pub fn xma_create(channels: usize, rate: u32) -> Option<u64> {
+        let f = with_cap(CAP_AUDIO_XMA)?;
+        let mut args = XmaOpArgs {
+            op: XMA_OP_CREATE,
+            channels: channels as u32,
+            rate,
+            ..Default::default()
+        };
+        // SAFETY: Valid `XmaOpArgs`.
+        let status = unsafe { f(OP_XMA_OP, (&raw mut args).cast()) };
+        (status == 0 && args.ok != 0 && args.handle != 0).then_some(args.handle)
+    }
+
+    pub fn xma_decode(
+        handle: u64,
+        data: &[u8],
+        bits: usize,
+        out: &mut Vec<i16>,
+    ) -> Option<Result<(), ()>> {
+        let f = with_cap(CAP_AUDIO_XMA)?;
+        const MAX_SAMPLES: usize = 512 * 2;
+        out.reserve(MAX_SAMPLES);
+        let start = out.len();
+        let cap = out.capacity() - start;
+        let mut args = XmaOpArgs {
+            op: XMA_OP_DECODE,
+            handle,
+            src_ptr: data.as_ptr() as u64,
+            src_len: data.len() as u64,
+            bits: bits as u64,
+            // SAFETY: `start <= out.capacity()`, spare capacity of `cap` elements.
+            out_ptr: unsafe { out.as_mut_ptr().add(start) } as u64,
+            out_cap: cap as u64,
+            ..Default::default()
+        };
+        // SAFETY: Valid `XmaOpArgs` with live `data` and `out` spare capacity.
+        let status = unsafe { f(OP_XMA_OP, (&raw mut args).cast()) };
+        if status == 0 && args.ok != 0 && args.out_len as usize <= cap {
+            // SAFETY: Native side initialized `args.out_len` elements at `start`.
+            unsafe { out.set_len(start + args.out_len as usize) };
+            Some(if args.had_err != 0 { Err(()) } else { Ok(()) })
+        } else {
+            None
+        }
+    }
+
+    pub fn xma_flush(handle: u64, out: &mut Vec<i16>) -> bool {
+        let Some(f) = with_cap(CAP_AUDIO_XMA) else {
+            return false;
+        };
+        const MAX_TAIL: usize = 256 * 2;
+        out.reserve(MAX_TAIL);
+        let start = out.len();
+        let cap = out.capacity() - start;
+        let mut args = XmaOpArgs {
+            op: XMA_OP_FLUSH,
+            handle,
+            // SAFETY: `start <= out.capacity()`, spare capacity of `cap` elements.
+            out_ptr: unsafe { out.as_mut_ptr().add(start) } as u64,
+            out_cap: cap as u64,
+            ..Default::default()
+        };
+        // SAFETY: Valid `XmaOpArgs` with live `out` spare capacity.
+        let status = unsafe { f(OP_XMA_OP, (&raw mut args).cast()) };
+        if status == 0 && args.ok != 0 && args.out_len as usize <= cap {
+            // SAFETY: Native side initialized `args.out_len` elements at `start`.
+            unsafe { out.set_len(start + args.out_len as usize) };
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn xma_drop(handle: u64) {
+        let Some(f) = with_cap(CAP_AUDIO_XMA) else {
+            return;
+        };
+        let mut args = XmaOpArgs {
+            op: XMA_OP_DROP,
+            handle,
+            ..Default::default()
+        };
+        // SAFETY: Valid `XmaOpArgs`.
+        let _ = unsafe { f(OP_XMA_OP, (&raw mut args).cast()) };
     }
 
     #[repr(C)]
@@ -1132,8 +1408,9 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{
-    active, bcpack_decode, copy_and_hash_pages, crt_accel_enabled, has_cap, hash_bytes,
-    init_fast_crt, install_crt_iat_hooks, safe_copy, texture_walk, zlib_inflate,
+    active, bcpack_decode, copy_and_hash_pages, crt_accel_enabled, dsp_convolve_block, has_cap,
+    hash_bytes, init_fast_crt, install_crt_iat_hooks, safe_copy, scan_changed_ranges,
+    shadow_sync_batch, texture_walk, xma_create, xma_decode, xma_drop, xma_flush, zlib_inflate,
 };
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{
@@ -1150,6 +1427,64 @@ pub fn active() -> bool {
 pub fn has_cap(_cap: u64) -> bool {
     false
 }
+
+#[cfg(not(windows))]
+pub fn shadow_sync_batch(_items: &[ShadowSyncItem]) -> Option<u64> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn scan_changed_ranges(
+    _ranges: &[[u32; 2]],
+    _start: u64,
+    _step: u64,
+    _count: u32,
+    _view_tag: u32,
+    _keys: &[std::sync::atomic::AtomicU64],
+    _out_idx: &mut Vec<u32>,
+) -> Option<usize> {
+    None
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
+pub fn dsp_convolve_block(
+    _x_re: &mut [f32],
+    _x_im: &mut [f32],
+    _h_re: &[f32],
+    _h_im: &[f32],
+    _parts: usize,
+    _head: usize,
+    _input: &[f32],
+    _output: &mut [f32],
+    _gain: f32,
+    _silent: bool,
+) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn xma_create(_channels: usize, _rate: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn xma_decode(
+    _handle: u64,
+    _data: &[u8],
+    _bits: usize,
+    _out: &mut Vec<i16>,
+) -> Option<Result<(), ()>> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn xma_flush(_handle: u64, _out: &mut Vec<i16>) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn xma_drop(_handle: u64) {}
 
 #[cfg(not(windows))]
 pub fn zlib_inflate(_source: &[u8], _out: &mut [u8]) -> Option<Result<usize, i32>> {
@@ -1235,6 +1570,30 @@ mod tests {
         assert_eq!(fast_fmodf_core(1e20, 1e-3), None);
         assert_eq!(fast_fmodf_core(-4.0, 2.0).unwrap().to_bits(), (-0.0f32).to_bits());
         assert_eq!(fast_fmodf_core(4.0, -2.0).unwrap().to_bits(), (0.0f32).to_bits());
+        // Subnormals, |x| == |y|, |x| < |y| with all 4 sign combos, and ±0/±inf/NaN.
+        let sub_pos = f32::from_bits(1);
+        let sub_neg = -sub_pos;
+        assert_eq!(fast_fmodf_core(sub_pos, 1.0).unwrap().to_bits(), sub_pos.to_bits());
+        assert_eq!(fast_fmodf_core(sub_neg, 1.0).unwrap().to_bits(), sub_neg.to_bits());
+        assert_eq!(fast_fmodf_core(sub_pos, sub_pos).unwrap().to_bits(), 0.0f32.to_bits());
+        assert_eq!(fast_fmodf_core(sub_neg, sub_pos).unwrap().to_bits(), (-0.0f32).to_bits());
+        for &sx in &[1.0f32, -1.0] {
+            for &sy in &[1.0f32, -1.0] {
+                let x = 3.5 * sx;
+                let y = 3.5 * sy;
+                assert_eq!(fast_fmodf_core(x, y).unwrap().to_bits(), 0.0f32.copysign(sx).to_bits());
+                let xs = 1.25 * sx;
+                let ys = 3.5 * sy;
+                assert_eq!(fast_fmodf_core(xs, ys).unwrap().to_bits(), xs.to_bits());
+                let xz = 0.0f32.copysign(sx);
+                assert_eq!(fast_fmodf_core(xz, ys).unwrap().to_bits(), xz.to_bits());
+            }
+        }
+        assert_eq!(fast_fmodf_core(1.0, -0.0), None);
+        assert_eq!(fast_fmodf_core(f32::NEG_INFINITY, 2.0), None);
+        assert_eq!(fast_fmodf_core(1.0, f32::INFINITY), None);
+        assert_eq!(fast_fmodf_core(1.0, f32::NEG_INFINITY), None);
+        assert_eq!(fast_fmodf_core(1.0, f32::NAN), None);
     }
 
     /// Mirrors `fast_memcmp` (16-byte chunk, 8-byte, 4-byte, and 1-byte tails

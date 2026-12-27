@@ -7,6 +7,7 @@
 // workloads run directly on ARM64 in the shared guest address space without copies.
 
 pub mod abi;
+pub mod audio;
 pub mod ops;
 
 use std::cell::RefCell;
@@ -174,8 +175,10 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
             a.abi = NATIVE_ABI_VERSION;
             // Bit 0: libdeflate zlib, bit 1: BCPack decode, bit 2: BCPack tables ready,
             // bit 3: safe_copy, bit 4: hash_bytes, bit 5: copy_and_hash_pages,
-            // bit 6: texture_walk, bit 7: native mem ops (memcpy/memmove/memset).
-            a.flags = 0xfb | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
+            // bit 6: texture_walk, bit 7: native mem ops (memcpy/memmove/memset),
+            // bit 8: shadow_sync_batch, bit 9: scan_changed_ranges,
+            // bit 10: audio DSP convolution, bit 11: audio XMA decoder.
+            a.flags = 0xffb | (u64::from(BCPACK_TABLES.get().is_some()) << 2);
             a.ok = 1;
             HAYT_MBI_OK
         }
@@ -336,6 +339,82 @@ pub unsafe extern "C" fn hayt_native_call(code: u32, args: *mut c_void) -> i32 {
                 let n = a.len as usize;
                 unsafe { std::ptr::write_bytes(a.dst as *mut u8, (a.val & 0xff) as u8, n) };
             }
+            HAYT_MBI_OK
+        }
+        ops::OP_SHADOW_SYNC_BATCH => {
+            // SAFETY: Caller passed a valid `ShadowSyncBatchArgs`.
+            let a = unsafe { &mut *args.cast::<ops::ShadowSyncBatchArgs>() };
+            a.changed = 0;
+            a.ok = 0;
+            if a.items_len == 0 {
+                a.ok = 1;
+                return HAYT_MBI_OK;
+            }
+            if a.items_ptr == 0 {
+                return HAYT_MBI_OK;
+            }
+            let Ok(count) = usize::try_from(a.items_len) else {
+                return HAYT_MBI_OK;
+            };
+            // SAFETY: Caller guarantees `items_ptr` holds `count` valid `ShadowSyncItem`s
+            // and each item's `src`/`dst` slices are live and non-aliasing.
+            let items = unsafe {
+                std::slice::from_raw_parts(a.items_ptr as *const ops::ShadowSyncItem, count)
+            };
+            a.changed = unsafe { ops::run_shadow_sync_batch(items) };
+            a.ok = 1;
+            HAYT_MBI_OK
+        }
+        ops::OP_SCAN_CHANGED_RANGES => {
+            // SAFETY: Caller passed a valid `ScanChangedRangesArgs`.
+            let a = unsafe { &mut *args.cast::<ops::ScanChangedRangesArgs>() };
+            a.out_len = 0;
+            a.ok = 0;
+            if a.ranges_len == 0 {
+                a.ok = 1;
+                return HAYT_MBI_OK;
+            }
+            if a.ranges_ptr == 0 || a.keys_ptr == 0 || a.out_idx_ptr == 0 {
+                return HAYT_MBI_OK;
+            }
+            let (Ok(ranges_len), Ok(out_cap)) =
+                (usize::try_from(a.ranges_len), usize::try_from(a.out_cap))
+            else {
+                return HAYT_MBI_OK;
+            };
+            // SAFETY: Caller guarantees valid slices for `ranges`, `keys`, and `out_idx`,
+            // and readable guest descriptor slots covered by `ranges` (clamped to `count`).
+            let ranges = unsafe {
+                std::slice::from_raw_parts(a.ranges_ptr as *const [u32; 2], ranges_len)
+            };
+            let keys = unsafe {
+                std::slice::from_raw_parts(
+                    a.keys_ptr as *const std::sync::atomic::AtomicU64,
+                    a.count as usize,
+                )
+            };
+            let out_idx =
+                unsafe { std::slice::from_raw_parts_mut(a.out_idx_ptr as *mut u32, out_cap) };
+            if let Some(n) = unsafe {
+                ops::run_scan_changed_ranges(
+                    ranges, a.start, a.step, a.count, a.view_tag, keys, out_idx,
+                )
+            } {
+                a.out_len = n as u64;
+                a.ok = 1;
+            }
+            HAYT_MBI_OK
+        }
+        audio::OP_DSP_CONVOLVE_BLOCK => {
+            // SAFETY: Caller passed a valid `DspConvolveBlockArgs`.
+            let a = unsafe { &mut *args.cast::<audio::DspConvolveBlockArgs>() };
+            a.ok = u64::from(unsafe { audio::run_dsp_convolve_block(a) });
+            HAYT_MBI_OK
+        }
+        audio::OP_XMA_OP => {
+            // SAFETY: Caller passed a valid `XmaOpArgs`.
+            let a = unsafe { &mut *args.cast::<audio::XmaOpArgs>() };
+            a.ok = u64::from(unsafe { audio::run_xma_op(a) });
             HAYT_MBI_OK
         }
         _ => HAYT_MBI_FAILED,
@@ -635,6 +714,357 @@ mod tests {
                 );
                 assert_eq!(src, expect2);
             }
+        }
+    }
+
+    #[test]
+    fn shadow_sync_batch_round_trip() {
+        let src_same = vec![7u8; 64];
+        let mut dst_same = vec![7u8; 64];
+        let src_diff = (0u8..48).collect::<Vec<_>>();
+        let mut dst_diff = vec![0u8; 48];
+        let src_widen = (1u8..=24).collect::<Vec<_>>();
+        let mut dst_widen = vec![0u8; 32];
+
+        let items = [
+            ops::ShadowSyncItem {
+                src: src_same.as_ptr() as u64,
+                dst: dst_same.as_mut_ptr() as u64,
+                len: src_same.len() as u64,
+                widen: 0,
+                has_widen: 0,
+            },
+            ops::ShadowSyncItem {
+                src: src_diff.as_ptr() as u64,
+                dst: dst_diff.as_mut_ptr() as u64,
+                len: src_diff.len() as u64,
+                widen: 0,
+                has_widen: 0,
+            },
+            ops::ShadowSyncItem {
+                src: src_widen.as_ptr() as u64,
+                dst: dst_widen.as_mut_ptr() as u64,
+                len: src_widen.len() as u64,
+                widen: 0x3f80_0000,
+                has_widen: 1,
+            },
+        ];
+        let mut args = ops::ShadowSyncBatchArgs {
+            items_ptr: items.as_ptr() as u64,
+            items_len: items.len() as u64,
+            changed: 0,
+            ok: 0,
+        };
+        assert_eq!(
+            unsafe { hayt_native_call(ops::OP_SHADOW_SYNC_BATCH, (&raw mut args).cast()) },
+            HAYT_MBI_OK
+        );
+        assert_eq!(args.ok, 1);
+        assert_eq!(args.changed, 2);
+        assert_eq!(dst_same, src_same);
+        assert_eq!(dst_diff, src_diff);
+        assert_eq!(&dst_widen[0..12], &src_widen[0..12]);
+        assert_eq!(&dst_widen[12..16], &0x3f80_0000u32.to_le_bytes());
+        assert_eq!(&dst_widen[16..28], &src_widen[12..24]);
+        assert_eq!(&dst_widen[28..32], &0x3f80_0000u32.to_le_bytes());
+
+        // Second call with identical data reports 0 changed.
+        args.changed = 99;
+        args.ok = 0;
+        assert_eq!(
+            unsafe { hayt_native_call(ops::OP_SHADOW_SYNC_BATCH, (&raw mut args).cast()) },
+            HAYT_MBI_OK
+        );
+        assert_eq!(args.ok, 1);
+        assert_eq!(args.changed, 0);
+
+        // Widened lengths across 4-element vector boundaries: unchanged, first, middle, tail.
+        let w = 0x3f80_0000u32;
+        for &count in &[1usize, 3, 4, 5, 9] {
+            let mut src: Vec<u8> = (0..count * 12).map(|i| (i.wrapping_mul(19) + 3) as u8).collect();
+            let mut dst = vec![0u8; count * 16];
+            let call = |src: &[u8], dst: &mut [u8]| -> u64 {
+                let item = [ops::ShadowSyncItem {
+                    src: src.as_ptr() as u64,
+                    dst: dst.as_mut_ptr() as u64,
+                    len: src.len() as u64,
+                    widen: w,
+                    has_widen: 1,
+                }];
+                let mut a = ops::ShadowSyncBatchArgs {
+                    items_ptr: item.as_ptr() as u64,
+                    items_len: 1,
+                    changed: 0,
+                    ok: 0,
+                };
+                assert_eq!(
+                    unsafe { hayt_native_call(ops::OP_SHADOW_SYNC_BATCH, (&raw mut a).cast()) },
+                    HAYT_MBI_OK
+                );
+                assert_eq!(a.ok, 1);
+                a.changed
+            };
+            let check = |src: &[u8], dst: &[u8]| {
+                for k in 0..count {
+                    assert_eq!(&dst[k * 16..k * 16 + 12], &src[k * 12..k * 12 + 12]);
+                    assert_eq!(&dst[k * 16 + 12..k * 16 + 16], &w.to_le_bytes());
+                }
+            };
+            assert_eq!(call(&src, &mut dst), 1, "initial count={count}");
+            check(&src, &dst);
+            assert_eq!(call(&src, &mut dst), 0, "unchanged count={count}");
+            for &pos in &[0usize, count / 2, count - 1] {
+                src[pos * 12 + 5] ^= 0xff;
+                assert_eq!(call(&src, &mut dst), 1, "diff count={count} pos={pos}");
+                check(&src, &dst);
+                assert_eq!(call(&src, &mut dst), 0, "post-diff count={count} pos={pos}");
+            }
+            // Corrupt widen word at tail element.
+            dst[(count - 1) * 16 + 12] ^= 1;
+            assert_eq!(call(&src, &mut dst), 1, "widen diff count={count}");
+            check(&src, &dst);
+        }
+    }
+
+    #[test]
+    fn scan_changed_ranges_round_trip() {
+        use std::sync::atomic::AtomicU64;
+        const TAG: u32 = 0x5649_4557;
+        for &step in &[32usize, 16usize] {
+            let count = 10u32;
+            let mut mem = vec![0u8; count as usize * step];
+            let keys: Vec<AtomicU64> = (0..count).map(|_| AtomicU64::new(0)).collect();
+            let put = |mem: &mut [u8], idx: usize, tag: u32, key: u64| {
+                let off = idx * step;
+                mem[off..off + 4].copy_from_slice(&tag.to_le_bytes());
+                mem[off + 4..off + 12].copy_from_slice(&key.to_le_bytes());
+            };
+            // Slot 0: unchanged valid
+            put(&mut mem, 0, TAG, 0x1001);
+            keys[0].store(0x1001, Ordering::Relaxed);
+            // Slot 1: unchanged empty
+            // Slot 2: changed valid
+            put(&mut mem, 2, TAG, 0x2002);
+            keys[2].store(0x1111, Ordering::Relaxed);
+            // Slot 3: cleared (was live in keys)
+            keys[3].store(0x3003, Ordering::Relaxed);
+            // Slot 5: key==0 with TAG should be treated as null (unchanged when cur==0)
+            put(&mut mem, 5, TAG, 0);
+            // Slot 7: newly populated
+            put(&mut mem, 7, TAG, 0x7007);
+            // Slot 9: wrong tag with live cur -> changed
+            put(&mut mem, 9, TAG ^ 1, 0x9009);
+            keys[9].store(0x9009, Ordering::Relaxed);
+
+            let ranges = [[0u32, 4u32], [5u32, 15u32]]; // clamped at count=10
+            let mut out = vec![0u32; 8];
+            let mut args = ops::ScanChangedRangesArgs {
+                ranges_ptr: ranges.as_ptr() as u64,
+                ranges_len: ranges.len() as u64,
+                start: mem.as_ptr() as u64,
+                step: step as u64,
+                keys_ptr: keys.as_ptr() as u64,
+                out_idx_ptr: out.as_mut_ptr() as u64,
+                out_cap: out.len() as u64,
+                out_len: 0,
+                count,
+                view_tag: TAG,
+                ok: 0,
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(ops::OP_SCAN_CHANGED_RANGES, (&raw mut args).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(args.ok, 1);
+            assert_eq!(&out[..args.out_len as usize], &[2, 3, 7, 9]);
+
+            // Overflow returns ok == 0 cleanly.
+            let mut small = vec![0u32; 2];
+            args.out_idx_ptr = small.as_mut_ptr() as u64;
+            args.out_cap = small.len() as u64;
+            args.out_len = 99;
+            assert_eq!(
+                unsafe { hayt_native_call(ops::OP_SCAN_CHANGED_RANGES, (&raw mut args).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(args.ok, 0);
+            assert_eq!(args.out_len, 0);
+
+            // Empty ranges succeeds immediately.
+            args.ranges_len = 0;
+            args.ok = 0;
+            assert_eq!(
+                unsafe { hayt_native_call(ops::OP_SCAN_CHANGED_RANGES, (&raw mut args).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(args.ok, 1);
+            assert_eq!(args.out_len, 0);
+        }
+    }
+
+    #[test]
+    fn audio_ops_args_layout() {
+        assert_eq!(size_of::<audio::DspConvolveBlockArgs>(), 72);
+        assert_eq!(size_of::<audio::XmaOpArgs>(), 80);
+    }
+
+    #[test]
+    fn dsp_convolve_block_matches_direct_convolution() {
+        const B: usize = 1024;
+        const N: usize = 2048;
+        let ir: Vec<f32> = (0..2500)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 400.0 * (-(i as f32) / 900.0).exp())
+            .collect();
+        let laid = audio::test_layout(&ir);
+        let blocks = laid.len() / N - 1;
+        let parts = blocks.max(1);
+        let mut h_re = vec![0f32; parts * B];
+        let mut h_im = vec![0f32; parts * B];
+        for k in 0..blocks {
+            let block = &laid[k * N..(k + 1) * N];
+            for bin in 0..B {
+                let (r, i) = (block[2 * bin], block[2 * bin + 1]);
+                h_re[k * B + bin] = if r.is_finite() { r } else { 0.0 };
+                h_im[k * B + bin] = if i.is_finite() { i } else { 0.0 };
+            }
+        }
+        let mut x_re = vec![0f32; parts * B];
+        let mut x_im = vec![0f32; parts * B];
+        let input: Vec<f32> = (0..B * 5)
+            .map(|i| ((i * 13 % 29) as f32 - 14.0) / 20.0)
+            .collect();
+        let mut got = vec![0f32; B * 5];
+        let mut head = 0usize;
+        for (i, o) in input.chunks(B).zip(got.chunks_mut(B)) {
+            head = (head + 1) % parts;
+            let mut a = audio::DspConvolveBlockArgs {
+                x_re_ptr: x_re.as_mut_ptr() as u64,
+                x_im_ptr: x_im.as_mut_ptr() as u64,
+                h_re_ptr: h_re.as_ptr() as u64,
+                h_im_ptr: h_im.as_ptr() as u64,
+                input_ptr: i.as_ptr() as u64,
+                output_ptr: o.as_mut_ptr() as u64,
+                parts: parts as u32,
+                head: head as u32,
+                gain_bits: 1.0f32.to_bits(),
+                silent: 0,
+                ok: 0,
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_DSP_CONVOLVE_BLOCK, (&raw mut a).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(a.ok, 1);
+        }
+        for n in 0..B * 5 {
+            let want: f32 = (0..=n)
+                .filter(|&m| n - m < ir.len())
+                .map(|m| input[m] * ir[n - m])
+                .sum();
+            assert!(
+                (got[n] - want).abs() < 2e-3,
+                "sample {n}: {} vs {want}",
+                got[n]
+            );
+        }
+        // Silent block path runs cleanly and updates ring tail.
+        head = (head + 1) % parts;
+        let mut tail = vec![1f32; B];
+        let mut sa = audio::DspConvolveBlockArgs {
+            x_re_ptr: x_re.as_mut_ptr() as u64,
+            x_im_ptr: x_im.as_mut_ptr() as u64,
+            h_re_ptr: h_re.as_ptr() as u64,
+            h_im_ptr: h_im.as_ptr() as u64,
+            input_ptr: 0,
+            output_ptr: tail.as_mut_ptr() as u64,
+            parts: parts as u32,
+            head: head as u32,
+            gain_bits: 1.0f32.to_bits(),
+            silent: 1,
+            ok: 0,
+        };
+        assert_eq!(
+            unsafe { hayt_native_call(audio::OP_DSP_CONVOLVE_BLOCK, (&raw mut sa).cast()) },
+            HAYT_MBI_OK
+        );
+        assert_eq!(sa.ok, 1);
+        assert!(x_re[head * B..(head + 1) * B].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn xma_op_create_decode_flush_drop_round_trip() {
+        for &channels in &[1u32, 2u32] {
+            let mut a = audio::XmaOpArgs {
+                op: audio::XMA_OP_CREATE,
+                channels,
+                rate: 48_000,
+                ..Default::default()
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_XMA_OP, (&raw mut a).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(a.ok, 1);
+            let handle = a.handle;
+            assert!(handle >= 1);
+
+            let src = vec![0u8; 32];
+            let mut out = vec![0i16; 512 * channels as usize];
+            let mut d = audio::XmaOpArgs {
+                op: audio::XMA_OP_DECODE,
+                handle,
+                src_ptr: src.as_ptr() as u64,
+                src_len: src.len() as u64,
+                bits: (src.len() * 8) as u64,
+                out_ptr: out.as_mut_ptr() as u64,
+                out_cap: out.len() as u64,
+                ..Default::default()
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_XMA_OP, (&raw mut d).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(d.ok, 1);
+            assert_eq!(d.out_len as usize, 512 * channels as usize);
+
+            let mut f = audio::XmaOpArgs {
+                op: audio::XMA_OP_FLUSH,
+                handle,
+                out_ptr: out.as_mut_ptr() as u64,
+                out_cap: out.len() as u64,
+                ..Default::default()
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_XMA_OP, (&raw mut f).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(f.ok, 1);
+            assert_eq!(f.out_len as usize, 256 * channels as usize);
+
+            let mut dr = audio::XmaOpArgs {
+                op: audio::XMA_OP_DROP,
+                handle,
+                ..Default::default()
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_XMA_OP, (&raw mut dr).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(dr.ok, 1);
+
+            // Using a dropped handle fails cleanly.
+            let mut stale = audio::XmaOpArgs {
+                op: audio::XMA_OP_FLUSH,
+                handle,
+                out_ptr: out.as_mut_ptr() as u64,
+                out_cap: out.len() as u64,
+                ..Default::default()
+            };
+            assert_eq!(
+                unsafe { hayt_native_call(audio::OP_XMA_OP, (&raw mut stale).cast()) },
+                HAYT_MBI_OK
+            );
+            assert_eq!(stale.ok, 0);
         }
     }
 }

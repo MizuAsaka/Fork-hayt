@@ -774,8 +774,15 @@ pub(crate) struct Recording {
     cache_epoch: u64,
     wrap_cache: [Option<(u64, u64, crate::metal::memory::Place)>; 16],
     wrap_cache_next: usize,
+    wrap_cache_last: usize,
     root_cache: [Option<(u64, u64, u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
+    root_cache_last: usize,
+    /// Per-recording epoch-validated `shadow::buffer_holding(va, 1)` interval cache.
+    hold_epoch: u64,
+    hold_cache: [(u64, u64, u64, u64); 8],
+    hold_cache_last: usize,
+    hold_cache_next: usize,
     /// Open-segment render/depth/stencil attachment writes eligible for retroactive
     /// `MTLStoreActionDontCare` if discarded or fully cleared before any readable transition.
     live_pass_writes: Vec<LivePassWrite>,
@@ -832,8 +839,14 @@ impl Default for Recording {
             cache_epoch: 0,
             wrap_cache: [None; 16],
             wrap_cache_next: 0,
+            wrap_cache_last: 0,
             root_cache: [None; 16],
             root_cache_next: 0,
+            root_cache_last: 0,
+            hold_epoch: 0,
+            hold_cache: [(0, 0, 0, 0); 8],
+            hold_cache_last: 0,
+            hold_cache_next: 0,
             live_pass_writes: Vec::new(),
             discarded_subres: Vec::new(),
         }
@@ -984,11 +997,30 @@ impl Recording {
         if va != 0
             && let Some(end_need) = va.checked_add(len.max(1))
         {
-            for entry in &self.wrap_cache {
+            if let Some((start, end, base)) = self.wrap_cache[self.wrap_cache_last]
+                && va >= start
+                && end_need <= end
+            {
+                let d = va - start;
+                return Some(crate::metal::memory::Place {
+                    handle: base.handle,
+                    offset: base.offset + d,
+                    wrap_offset: d,
+                    gpu: base.gpu + d,
+                    left: (end - va) as usize,
+                    id: base.id,
+                    wrap_id: base.wrap_id,
+                });
+            }
+            for (idx, entry) in self.wrap_cache.iter().enumerate() {
+                if idx == self.wrap_cache_last {
+                    continue;
+                }
                 if let Some((start, end, base)) = *entry
                     && va >= start
                     && end_need <= end
                 {
+                    self.wrap_cache_last = idx;
                     let d = va - start;
                     return Some(crate::metal::memory::Place {
                         handle: base.handle,
@@ -1017,6 +1049,7 @@ impl Recording {
             };
             let slot = self.wrap_cache_next & 15;
             self.wrap_cache[slot] = Some((start, end, base));
+            self.wrap_cache_last = slot;
             self.wrap_cache_next = self.wrap_cache_next.wrapping_add(1);
         }
         Some(p)
@@ -1026,11 +1059,31 @@ impl Recording {
         if va == 0 {
             return None;
         }
-        for entry in &self.root_cache {
+        if let Some((cache_lo, cache_hi, wrap_start, base)) = self.root_cache[self.root_cache_last]
+            && va >= cache_lo
+            && va < cache_hi
+        {
+            let d = va - wrap_start;
+            let end = wrap_start + base.left as u64;
+            return Some(crate::metal::memory::Place {
+                handle: base.handle,
+                offset: base.offset + d,
+                wrap_offset: d,
+                gpu: base.gpu + d,
+                left: (end - va) as usize,
+                id: base.id,
+                wrap_id: base.wrap_id,
+            });
+        }
+        for (idx, entry) in self.root_cache.iter().enumerate() {
+            if idx == self.root_cache_last {
+                continue;
+            }
             if let Some((cache_lo, cache_hi, wrap_start, base)) = *entry
                 && va >= cache_lo
                 && va < cache_hi
             {
+                self.root_cache_last = idx;
                 let d = va - wrap_start;
                 let end = wrap_start + base.left as u64;
                 return Some(crate::metal::memory::Place {
@@ -1059,6 +1112,7 @@ impl Recording {
             };
             let slot = self.root_cache_next & 15;
             self.root_cache[slot] = Some((cache_lo, cache_hi, wrap_start, base));
+            self.root_cache_last = slot;
             self.root_cache_next = self.root_cache_next.wrapping_add(1);
         }
         Some(p)
@@ -1533,6 +1587,44 @@ impl Recording {
         })
     }
 
+    #[inline]
+    fn buffer_holding_cached(&mut self, address: u64) -> Option<(u64, u64)> {
+        let end = address.checked_add(1)?;
+        let epoch = crate::shadow::lookup_epoch();
+        if self.hold_epoch != epoch {
+            self.hold_epoch = epoch;
+            self.hold_cache.fill((0, 0, 0, 0));
+            self.hold_cache_last = 0;
+            self.hold_cache_next = 0;
+        } else {
+            let (vlo, vhi, fs, fl) = self.hold_cache[self.hold_cache_last];
+            if vhi != 0 && address >= vlo && end <= vhi {
+                return (fl != u64::MAX).then_some((fs, fl));
+            }
+            for i in 0..self.hold_cache.len() {
+                if i == self.hold_cache_last {
+                    continue;
+                }
+                let (vlo, vhi, fs, fl) = self.hold_cache[i];
+                if vhi != 0 && address >= vlo && end <= vhi {
+                    self.hold_cache_last = i;
+                    return (fl != u64::MAX).then_some((fs, fl));
+                }
+            }
+        }
+        let (res, vlo, vhi) = crate::shadow::buffer_holding_interval(address, 1);
+        if vlo < vhi {
+            let slot = self.hold_cache_next & 7;
+            self.hold_cache[slot] = match res {
+                Some((fs, fl)) => (vlo, vhi, fs, fl),
+                None => (vlo, vhi, 0, u64::MAX),
+            };
+            self.hold_cache_last = slot;
+            self.hold_cache_next = self.hold_cache_next.wrapping_add(1);
+        }
+        res
+    }
+
     /// Stage `stage`'s root arguments into `out` and `arg_fixes` (cleared and
     /// reused by the caller to avoid per-draw/dispatch heap allocations).
     fn arguments_into(
@@ -1564,6 +1656,7 @@ impl Recording {
                     let base = out.len();
                     let values = append_constants(out, *dwords);
                     self.arg_places.clear();
+                    let mut pair_first: Option<Option<u32>> = None;
                     for user in user {
                         let u = match user {
                             &User::Constants { slot, dword, index, count } => {
@@ -1572,8 +1665,17 @@ impl Recording {
                                     Some(Root::Constants(c)) => c.get(dword as usize..).unwrap_or_default(),
                                     _ => &[],
                                 };
-                                for (k, v) in to.iter_mut().enumerate() {
-                                    *v = from.get(k).copied().unwrap_or(0).to_le_bytes();
+                                let n = to.len().min(from.len());
+                                if n != 0 {
+                                    // SAFETY: `from` (`&[u32]`) and `to` (`&mut [[u8; 4]]`) share little-endian 4-byte layout and do not overlap;
+                                    // remaining tail elements were already zero-filled by `append_constants`.
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            from.as_ptr().cast::<u8>(),
+                                            to.as_mut_ptr().cast::<u8>(),
+                                            n * 4,
+                                        );
+                                    }
                                 }
                                 continue;
                             }
@@ -1614,7 +1716,7 @@ impl Recording {
                                 let byte = base + u.index as usize * 4;
                                 if u.dword == hayt_shader::emit::ROOT_VIEW_OFFSET {
                                     arg_fixes.push(ArgFix::WrapOffset { byte, va: address });
-                                } else if let Some(first) = self.view_twin().and_then(|tw| tw.pair_first()) {
+                                } else if let Some(first) = *pair_first.get_or_insert_with(|| self.view_twin().and_then(|tw| tw.pair_first())) {
                                     arg_fixes.push(ArgFix::PairIndex {
                                         byte,
                                         va: address,
@@ -1635,7 +1737,8 @@ impl Recording {
                     Some(&Root::View(va)) if va != 0 => {
                         let fallback: u64 = if matches!(kind, ParamKind::Cbv) { 1 << 16 } else { 1 << 20 };
                         let cap: u64 = if matches!(kind, ParamKind::Cbv) { 1 << 16 } else { 256 << 20 };
-                        let len = crate::shadow::buffer_holding(va, 1)
+                        let len = self
+                            .buffer_holding_cached(va)
                             .map_or(fallback, |(start, len)| (start + len - va).clamp(4, cap));
                         crate::metal::pages::name_holding(va, len);
                         fix = Some((va, len));
@@ -1786,17 +1889,19 @@ impl Recording {
             let texback_bits = twin.texback_bits_slice();
             let is_sampler = twin.is_sampler();
             let slice = &offsets[off_start as usize..off_end as usize];
+            let base_off = handle - start;
+            let max_off = end - handle;
             if step == 32 {
                 for &offset in slice {
-                    let Some(at) = handle.checked_add(offset) else { continue };
-                    if at >= end {
+                    if offset >= max_off {
                         continue;
                     }
-                    let idx = ((at - start) >> 5) as u32;
+                    let at = handle + offset;
+                    let idx = ((base_off + offset) >> 5) as u32;
                     let idx_u = idx as usize;
                     // SAFETY: `at` is inside the bound heap span `[start, end)`.
-                    let [tag, i, generation] = unsafe { (at as *const [u32; 3]).read_unaligned() };
-                    let key = (u64::from(generation) << 32) | u64::from(i);
+                    let tag = unsafe { (at as *const u32).read_unaligned() };
+                    let key = unsafe { ((at + 4) as *const u64).read_unaligned() };
                     let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
                     if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
                         || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
@@ -1816,7 +1921,7 @@ impl Recording {
                     } else if is_sampler
                         || tag != VIEW_TAG_WORD
                         || key == 0
-                        || crate::descriptor::inline::is_plain_buffer_record(i, generation)
+                        || crate::descriptor::inline::is_plain_buffer_record(key as u32, (key >> 32) as u32)
                     {
                         let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
                         if *seen != idx {
@@ -1829,15 +1934,15 @@ impl Recording {
                 }
             } else {
                 for &offset in slice {
-                    let Some(at) = handle.checked_add(offset) else { continue };
-                    if at >= end {
+                    if offset >= max_off {
                         continue;
                     }
-                    let idx = ((at - start) / step) as u32;
+                    let at = handle + offset;
+                    let idx = ((base_off + offset) / step) as u32;
                     let idx_u = idx as usize;
                     // SAFETY: `at` is inside the bound heap span `[start, end)`.
-                    let [tag, i, generation] = unsafe { (at as *const [u32; 3]).read_unaligned() };
-                    let key = (u64::from(generation) << 32) | u64::from(i);
+                    let tag = unsafe { (at as *const u32).read_unaligned() };
+                    let key = unsafe { ((at + 4) as *const u64).read_unaligned() };
                     let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
                     if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
                         || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
@@ -1856,7 +1961,7 @@ impl Recording {
                     } else if is_sampler
                         || tag != VIEW_TAG_WORD
                         || key == 0
-                        || crate::descriptor::inline::is_plain_buffer_record(i, generation)
+                        || crate::descriptor::inline::is_plain_buffer_record(key as u32, (key >> 32) as u32)
                     {
                         let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
                         if *seen != idx {
@@ -3280,23 +3385,30 @@ fn drain_before(pipeline: This) -> Option<bool> {
 /// before left them. For comparing what a program writes between two runs (a walk and a query, say). The table's
 /// root parameter and the view's byte offset for `hash`, when this bind is one that logs.
 fn view_bytes_of(hash: &str) -> Option<(u8, u64)> {
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let state = STATE.load(std::sync::atomic::Ordering::Relaxed);
+    if state == 1 {
+        return None;
+    }
     static ASKED: std::sync::OnceLock<Option<(String, u8, u64)>> = std::sync::OnceLock::new();
     static BINDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (asked, slot, offset) = ASKED
-        .get_or_init(|| {
-            let v = std::env::var("HAYT_METAL_VIEW_BYTES").ok()?;
-            let mut parts = v.trim().split(':');
-            let hash = parts.next()?.to_owned();
-            let slot = parts.next()?.parse().ok()?;
-            let offset = parts.next()?;
-            let offset = match offset.strip_prefix("0x") {
-                Some(hex) => u64::from_str_radix(hex, 16).ok()?,
-                None => offset.parse().ok()?,
-            };
-            tracing::info!("HAYT_METAL_VIEW_BYTES: program {hash}, root parameter {slot}, byte offset {offset:#x}");
-            Some((hash, slot, offset))
-        })
-        .as_ref()?;
+    let asked = ASKED.get_or_init(|| {
+        let v = std::env::var("HAYT_METAL_VIEW_BYTES").ok()?;
+        let mut parts = v.trim().split(':');
+        let hash = parts.next()?.to_owned();
+        let slot = parts.next()?.parse().ok()?;
+        let offset = parts.next()?;
+        let offset = match offset.strip_prefix("0x") {
+            Some(hex) => u64::from_str_radix(hex, 16).ok()?,
+            None => offset.parse().ok()?,
+        };
+        tracing::info!("HAYT_METAL_VIEW_BYTES: program {hash}, root parameter {slot}, byte offset {offset:#x}");
+        Some((hash, slot, offset))
+    });
+    if state == 0 {
+        STATE.store(if asked.is_some() { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    }
+    let (asked, slot, offset) = asked.as_ref()?;
     (asked == hash && BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 128 == 127).then_some((*slot, *offset))
 }
 

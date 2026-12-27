@@ -448,13 +448,29 @@ impl Convolver {
         self.quiet = if silent { self.quiet.saturating_add(1) } else { 0 };
         self.head = (self.head + 1) % self.parts;
         let slot = self.head * B;
+        if silent && self.quiet >= self.parts {
+            self.x_re[slot..slot + B].fill(0.0);
+            self.x_im[slot..slot + B].fill(0.0);
+            output.fill(0.0);
+            return;
+        }
+        if hayt_metal_bridge::mast_native::dsp_convolve_block(
+            &mut self.x_re,
+            &mut self.x_im,
+            &self.h_re,
+            &self.h_im,
+            self.parts,
+            self.head,
+            input,
+            output,
+            gain,
+            silent,
+        ) {
+            return;
+        }
         if silent {
             self.x_re[slot..slot + B].fill(0.0);
             self.x_im[slot..slot + B].fill(0.0);
-            if self.quiet >= self.parts {
-                output.fill(0.0);
-                return;
-            }
         } else {
             let mut re = [0f32; N];
             let mut im = [0f32; N];

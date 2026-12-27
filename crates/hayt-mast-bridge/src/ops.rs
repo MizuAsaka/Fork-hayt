@@ -8,6 +8,7 @@
 // - OP_TEXTURE_WALK: cached `hayt_formats::texture::Layout` detile / tile
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use hayt_formats::texture::{Desc, Dimension, Layout, Swizzle};
@@ -19,6 +20,8 @@ pub const OP_TEXTURE_WALK: u32 = 7;
 pub const OP_MEMCPY: u32 = 8;
 pub const OP_MEMMOVE: u32 = 9;
 pub const OP_MEMSET: u32 = 10;
+pub const OP_SHADOW_SYNC_BATCH: u32 = 11;
+pub const OP_SCAN_CHANGED_RANGES: u32 = 12;
 
 pub const WALK_DETILE: u32 = 0;
 pub const WALK_DETILE_ROWS: u32 = 1;
@@ -536,6 +539,203 @@ pub unsafe fn run_texture_walk(a: &mut TextureWalkArgs) -> bool {
     res.is_ok()
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ShadowSyncItem {
+    pub src: u64,
+    pub dst: u64,
+    pub len: u64,
+    pub widen: u32,
+    pub has_widen: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ShadowSyncBatchArgs {
+    pub items_ptr: u64,
+    pub items_len: u64,
+    pub changed: u64,
+    pub ok: u64,
+}
+
+/// Compares and updates shadow buffers directly on native ARM64 (using libc `memcmp`
+/// for non-widened copies and native loops for 12->16 byte widening).
+///
+/// # Safety
+/// Every non-empty item must point to live readable `src` (`len` bytes) and live
+/// writable non-aliasing `dst` (`len` bytes, or `len / 12 * 16` when `has_widen != 0`).
+pub unsafe fn run_shadow_sync_batch(items: &[ShadowSyncItem]) -> u64 {
+    let mut changed = 0u64;
+    for item in items {
+        if item.len == 0 || item.src == 0 || item.dst == 0 {
+            continue;
+        }
+        let n = item.len as usize;
+        if item.has_widen == 0 {
+            // SAFETY: caller guarantees `src` and `dst` are valid, non-aliasing slices of length `n`.
+            let src = unsafe { std::slice::from_raw_parts(item.src as *const u8, n) };
+            let dst = unsafe { std::slice::from_raw_parts_mut(item.dst as *mut u8, n) };
+            if dst != src {
+                dst.copy_from_slice(src);
+                changed += 1;
+            }
+        } else {
+            let count = n / 12;
+            let sp = item.src as *const u8;
+            let dp = item.dst as *mut u8;
+            let w = item.widen;
+            let mut i = 0usize;
+            // SAFETY: caller guarantees `src` (`n` bytes) and `dst` (`n / 12 * 16` bytes) are valid and non-aliasing.
+            unsafe {
+                while i + 4 <= count {
+                    let s0 = sp.add(i * 12);
+                    let d0 = dp.add(i * 16);
+                    let mut diff = 0u64;
+                    for k in 0..4usize {
+                        let sk = s0.add(k * 12);
+                        let dk = d0.add(k * 16);
+                        diff |= sk.cast::<u64>().read_unaligned() ^ dk.cast::<u64>().read_unaligned();
+                        diff |= u64::from(
+                            sk.add(8).cast::<u32>().read_unaligned()
+                                ^ dk.add(8).cast::<u32>().read_unaligned(),
+                        );
+                        diff |= u64::from(w ^ dk.add(12).cast::<u32>().read_unaligned());
+                    }
+                    if diff != 0 {
+                        break;
+                    }
+                    i += 4;
+                }
+                while i < count {
+                    let sk = sp.add(i * 12);
+                    let dk = dp.add(i * 16);
+                    let diff = (sk.cast::<u64>().read_unaligned()
+                        ^ dk.cast::<u64>().read_unaligned())
+                        | u64::from(
+                            sk.add(8).cast::<u32>().read_unaligned()
+                                ^ dk.add(8).cast::<u32>().read_unaligned(),
+                        )
+                        | u64::from(w ^ dk.add(12).cast::<u32>().read_unaligned());
+                    if diff != 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i < count {
+                    changed += 1;
+                    while i < count {
+                        let sk = sp.add(i * 12);
+                        let dk = dp.add(i * 16);
+                        let lo = sk.cast::<u64>().read_unaligned();
+                        let hi = sk.add(8).cast::<u32>().read_unaligned();
+                        if dk.cast::<u64>().read_unaligned() != lo
+                            || dk.add(8).cast::<u32>().read_unaligned() != hi
+                            || dk.add(12).cast::<u32>().read_unaligned() != w
+                        {
+                            dk.cast::<u64>().write_unaligned(lo);
+                            dk.add(8).cast::<u32>().write_unaligned(hi);
+                            dk.add(12).cast::<u32>().write_unaligned(w);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ScanChangedRangesArgs {
+    pub ranges_ptr: u64,
+    pub ranges_len: u64,
+    pub start: u64,
+    pub step: u64,
+    pub keys_ptr: u64,
+    pub out_idx_ptr: u64,
+    pub out_cap: u64,
+    pub out_len: u64,
+    pub count: u32,
+    pub view_tag: u32,
+    pub ok: u64,
+}
+
+/// Scans descriptor heap slot ranges natively on ARM64 and writes indices whose
+/// guest descriptor record differs from `keys[idx]`. Returns `None` if `keys`
+/// is shorter than `count` or if `out_idx` overflows.
+///
+/// # Safety
+/// Every slot address covered by `ranges` (clamped to `count`) must be mapped
+/// and readable for 12 bytes at `start + idx * step`.
+pub unsafe fn run_scan_changed_ranges(
+    ranges: &[[u32; 2]],
+    start: u64,
+    step: u64,
+    count: u32,
+    view_tag: u32,
+    keys: &[AtomicU64],
+    out_idx: &mut [u32],
+) -> Option<usize> {
+    if keys.len() < count as usize {
+        return None;
+    }
+    let mut written = 0usize;
+    let out_cap = out_idx.len();
+    if step == 32 {
+        for &[first, last] in ranges {
+            let end = last.min(count);
+            for idx in first..end {
+                let handle = start + (u64::from(idx) << 5);
+                // SAFETY: caller guarantees mapped readable 12-byte record and `idx < count <= keys.len()`.
+                let (tag, key, cur) = unsafe {
+                    (
+                        (handle as *const u32).read_unaligned(),
+                        (handle.wrapping_add(4) as *const u64).read_unaligned(),
+                        keys.get_unchecked(idx as usize).load(Ordering::Acquire),
+                    )
+                };
+                if (tag == view_tag && key != 0 && cur == key)
+                    || ((tag != view_tag || key == 0) && cur == 0)
+                {
+                    continue;
+                }
+                if written == out_cap {
+                    return None;
+                }
+                out_idx[written] = idx;
+                written += 1;
+            }
+        }
+    } else {
+        for &[first, last] in ranges {
+            let end = last.min(count);
+            for idx in first..end {
+                let handle = start + u64::from(idx) * step;
+                // SAFETY: caller guarantees mapped readable 12-byte record and `idx < count <= keys.len()`.
+                let (tag, key, cur) = unsafe {
+                    (
+                        (handle as *const u32).read_unaligned(),
+                        (handle.wrapping_add(4) as *const u64).read_unaligned(),
+                        keys.get_unchecked(idx as usize).load(Ordering::Acquire),
+                    )
+                };
+                if (tag == view_tag && key != 0 && cur == key)
+                    || ((tag != view_tag || key == 0) && cur == 0)
+                {
+                    continue;
+                }
+                if written == out_cap {
+                    return None;
+                }
+                out_idx[written] = idx;
+                written += 1;
+            }
+        }
+    }
+    Some(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,5 +928,8 @@ mod tests {
     fn mem_ops_args_layout_and_semantics() {
         assert_eq!(size_of::<MemCopyArgs>(), 24);
         assert_eq!(size_of::<MemSetArgs>(), 24);
+        assert_eq!(size_of::<ShadowSyncItem>(), 32);
+        assert_eq!(size_of::<ShadowSyncBatchArgs>(), 32);
+        assert_eq!(size_of::<ScanChangedRangesArgs>(), 80);
     }
 }
