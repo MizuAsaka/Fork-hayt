@@ -730,11 +730,55 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// Handles global load `inst` answered by an active ray query: candidate or
+    /// committed hit field, or the sentinel root pointer of a traced structure.
+    pub(super) fn query_load(&mut self, inst: &Inst, b: usize, i: usize) -> Option<Result<(), Why>> {
+        use crate::ir::sites::Field;
+        let plan = crate::emit::queries::current()?;
+        let at = inst.machine.offset;
+        if let Some((q, field)) = plan.queries.iter().find_map(|q| {
+            let inside = q.query.candidates.as_ref().and_then(|c| c.fields.iter().find(|f| f.0 == at));
+            inside.map(|f| (q.query.at, f.1))
+        }) {
+            return Some(self.query_field(inst, &[(q, 0)], field, true, None, b, i));
+        }
+        let of: Vec<(usize, u32, Field)> = plan
+            .queries
+            .iter()
+            .filter_map(|q| q.query.fields.iter().find(|f| f.0 == at).map(|f| (q.query.at, q.id, f.1)))
+            .collect();
+        let Some(&(_, _, field)) = of.first() else {
+            return plan.roots.contains(&at).then(|| self.query_root(inst, b, i));
+        };
+        if of.iter().any(|o| o.2 != field) {
+            return Some(Err("a load that is different fields of two queries' hits"));
+        }
+        let queries: Vec<(usize, u32)> = of.iter().map(|o| (o.0, o.1)).collect();
+        let pointer = plan.pointers.iter().find(|x| x.0 == at).map(|x| x.1);
+        let fixed = matches!(field, Field::InstanceBase | Field::TriangleOrder | Field::BottomFrame);
+        if queries.len() > 1 && pointer.is_none() && !fixed {
+            #[cfg(test)]
+            eprintln!("field {:?} at {:#x} is of queries {:x?} with no pointer", field, at, queries);
+            return Some(Err("a committed field of more than one query with no pointer to tell them by"));
+        }
+        Some(self.query_field(inst, &queries, field, false, pointer, b, i))
+    }
+
+    fn query_root(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        let Fields::Flat { dst: Some(Operand::Vector { reg, .. }), .. } = inst.fields else {
+            return Err("a global load result");
+        };
+        let guard = self.guard(b, i)?;
+        let one = self.s.m.i32(1);
+        self.write(inst, Reg::V(reg), one, guard);
+        Ok(())
+    }
+
     /// A load, after a walk taken as a query, of a field of the committed
     /// hit (`ir::sites::Field`): the query's committed field. The load ran
     /// where the walk left a node pointer, a hit; on a miss the code does
     /// not use what it reads.
-    pub(super) fn query_field(
+    fn query_field(
         &mut self,
         inst: &Inst,
         queries: &[(usize, u32)],

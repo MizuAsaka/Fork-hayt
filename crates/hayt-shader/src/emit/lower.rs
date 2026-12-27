@@ -29,6 +29,8 @@ mod atomics;
 mod buffer;
 mod bvh;
 mod code_table;
+mod cube_array;
+pub use cube_array::reads_cube_array;
 mod pages;
 mod exchange;
 mod f16_lean;

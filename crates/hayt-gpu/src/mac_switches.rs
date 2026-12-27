@@ -625,6 +625,19 @@ pub(crate) fn typed_gap() -> bool {
     *ON.get_or_init(|| crate::switch::on("HAYT_METAL_TYPED") && crate::switch::on("HAYT_METAL_TYPED_FOLD"))
 }
 
+/// Whether listed distant-light shaders convert 2D-array level-0 samples to
+/// cube-array samples (`hayt_shader::emit::Options::cube_arrays`).
+pub(crate) fn cube_arrays() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("HAYT_CUBE_ARRAYS").ok().as_deref(), false);
+        if on {
+            tracing::info!("HAYT_CUBE_ARRAYS=1: distant-light shaders sample cube arrays");
+        }
+        on
+    })
+}
+
 /// Whether a size query on a writable image asks for level 0 in every
 /// program (`hayt_shader::emit::Options::uav_size_level0`): only with
 /// `HAYT_UAV_SIZE_LEVEL0=1`. D3DMetal answers the undefined level DXC
@@ -908,6 +921,19 @@ pub(crate) fn dispatch_batch_at(b: bool) -> bool {
 pub(crate) fn ray_queries() -> bool {
     let (all, only) = ray_queries_rule();
     *all || !only.is_empty()
+}
+
+/// With [`ray_queries`]: whether each lane reads its own candidate and hit
+/// descriptors (`hayt_shader::emit::Options::ray_own_lanes`).
+pub(crate) fn ray_own_lanes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("HAYT_RAY_OWN_LANES").ok().as_deref(), false);
+        if on {
+            tracing::info!("HAYT_RAY_OWN_LANES=1: ray queries read per-lane candidates and hits");
+        }
+        on
+    })
 }
 
 /// [`ray_queries`] for the program in `container`. A program `HAYT_SHADER_REPLACE` names takes its

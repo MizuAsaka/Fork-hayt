@@ -573,6 +573,9 @@ struct Call {
     provider: Provider,
     context: usize,
     identity: usize,
+    /// Queue that will run the completion routine, retained from begin through
+    /// completion so callers may safely close the handle while the call runs.
+    completes_on: Mutex<Option<Arc<Queue>>>,
     /// Set by the first completion, which then runs without a lock: the
     /// provider's cleanup may wait for a thread completing the same call.
     claimed: AtomicBool,
@@ -671,10 +674,13 @@ pub fn XAsyncBegin(
     let (status, size) = words(block);
     status.store(E_PENDING as u32 as usize, Ordering::Release);
     size.store(0, Ordering::Release);
+    // SAFETY: the caller's block is initialized before XAsyncBegin.
+    let (handle, routine) = unsafe { ((*block).queue, (*block).callback) };
     let call = Arc::new(Call {
         provider,
         context: context as usize,
         identity: identity as usize,
+        completes_on: Mutex::new(if handle.is_null() { None } else { routine.and_then(|_| queue(handle)) }),
         claimed: AtomicBool::new(false),
         done: Mutex::new(false),
         finished: Condvar::new(),
@@ -743,12 +749,14 @@ pub fn XAsyncComplete(block: *mut AsyncBlock, result: HRESULT, required_size: us
 /// provider already completed it, the title may have begun another call on
 /// the block, which a second complete by block would end.
 fn complete_call(call: &Call, block: *mut AsyncBlock, result: HRESULT, required_size: usize) {
-    extern "system" fn complete(block: *mut c_void, _canceled: bool) {
-        let block = block.cast::<AsyncBlock>();
-        // SAFETY: read before the status was published; see below.
-        if let Some(routine) = unsafe { (*block).callback } {
-            routine(block);
-        }
+    struct Completion {
+        routine: CompletionRoutine,
+        block: *mut AsyncBlock,
+    }
+    extern "system" fn complete(context: *mut c_void, _canceled: bool) {
+        // SAFETY: boxed below; each task runs once.
+        let Completion { routine, block } = *unsafe { Box::from_raw(context.cast::<Completion>()) };
+        routine(block);
     }
     if result == E_PENDING {
         return;
@@ -756,10 +764,18 @@ fn complete_call(call: &Call, block: *mut AsyncBlock, result: HRESULT, required_
     if call.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
-    // Read before publishing: once the status is set, the title may free
-    // the block.
+    // Snapshot callback and queue before publishing status so callers may
+    // immediately free the block and close its queue handle.
     // SAFETY: a block in flight is valid.
     let (handle, routine) = unsafe { ((*block).queue, (*block).callback) };
+    let held = lock(&call.completes_on).take();
+    let completion = routine.map(|routine| {
+        let queue = match held {
+            Some(held) if Arc::as_ptr(&held) == handle => Some(held),
+            _ => queue(handle),
+        };
+        (queue, Completion { routine, block })
+    });
     let (status, size) = words(block);
     if result < 0 || required_size == 0 {
         release(block);
@@ -772,9 +788,9 @@ fn complete_call(call: &Call, block: *mut AsyncBlock, result: HRESULT, required_
     // lock is already waiting.
     drop(lock(&PUBLISHED.0));
     PUBLISHED.1.notify_all();
-    if routine.is_some() {
-        let task = Task::new(block.cast(), complete);
-        match queue(handle) {
+    if let Some((queue, completion)) = completion {
+        let task = Task::new(Box::into_raw(Box::new(completion)).cast(), complete);
+        match queue {
             Some(queue) if queue.submit(COMPLETION, 0, task) == S_OK => {}
             _ => task.run(true),
         }
@@ -1468,6 +1484,76 @@ mod tests {
         XAsyncCancel(&mut block);
         assert_eq!(XAsyncGetStatus(&mut block, false), E_ABORT);
         XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn completion_retains_callback_and_queue_after_publish() {
+        static FIRST: AtomicU32 = AtomicU32::new(0);
+        static LATER: AtomicU32 = AtomicU32::new(0);
+        extern "system" fn first(_: *mut AsyncBlock) {
+            FIRST.fetch_add(1, Ordering::SeqCst);
+        }
+        extern "system" fn later(_: *mut AsyncBlock) {
+            LATER.fetch_add(1, Ordering::SeqCst);
+        }
+        extern "system" fn idle(_: u32, _: *const ProviderData) -> HRESULT {
+            S_OK
+        }
+        let mut q = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
+        let ours = queue(q).unwrap();
+        let mut block = AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: Some(first),
+            internal: [0; 4],
+        };
+        let block = &raw mut block;
+        assert_eq!(begin(block, std::ptr::null_mut(), idle), S_OK);
+
+        let stopped = lock(&PUBLISHED.0);
+        let at = block as usize;
+        let completing = std::thread::spawn(move || XAsyncComplete(at as *mut AsyncBlock, S_OK, 0));
+        while XAsyncGetStatus(block, false) == E_PENDING {
+            std::thread::yield_now();
+        }
+        XTaskQueueCloseHandle(q);
+        let held = Arc::strong_count(&ours) - 1;
+        // SAFETY: our block; completion already captured the callback pointer.
+        unsafe { (&raw mut (*block).callback).write_volatile(Some(later)) };
+        drop(stopped);
+        completing.join().unwrap();
+        assert_eq!(held, 1, "completion holds the queue until submission");
+        assert!(XTaskQueueDispatch(Arc::as_ptr(&ours), COMPLETION, 0));
+        assert_eq!((FIRST.load(Ordering::SeqCst), LATER.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(Arc::strong_count(&ours), 1);
+    }
+
+    #[test]
+    fn in_flight_call_retains_its_queue_across_close() {
+        extern "system" fn idle(_: u32, _: *const ProviderData) -> HRESULT {
+            S_OK
+        }
+        static ROUTINES: AtomicU32 = AtomicU32::new(0);
+        extern "system" fn routine(_: *mut AsyncBlock) {
+            ROUTINES.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut q = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
+        let ours = queue(q).unwrap();
+        let mut block = AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: Some(routine),
+            internal: [0; 4],
+        };
+        assert_eq!(begin(&mut block, std::ptr::null_mut(), idle), S_OK);
+        XTaskQueueCloseHandle(q);
+        assert_eq!(Arc::strong_count(&ours) - 1, 1, "held by the active call");
+        XAsyncComplete(&mut block, E_ABORT, 0);
+        assert!(XTaskQueueDispatch(Arc::as_ptr(&ours), COMPLETION, 0));
+        assert_eq!(ROUTINES.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&ours), 1);
     }
 
     #[test]

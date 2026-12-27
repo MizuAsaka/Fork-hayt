@@ -270,6 +270,8 @@ pub(crate) fn lower_fused_geom_mesh(
     let tex3d_p = air.ptr(tex3d_s, 1);
     let texcube_s = air.opaque("struct._texture_cube_t");
     let texcube_p = air.ptr(texcube_s, 1);
+    let texcube_arr_s = air.opaque("struct._texture_cube_array_t");
+    let texcube_arr_p = air.ptr(texcube_arr_s, 1);
     let tbuf_s = air.opaque("struct._texture_buffer_1d_t");
     let tbuf_p = air.ptr(tbuf_s, 1);
     let sampler_s = air.opaque("struct._sampler_t");
@@ -584,6 +586,7 @@ pub(crate) fn lower_fused_geom_mesh(
         depth2d_arr_p,
         tex3d_p,
         texcube_p,
+        texcube_arr_p,
         tbuf_p,
         sampler_p,
         read_f32_ret,

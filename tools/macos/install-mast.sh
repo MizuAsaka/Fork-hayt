@@ -206,10 +206,9 @@ resign_local_mast_framework() {
   local dst_root="$ROOT/target/mast"
   local dst_fw="$dst_root/mast.framework"
   local ent_plist
-  ent_plist="$(mktemp "${TMPDIR:-/tmp}/hayt-mast-ent.XXXXXX.plist")"
-  trap 'rm -f "$ent_plist"' RETURN
-
-  cat > "$ent_plist" <<EOF
+  ent_plist="$(mktemp "${TMPDIR:-/tmp}/hayt-mast-ent.XXXXXX")"
+  {
+    cat > "$ent_plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -232,37 +231,49 @@ resign_local_mast_framework() {
 </plist>
 EOF
 
-  say "staging locally signed Mast framework in target/mast/mast.framework"
-  mkdir -p "$dst_root"
-  rm -rf "$dst_fw.new"
-  ditto "$src_fw" "$dst_fw.new" || die "failed to copy mast.framework to $dst_fw.new"
+    say "staging locally signed Mast framework in target/mast/mast.framework"
+    mkdir -p "$dst_root"
+    rm -rf "$dst_fw.new"
+    ditto "$src_fw" "$dst_fw.new" || die "failed to copy mast.framework to $dst_fw.new"
+    xattr -dr com.apple.quarantine "$dst_fw.new" 2>/dev/null || true
 
-  local dylib app
-  for dylib in "$dst_fw.new"/Versions/Current/Libraries/*.dylib \
-               "$dst_fw.new"/Versions/Current/Libraries/Bundled/*.dylib \
-               "$dst_fw.new"/Versions/Current/Bridges/*/*.dylib(N); do
-    [[ -f $dylib ]] || continue
-    codesign --force --options runtime --timestamp=none --sign "$sign_id" "$dylib" \
-      || die "failed to re-sign $dylib"
-  done
-  for app in "$dst_fw.new"/Versions/Current/Helpers/*.app(N); do
-    [[ -d $app ]] || continue
-    cp -f "$prof" "$app/Contents/embedded.provisionprofile"
-    plutil -replace CFBundleIdentifier -string "$bundle" "$app/Contents/Info.plist"
-    codesign --force --options runtime --timestamp=none --entitlements "$ent_plist" --sign "$sign_id" "$app" \
-      || die "failed to re-sign $app"
-  done
-  local helper_bin
-  for helper_bin in "$dst_fw.new"/Versions/Current/Helpers/mast "$dst_fw.new"/Versions/Current/Helpers/mast-stub; do
-    [[ -f $helper_bin ]] || continue
-    codesign --force --options runtime --timestamp=none --sign "$sign_id" "$helper_bin" \
-      || die "failed to re-sign $helper_bin"
-  done
+    local dylib app
+    for dylib in "$dst_fw.new"/Versions/Current/Libraries/*.dylib \
+                 "$dst_fw.new"/Versions/Current/Libraries/Bundled/*.dylib \
+                 "$dst_fw.new"/Versions/Current/Bridges/*/*.dylib(N); do
+      [[ -f $dylib ]] || continue
+      codesign --force --options runtime --timestamp=none --sign "$sign_id" "$dylib" \
+        || die "failed to re-sign $dylib"
+    done
+    for app in "$dst_fw.new"/Versions/Current/Helpers/*.app(N); do
+      [[ -d $app ]] || continue
+      cp -f "$prof" "$app/Contents/embedded.provisionprofile"
+      plutil -replace CFBundleIdentifier -string "$bundle" "$app/Contents/Info.plist"
+      codesign --force --options runtime --timestamp=none --entitlements "$ent_plist" --sign "$sign_id" "$app" \
+        || die "failed to re-sign $app"
+    done
+    local helper_bin helper_id
+    for helper_bin in "$dst_fw.new"/Versions/Current/Helpers/mast "$dst_fw.new"/Versions/Current/Helpers/mast-stub; do
+      [[ -f $helper_bin ]] || continue
+      helper_id="$(codesign -dvv "$helper_bin" 2>&1 | awk -F= '/^Identifier=/{print $2; exit}')"
+      if [[ -n $helper_id ]]; then
+        codesign --force --options runtime --timestamp=none --identifier "$helper_id" --sign "$sign_id" "$helper_bin" \
+          || die "failed to re-sign $helper_bin"
+      else
+        codesign --force --options runtime --timestamp=none --sign "$sign_id" "$helper_bin" \
+          || die "failed to re-sign $helper_bin"
+      fi
+    done
+    if [[ -f "$dst_fw.new/Versions/Current/mast" ]]; then
+      codesign --force --options runtime --timestamp=none --sign "$sign_id" "$dst_fw.new/Versions/Current/mast" \
+        || die "failed to re-sign mast framework binary"
+    fi
 
-  rm -rf "$dst_fw"
-  mv "$dst_fw.new" "$dst_fw"
-  rm -f "$ent_plist"
-  trap - RETURN
+    rm -rf "$dst_fw"
+    mv "$dst_fw.new" "$dst_fw"
+  } always {
+    rm -f "$ent_plist"
+  }
 }
 
 install_mast_direct_dmg() {

@@ -522,6 +522,15 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
     } else {
         key
     };
+    // Cube-array sampling (`HAYT_CUBE_ARRAYS=1`); off, nothing.
+    let key = if options.cube_arrays {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"cube arrays");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the BVH tests that all miss (`HAYT_BVH_MISS=1`); off, nothing.
     let key = if options.bvh_miss {
         let mut h = blake3::Hasher::new();
@@ -540,6 +549,9 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
         // (Without the positions' pool a program that reads its hits' vertices keeps its walks.)
         if !positions_pool() {
             h.update(b"no positions");
+        }
+        if options.ray_own_lanes {
+            h.update(b"own lanes 1");
         }
         *h.finalize().as_bytes()
     } else {
@@ -879,6 +891,8 @@ pub(crate) fn runtime_options() -> hayt_shader::emit::Options {
         uav_size_level0: crate::mac_switches::uav_size_level0(),
         // Per program (`host_shader_with`, `HAYT_CONSERVATIVE_HIZ`).
         min_gather_samples: false,
+        // Per program (`host_shader_with`, `host_linked`; `HAYT_CUBE_ARRAYS`).
+        cube_arrays: false,
         halves_walk: crate::mac_switches::walk(),
         halves_across: crate::mac_switches::across(),
         wide_loads: crate::mac_switches::wide_loads(),
@@ -890,6 +904,7 @@ pub(crate) fn runtime_options() -> hayt_shader::emit::Options {
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
         ray_queries: crate::mac_switches::ray_queries(),
+        ray_own_lanes: crate::mac_switches::ray_own_lanes(),
         bvh_branch: crate::mac_switches::bvh_branch(),
         lds_rounds: crate::mac_switches::lds_rounds(),
         descriptor_as_data: descriptor_as_data(),
@@ -1040,6 +1055,8 @@ pub(crate) fn host_shader_with(
     if options.min_gather_samples {
         tracing::info!("depth pyramid build: taps read as minimum gathers");
     }
+    options.cube_arrays = crate::mac_switches::cube_arrays()
+        && hayt_shader::emit::reads_cube_array(&blake3::hash(container).to_hex()[..16]);
     // The whole-wave switch's LDS part, if a list leaves this program out.
     options.halves_whole_wave_no_lds =
         options.halves_whole_wave && !crate::mac_switches::whole_wave_lds_for(container);
@@ -1058,12 +1075,15 @@ pub(crate) fn host_shader_with(
         && hayt_shader::emit::water_fixes_for(&blake3::hash(container).to_hex()[..16]);
     // The fog classifier's fix, through the same mechanism, under its own key.
     let fog = fog_fix_on() && hayt_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
+    let bounded = makeup_fix_on() && hayt_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
     let translate = |c: &[u8]| {
         // The water's and the fog classifier's fixes wrap every translation of this program (below).
         let translate = |opts: hayt_shader::emit::Options| {
             hayt_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
             let made = hayt_shader::emit::with_postfx_strips(strips, || {
-                hayt_shader::emit::with_water_fixes(water || fog, || hayt_shader::emit::translate_with(c, opts))
+                hayt_shader::emit::with_water_fixes(water || fog, || {
+                    hayt_shader::emit::with_view_ends(bounded, || hayt_shader::emit::translate_with(c, opts))
+                })
             });
             hayt_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
@@ -1162,6 +1182,14 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = fogged.as_ref().unwrap_or(build);
+    let ended = bounded.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "view-end clamp in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"view ends 1");
+        *h.finalize().as_bytes()
+    });
+    let build = ended.as_ref().unwrap_or(build);
     match CACHE.get() {
         Some(cache) => cached(cache, build, container, translate),
         None => (translate(container), false),
@@ -1174,6 +1202,18 @@ fn water_fix_on() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("HAYT_WATER_FIX").map_or(true, |v| v.trim() != "0");
         tracing::info!(on, "water fixes (HAYT_WATER_FIX)");
+        on
+    })
+}
+
+/// View-end bounds for separable blur reads (`HAYT_MAKEUP_FIX=1`, opt-in).
+fn makeup_fix_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("HAYT_MAKEUP_FIX").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("HAYT_MAKEUP_FIX=1: view-end clamping enabled on separable blur shaders");
+        }
         on
     })
 }
@@ -1199,6 +1239,11 @@ pub(crate) fn host_linked(
     merge_rows: u8,
     load: impl Fn() -> (Vec<u8>, Option<Vec<u8>>) + Send + Sync,
 ) -> (Result<(HostShader, Option<HostShader>), String>, bool) {
+    let options = hayt_shader::emit::Options {
+        cube_arrays: crate::mac_switches::cube_arrays()
+            && pixel_hash.is_some_and(|h| hayt_shader::emit::reads_cube_array(&blake3::Hash::from(*h).to_hex()[..16])),
+        ..options
+    };
     let input = linked_key(translation_build(options), mesh_hash, pixel_hash, merge_rows);
     let translate = move || {
         let (mesh, pixel) = load();
@@ -1725,6 +1770,23 @@ mod tests {
         let on = hayt_shader::emit::Options { min_gather_samples: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(hayt_shader::emit::Options { min_gather_samples: false, ..off }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_cube_arrays() {
+        let off = hayt_shader::emit::Options::default();
+        let on = hayt_shader::emit::Options { cube_arrays: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(hayt_shader::emit::Options { cube_arrays: false, ..off }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_ray_own_lanes() {
+        let off = hayt_shader::emit::Options::default();
+        let own = hayt_shader::emit::Options { ray_own_lanes: true, ..off };
+        assert_eq!(translation_build(off), translation_build(own));
+        let queries = hayt_shader::emit::Options { ray_queries: true, ..off };
+        assert_ne!(translation_build(queries), translation_build(hayt_shader::emit::Options { ray_queries: true, ..own }));
     }
 
     /// `HAYT_BVH_BRANCH` changes the translation, so the cache keys on

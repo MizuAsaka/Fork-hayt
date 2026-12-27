@@ -37,7 +37,9 @@ pub fn built_in() -> Defaults {
                 .into(),
         ),
         no_depth_write: None,
-        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36".into()),
+        // Four water copy-back kinds (`hayt-gpu::texback`), plus the phone camera's linear 960x536 R8G8B8A8_UNORM
+        // gallery target that the title encodes into JPEG on the CPU.
+        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36,960x536f28".into()),
         // The exposure program; its step is dword 233 of b6.
         exposure: Some(("00fae01469d3945d".into(), 0x3a4)),
     }
@@ -98,5 +100,8 @@ mod tests {
         assert!(hashes(&d.uav_size_level0) && hashes(&d.halves_whole_wave_lds));
         assert_eq!(d.no_depth_write, None);
         assert_eq!(d.halves_whole_wave_lds.unwrap().split(',').count(), 7);
+        let back: Vec<&str> = d.texture_back.as_deref().unwrap().split(',').collect();
+        assert!(back.contains(&"256x256f41"));
+        assert!(back.contains(&"960x536f28"));
     }
 }

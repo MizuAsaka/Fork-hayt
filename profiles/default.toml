@@ -8,3 +8,8 @@ upscaler = "metalfx"
 upscaler_mode = "balanced"
 frame_generation = true
 lighting = "0"
+
+[experimental_overrides]
+HAYT_WIRE_OVERLAY = "1"
+HAYT_WIRE_OVERLAY_ONCE = "1"
+HAYT_WIRE_OVERLAY_SPREAD = "1"

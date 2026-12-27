@@ -98,6 +98,25 @@ impl<'a> Lower<'a> {
         self.frame_seconds(inst, site)
     }
 
+    /// Size in bytes of raw buffer view `h` via `dx.op.getDimensions`.
+    fn view_bytes(&mut self, h: V) -> V {
+        let (c, i32t) = (self.cur, self.s.t.i32);
+        let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+        let mip = self.s.m.undef(i32t);
+        let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+        self.s.m.extract(c, d, 0)
+    }
+
+    /// Returns `x` read at byte `addr + k` of a view, or `0` when past `end`.
+    fn before(&mut self, end: Option<V>, addr: V, k: u32, x: V) -> V {
+        let Some(end) = end else { return x };
+        let c = self.cur;
+        let (k, zero) = (self.s.m.i32(k), self.s.m.i32(0));
+        let at = self.s.m.bin(c, Bin::Add, addr, k);
+        let inside = self.s.m.cmp(c, pred::IULT, at, end);
+        self.s.m.select(c, inside, x, zero)
+    }
+
     pub(super) fn smem_loads(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
         let Fields::Smem {
             data,
@@ -203,9 +222,18 @@ impl<'a> Lower<'a> {
             };
             let (h, addr) =
                 self.raw_view(site, src, addr, 4 * count, props, false, coherent, None)?;
+            // Only emit `getDimensions` on heap/table raw-buffer views so Direct-AIR
+            // never receives a root-pointer handle (`getdim_non_heap`).
+            let is_heap_view = self.root_address(src).is_none()
+                && !matches!(src, Source::Built { address, .. }
+                    if self.x.native.layout.get(address.param)
+                        .is_some_and(|p| p.root == RootType::Descriptor));
+            let end = (crate::emit::view_end::on() && srv && is_heap_view && !matches!(addr, V::Const(_)))
+                .then(|| self.view_bytes(h));
             // Mac (`Mac::wide_loads`): the dwords of the load four a call.
             if count > 1 && self.x.mac.wide_loads {
                 for (k, x) in self.wide_dwords(h, addr, count).into_iter().enumerate() {
+                    let x = self.before(end, addr, 4 * k as u32, x);
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -219,6 +247,7 @@ impl<'a> Lower<'a> {
                 let r = self.raw_buffer_load(c, &[h, a, u, mask, al]);
                 let x = self.s.m.extract(c, r, 0);
                 let x = self.as_int(x);
+                let x = self.before(end, addr, 4 * k, x);
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());

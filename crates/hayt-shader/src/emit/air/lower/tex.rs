@@ -279,6 +279,7 @@ impl<'a> LowerCtx<'a> {
             4 => Some(self.tex3d_p),
             5 => Some(self.texcube_p),
             6 | 7 => Some(self.tex2d_arr_p),
+            9 => Some(self.texcube_arr_p),
             10 => Some(self.tbuf_p),
             _ => {
                 super::super::set_why(format!("tex_kind:{kind}"));
@@ -808,6 +809,25 @@ impl<'a> LowerCtx<'a> {
                         });
                         Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
                     }
+                    9 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.val_of(*args.get(4)?)?;
+                        let w = self.val_of(*args.get(5)?)?;
+                        let s_f = self.val_of(*args.get(6)?)?;
+                        let uvw = self.mk_v3f32(ab, u, v, w);
+                        let slice = f_to_slice(self, s_f);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_cube_array.v4f32",
+                            self.read_f32_ret,
+                            vec![self.texcube_arr_p, self.sampler_p, self.v3f32_ty, self.i32_ty, self.i1_ty, self.f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uvw, slice, is_lod_v, lod, clamp, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
                     _ => {
                 super::super::set_why(format!("tex_kind:{kind}"));
                 None
@@ -943,6 +963,33 @@ impl<'a> LowerCtx<'a> {
                         let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
                             func: fn_id,
                             args: vec![tex, smp, uvw, ddx, ddy, clamp, t_true, off, c0],
+                        });
+                        Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
+                    }
+                    9 => {
+                        let u = self.val_of(*args.get(3)?)?;
+                        let v = self.val_of(*args.get(4)?)?;
+                        let w = self.val_of(*args.get(5)?)?;
+                        let s_f = self.val_of(*args.get(6)?)?;
+                        let uvw = self.mk_v3f32(ab, u, v, w);
+                        let slice = f_to_slice(self, s_f);
+                        let dx0 = self.val_of(*args.get(10)?)?;
+                        let dx1 = self.val_of(*args.get(11)?)?;
+                        let dx2 = self.val_of(*args.get(12)?)?;
+                        let ddx = self.mk_v3f32(ab, dx0, dx1, dx2);
+                        let dy0 = self.val_of(*args.get(13)?)?;
+                        let dy1 = self.val_of(*args.get(14)?)?;
+                        let dy2 = self.val_of(*args.get(15)?)?;
+                        let ddy = self.mk_v3f32(ab, dy0, dy1, dy2);
+                        let fn_id = self.air.declare_fn(
+                            "air.sample_texture_cube_array_grad.v4f32",
+                            self.read_f32_ret,
+                            vec![self.texcube_arr_p, self.sampler_p, self.v3f32_ty, self.i32_ty, self.v3f32_ty, self.v3f32_ty, self.f32_ty, self.i32_ty],
+                            5,
+                        );
+                        let res = self.air.emit(ab, self.read_f32_ret, AirOp::Call {
+                            func: fn_id,
+                            args: vec![tex, smp, uvw, slice, ddx, ddy, clamp, c0],
                         });
                         Some(self.unpack_res_vec4(ab, res, self.v4f32_ty, self.f32_ty))
                     }
@@ -1116,6 +1163,12 @@ impl<'a> LowerCtx<'a> {
                 let v = self.val_of(*args.get(4)?)?;
                 let w = self.val_of(*args.get(5)?)?;
                 ("cube", self.mk_v3f32(ab, u, v, w), self.v3f32_ty)
+            }
+            9 => {
+                let u = self.val_of(*args.get(3)?)?;
+                let v = self.val_of(*args.get(4)?)?;
+                let w = self.val_of(*args.get(5)?)?;
+                ("cube_array", self.mk_v3f32(ab, u, v, w), self.v3f32_ty)
             }
             _ => {
                 super::super::set_why(format!("tex_kind:{kind}"));
@@ -1355,6 +1408,24 @@ impl<'a> LowerCtx<'a> {
                 let m = guard_null(self, is_null, mr);
                 let c1 = self.air.c_i32(1);
                 Some(MappedVal::Fields(vec![w, ht, c1, m]))
+            }
+            9 => {
+                let tex = self.resolve_tex_ptr(h, self.texcube_arr_p)?;
+                let null_fn = self.air.declare_fn("air.is_null_texture_cube_array", self.i1_ty, vec![self.texcube_arr_p], 4);
+                let is_null = self.air.emit(ab, self.i1_ty, AirOp::Call { func: null_fn, args: vec![tex] });
+                let wf = self.air.declare_fn("air.get_width_texture_cube_array", self.i32_ty, vec![self.texcube_arr_p, self.i32_ty], 4);
+                let hf = self.air.declare_fn("air.get_height_texture_cube_array", self.i32_ty, vec![self.texcube_arr_p, self.i32_ty], 4);
+                let af = self.air.declare_fn("air.get_array_size_texture_cube_array", self.i32_ty, vec![self.texcube_arr_p], 4);
+                let mf = self.air.declare_fn("air.get_num_mip_levels_texture_cube_array", self.i32_ty, vec![self.texcube_arr_p], 4);
+                let wr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: wf, args: vec![tex, mip] });
+                let hr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: hf, args: vec![tex, mip] });
+                let ar = self.air.emit(ab, self.i32_ty, AirOp::Call { func: af, args: vec![tex] });
+                let mr = self.air.emit(ab, self.i32_ty, AirOp::Call { func: mf, args: vec![tex] });
+                let w = guard_null(self, is_null, wr);
+                let ht = guard_null(self, is_null, hr);
+                let arr = guard_null(self, is_null, ar);
+                let m = guard_null(self, is_null, mr);
+                Some(MappedVal::Fields(vec![w, ht, arr, m]))
             }
             _ => {
                 super::super::set_why(format!("tex_kind:{kind}"));

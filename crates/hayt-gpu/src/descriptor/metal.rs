@@ -5017,6 +5017,11 @@ fn texture_entry_of(
         slices = (slices / 6).max(1) * 6;
     }
     let requested = if dxgi == 0 { format::mtl::INVALID } else { format::pixel(crate::resource::pc_format(dxgi)) };
+    if let Some(small) = t.small_format()
+        && requested != format::mtl::INVALID
+    {
+        crate::metal::wide_small::view_format(small, requested)?;
+    }
     let format = if t.format == format::mtl::DEPTH32_FLOAT_STENCIL8 && requested == format::mtl::X32_STENCIL8 {
         format::mtl::X32_STENCIL8
     } else if dxgi == 0 {

@@ -1312,6 +1312,110 @@ do {
     }
     print("air-direct: d1_f16_rne_exact PASS (\(cases.count)/\(cases.count) bit-exact IEEE RNE + subnormals)")
 }
+
+// 30. Batch 1: raw-buffer view-end bounds (getDimensions + dynamic rawBufferLoad returning 0 past view_bytes).
+do {
+    let lib = try loadLib("b1_view_ends.metallib")
+    let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
+    let words: [UInt32] = [0x1122_3344, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00]
+    let srcB = device.makeBuffer(bytes: words, length: words.count * 4, options: .storageModeShared)!
+    let outB = device.makeBuffer(length: 16, options: .storageModeShared)!
+    memset(outB.contents(), 0x5a, 16)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+
+    resetSplitHeap()
+    // slot 0: raw-buffer view exposing only first 8 bytes (2 words).
+    splitHeap.contents().storeBytes(of: srcB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+    splitHeap.contents().storeBytes(of: UInt64(8), toByteOffset: 8, as: UInt64.self)
+
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(splitHeap, offset: 0, index: 0)
+    enc.setBuffer(dummyHeap, offset: 0, index: 1)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(srcB, usage: .read)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 4, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "b1_view_ends failed: \(String(describing: cb.error))")
+    let o = outB.contents().bindMemory(to: UInt32.self, capacity: 4)
+    precondition(o[0] == 0x1122_3344 && o[1] == 0x5566_7788 && o[2] == 0 && o[3] == 0,
+                 "b1_view_ends got (0x\(String(o[0], radix: 16)), 0x\(String(o[1], radix: 16)), 0x\(String(o[2], radix: 16)), 0x\(String(o[3], radix: 16)))")
+    print("air-direct: b1_view_ends PASS (in-bounds exact, past view_bytes zeroed)")
+}
+
+// 31. Batch 1: texturecube_array sampleLevel across distinct cube slices + getDimensions.
+do {
+    let lib = try loadLib("b1_cube_array.metallib")
+    let pso = try device.makeComputePipelineState(function: lib.makeFunction(name: "main")!)
+    let td = MTLTextureDescriptor()
+    td.textureType = .typeCubeArray
+    td.pixelFormat = .rgba32Float
+    td.width = 4
+    td.height = 4
+    td.mipmapLevelCount = 3
+    td.arrayLength = 2
+    td.usage = [.shaderRead]
+    let tex = device.makeTexture(descriptor: td)!
+    var zeroFace = [Float](repeating: 0, count: 4 * 4 * 4)
+    var s0Face = [Float](repeating: 0, count: 4 * 4 * 4)
+    var s1Face = [Float](repeating: 0, count: 4 * 4 * 4)
+    for i in 0..<(4 * 4) {
+        s0Face[i * 4 + 0] = 0.25; s0Face[i * 4 + 3] = 1.0
+        s1Face[i * 4 + 0] = 0.75; s1Face[i * 4 + 3] = 1.0
+    }
+    for cube in 0..<2 {
+        for face in 0..<6 {
+            let slice = cube * 6 + face
+            if face == 4 {
+                let data = (cube == 0) ? s0Face : s1Face
+                tex.replace(region: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0, slice: slice, withBytes: data, bytesPerRow: 4 * 16, bytesPerImage: 0)
+            } else {
+                tex.replace(region: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0, slice: slice, withBytes: zeroFace, bytesPerRow: 4 * 16, bytesPerImage: 0)
+            }
+        }
+    }
+    let sd = MTLSamplerDescriptor()
+    sd.minFilter = .nearest; sd.magFilter = .nearest; sd.mipFilter = .nearest
+    sd.supportArgumentBuffers = true
+    let smp = device.makeSamplerState(descriptor: sd)!
+    let smpHeap = device.makeBuffer(length: 64, options: .storageModeShared)!
+    memset(smpHeap.contents(), 0, 64)
+    smpHeap.contents().storeBytes(of: smp.gpuResourceID._impl, toByteOffset: 0, as: UInt64.self)
+
+    resetSplitHeap()
+    splitHeap.contents().storeBytes(of: tex.gpuResourceID._impl, toByteOffset: texHeapOff, as: UInt64.self)
+
+    let outB = device.makeBuffer(length: 32, options: .storageModeShared)!
+    memset(outB.contents(), 0, 32)
+    let topB = device.makeBuffer(length: 8, options: .storageModeShared)!
+    topB.contents().storeBytes(of: outB.gpuAddress, toByteOffset: 0, as: UInt64.self)
+
+    let cb = queue.makeCommandBuffer()!
+    let enc = cb.makeComputeCommandEncoder()!
+    enc.setComputePipelineState(pso)
+    enc.setBuffer(splitHeap, offset: 0, index: 0)
+    enc.setBuffer(smpHeap, offset: 0, index: 1)
+    enc.setBuffer(topB, offset: 0, index: 2)
+    enc.useResource(tex, usage: .read)
+    enc.useResource(outB, usage: .write)
+    enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "b1_cube_array failed: \(String(describing: cb.error))")
+    let of = outB.contents().bindMemory(to: Float.self, capacity: 8)
+    let oi = outB.contents().bindMemory(to: UInt32.self, capacity: 8)
+    precondition(abs(of[0] - 0.25) < 1e-4 && abs(of[1] - 0.75) < 1e-4 && oi[2] == 4 && oi[3] == 4 && oi[4] == 2 && oi[5] == 3,
+                 "b1_cube_array got (s0=\(of[0]), s1=\(of[1]), w=\(oi[2]), h=\(oi[3]), arr=\(oi[4]), mips=\(oi[5])) exp (0.25, 0.75, 4, 4, 2, 3)")
+    print("air-direct: b1_cube_array PASS (s0=0.25, s1=0.75, 4x4, arr=2, mips=3)")
+}
 SWIFT
 
 MTL_DEBUG_LAYER="${MTL_DEBUG_LAYER:-1}" swift "$tmp/check.swift" "$tmp"

@@ -838,6 +838,20 @@ pub fn run(
     // Opt-in supported-build instance handle-table guard & lookup fix (`HAYT_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { hayt_game::handle_table::install(image.base()) };
+    // Opt-in long-session and mission stability guards.
+    // SAFETY: mapped title image, stays mapped; no title thread runs yet.
+    unsafe { hayt_loader::wait_events::install(image.base()) };
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { hayt_loader::texture_records::install(image.base()) };
+    let rdata = hayt_loader::stale_jobs::constant_data(
+        image.info().sections.iter().map(|s| (s.name.as_str(), s.rva, s.virtual_size)),
+    );
+    // SAFETY: mapped title image, stays mapped; no title thread runs yet.
+    unsafe { hayt_loader::stale_jobs::install(image.base(), rdata) };
+    // SAFETY: mapped title image, stays mapped; no title thread runs yet.
+    unsafe { hayt_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { hayt_loader::first_level::install(image.base()) };
     hayt_game::weather::install(image.base());
     hayt_game::rain::install(
         image.base(),
@@ -875,6 +889,9 @@ pub fn run(
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());
     hayt_game::gi_ultra::install(image.base(), image.info().size_of_image as usize);
+    // Opt-in double-precision far corners for the full-detail culling volume (`HAYT_CULL_AREA_FIX=1`).
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { crate::cull_area::install(image.base(), image.info().size_of_image as usize) };
     crate::hooks::install_instance_list_guard(
         image.base(),
         image.info().size_of_image as usize,

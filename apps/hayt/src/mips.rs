@@ -192,8 +192,26 @@ impl At {
     }
 
     fn pool_release(&self, bytes: u64) {
+        if guards() {
+            return self.pool_gives(i64::try_from(bytes).unwrap_or(i64::MAX));
+        }
         // SAFETY: `xmem_stream_pool_release(bytes)`.
         unsafe { self.call1(self.m.calls.pool_release, bytes) };
+    }
+    fn pool_gives(&self, bytes: i64) {
+        if bytes < 0 {
+            warn(Warn::PoolOwed, || {
+                format!(
+                    "streaming job small ranges exceeded reserved pages by {} bytes; subsequent releases pay debt",
+                    bytes.unsigned_abs()
+                )
+            });
+        }
+        let release = settle(&POOL_OWED, bytes);
+        if release != 0 {
+            // SAFETY: `xmem_stream_pool_release(bytes)`.
+            unsafe { self.call1(self.m.calls.pool_release, release) };
+        }
     }
     fn round_size(&self, bytes: u32) -> u32 {
         // SAFETY: `xmem_mip_round_alloc_size(bytes) -> bytes`.
@@ -477,9 +495,32 @@ enum Warn {
     /// The colour ramp's texture is no loaded handle's, or has no plain
     /// image (a resource object).
     RampTexture,
+    /// A streaming job's small ranges exceeded its reserved pages.
+    PoolOwed,
 }
 
-static WARNED: [AtomicBool; 11] = [const { AtomicBool::new(false) }; 11];
+static WARNED: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
+
+fn guards() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(hayt_loader::first_level::wanted);
+    *ON
+}
+
+static POOL_OWED: AtomicU64 = AtomicU64::new(0);
+
+fn settle(owed: &AtomicU64, gives: i64) -> u64 {
+    let left = |owed: u64| i128::from(gives) - i128::from(owed);
+    let before = owed
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owed| {
+            Some(u64::try_from(-left(owed)).unwrap_or(0))
+        })
+        .unwrap_or_else(|owed| owed);
+    u64::try_from(left(before)).unwrap_or(0)
+}
+
+fn job_gives(pages_in: i32, small: i32) -> i64 {
+    (i64::from(pages_in) << 16) - i64::from(small)
+}
 
 fn warn(kind: Warn, what: impl FnOnce() -> String) {
     if !WARNED[kind as usize].swap(true, Ordering::Relaxed) {
@@ -641,7 +682,11 @@ extern "system" fn residency_update(job: u64) -> u64 {
         }
         let out = get::<i32>(job + 0x7C);
         if out < 0 {
-            t.pool_release(out.wrapping_mul(-65536) as i64 as u64);
+            t.pool_release(if guards() {
+                u64::from(out.unsigned_abs()) << 16
+            } else {
+                out.wrapping_mul(-65536) as i64 as u64
+            });
         }
         let mut i = get::<u32>(job + 0x68);
         let write_at = get::<u32>(job + 0x6C);
@@ -711,7 +756,11 @@ extern "system" fn residency_update(job: u64) -> u64 {
             }
         }
         let pages_in = get::<i32>(job + 0x78);
-        t.pool_release((i64::from(pages_in.wrapping_shl(16))).wrapping_sub(i64::from(counter)) as u64);
+        if guards() {
+            t.pool_gives(job_gives(pages_in, counter));
+        } else {
+            t.pool_release((i64::from(pages_in.wrapping_shl(16))).wrapping_sub(i64::from(counter)) as u64);
+        }
         put::<u64>(job + 0x58, u64::MAX);
         let pending = t.g(t.m.globals.jobs_pending);
         put::<usize>(pending, get::<usize>(get::<usize>(pending)));
@@ -2648,6 +2697,54 @@ pub fn install(base: usize, stage: u32, m: &'static hayt_game::mips::Mips) -> Re
     }
     tracing::info!("{SWITCH}: {placed} title functions of mip streaming replaced; streamed levels live on the card only, under handles");
     Ok(())
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    use super::{job_gives, settle};
+
+    #[test]
+    fn small_ranges_exceeding_pages_record_debt() {
+        assert_eq!(job_gives(3, 0x1_1000), 0x1_F000);
+        assert_eq!(job_gives(1, 0x1_1000), -0x1000);
+        assert_eq!(job_gives(0, -0x3000), 0x3000);
+        assert_eq!(job_gives(0x8000, 0), 0x8000_0000);
+    }
+
+    fn apply_release(used: &mut u64, bytes: u64) {
+        *used = used.checked_sub(bytes).expect("pool underflow");
+    }
+
+    #[test]
+    fn debt_is_paid_by_subsequent_releases() {
+        let owed = AtomicU64::new(0);
+        let (mut used, mut held) = (0x1_0000u64, 0x1_1000i64);
+        apply_release(&mut used, settle(&owed, job_gives(1, 0x1_1000)));
+        assert_eq!((used, owed.load(Relaxed)), (0x1_0000, 0x1000));
+        for (gives, releases, still) in
+            [(0x800, 0, 0x800), (0x3000, 0x2800, 0), (0x5000, 0x5000, 0)]
+        {
+            let release = settle(&owed, gives);
+            assert_eq!((release, owed.load(Relaxed)), (releases, still));
+            apply_release(&mut used, release);
+            held -= gives;
+        }
+        assert_eq!(i64::try_from(used).unwrap(), held);
+    }
+
+    #[test]
+    fn debts_accumulate() {
+        let owed = AtomicU64::new(0);
+        assert_eq!(
+            (settle(&owed, -5), settle(&owed, 0), settle(&owed, -7)),
+            (0, 0, 0)
+        );
+        assert_eq!(owed.load(Relaxed), 12);
+        assert_eq!(settle(&owed, 12), 0);
+        assert_eq!(settle(&owed, 1), 1);
+    }
 }
 
 #[cfg(test)]

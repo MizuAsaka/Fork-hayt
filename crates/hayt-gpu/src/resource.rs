@@ -86,14 +86,14 @@ pub(crate) struct HeapDesc {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResourceDesc {
     pub(crate) dimension: u32,
-    alignment: u64,
+    pub(crate) alignment: u64,
     pub(crate) width: u64,
     pub(crate) height: u32,
     pub(crate) depth_or_array_size: u16,
     pub(crate) mip_levels: u16,
     pub(crate) format: u32,
     pub(crate) sample_count: u32,
-    sample_quality: u32,
+    pub(crate) sample_quality: u32,
     pub(crate) layout: u32,
     pub(crate) flags: u32,
 }

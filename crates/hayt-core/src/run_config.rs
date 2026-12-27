@@ -823,6 +823,17 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_SHADER_REPLACE_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_AIR_DIRECT", category: SettingCategory::DiagnosticOrExperimental, default_value: "1", affects_shader_cache: true },
     SettingSpec { key: "HAYT_AIR_BOUNDS_FOR", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_MAKEUP_FIX", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_CUBE_ARRAYS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_RAY_OWN_LANES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_WATER_XOR", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CULL_AREA_FIX", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SMALL_ATOMICS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WAIT_EVENTS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TEXTURE_RECORDS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_STALE_JOBS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_EMPTY_READS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_FIRST_LEVEL", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SKIP_LAUNCHER_BUILD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
 ];
 

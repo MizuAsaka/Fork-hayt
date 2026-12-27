@@ -27,6 +27,9 @@ pub(crate) mod rt;
 pub(crate) mod stream;
 #[cfg(windows)]
 pub(crate) mod texture;
+// `HAYT_METAL_SMALL_ATOMICS`: R8_UINT/R16_UINT UAV textures backed by R32_UINT.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod wide_small;
 // `HAYT_WIRE_OVERLAY`: overhead wires drawn again at output resolution after the upscale.
 #[cfg(windows)]
 pub(crate) mod wire_overlay;

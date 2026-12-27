@@ -2929,6 +2929,10 @@ fn attachment(r: &RtvRecord, depth: bool) -> Option<(Attachment, Arc<MetalTextur
     } else {
         t.format
     };
+    let view_format = match t.small_format() {
+        Some(small) => crate::metal::wide_small::view_format(small, view_format)?,
+        None => view_format,
+    };
     let texture = if view_format == t.format {
         t.handle
     } else {
@@ -4761,6 +4765,7 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
     with_state(this, |r| {
         r.end_pass();
         if let Some((a, t, size, slice_count, view_format)) = attachment(&record, false) {
+            let colour = t.small_format().map_or(colour, |small| crate::metal::wide_small::clear_colour(small, colour));
             let full_clear = rects.is_empty()
                 || (rects.len() == 1
                     && rects[0].left <= 0
@@ -5405,6 +5410,50 @@ impl Recording {
     ) -> bool {
         self.flush_clears_for(src.resource);
         self.flush_clears_for(dst.resource);
+        if !crate::metal::wide_small::on() {
+            return self.copy_region_sides(dst, at, src, source_box, bracket, false);
+        }
+        let wide = |l: &super::CopyLocation| {
+            let (t, level, slice, _) = (l.kind == 0).then(|| texture_at(l.resource, l.footprint.offset as u32)).flatten()?;
+            t.small_format().is_some().then_some((t, level, slice))
+        };
+        let sides = [wide(src), wide(dst)];
+        let as_they_are = matches!(&sides, [Some((a, ..)), Some((b, ..))] if a.small_format() == b.small_format());
+        if as_they_are || sides.iter().all(Option::is_none) {
+            return self.copy_region_sides(dst, at, src, source_box, bracket, false);
+        }
+        self.end_pass();
+        self.current.stream.barrier();
+        for (t, level, slice) in sides.iter().flatten() {
+            if !t.record_small_sync(true, *level, *slice, &mut self.current.stream) {
+                return false;
+            }
+            self.current.keep.push(t.clone());
+        }
+        let copied = self.copy_region_sides(dst, at, src, source_box, true, true);
+        if copied && let Some((t, level, slice)) = &sides[1] {
+            self.current.stream.barrier();
+            t.record_small_sync(false, *level, *slice, &mut self.current.stream);
+            t.gpu_wrote();
+        }
+        self.current.stream.barrier();
+        copied
+    }
+
+    fn copy_region_sides(
+        &mut self,
+        dst: &super::CopyLocation,
+        at: [u32; 3],
+        src: &super::CopyLocation,
+        source_box: Option<[u32; 6]>,
+        bracket: bool,
+        small: bool,
+    ) -> bool {
+        let texture_at = |resource: This, index: u32| {
+            let (t, level, slice, format) = texture_at(resource, index)?;
+            let t = if small { t.small_twin().cloned().unwrap_or(t) } else { t };
+            Some((t, level, slice, format))
+        };
         const FOOTPRINT: u32 = 1;
         let plain = |t: &MetalTexture| !format::has_depth(t.format) && !format::has_stencil(t.format);
         match (src.kind == FOOTPRINT, dst.kind == FOOTPRINT) {
@@ -6003,6 +6052,8 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         };
         let clear_vals = if !float && int_kind.is_none() {
             uav_uint_clear_words(view_format, vals)
+        } else if let Some(small) = dst_tex.small_format() {
+            crate::metal::wide_small::clear_words(small, vals)
         } else {
             vals
         };

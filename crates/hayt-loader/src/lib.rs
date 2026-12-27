@@ -74,6 +74,16 @@ mod insertq;
 #[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]
+pub mod empty_reads;
+#[cfg(windows)]
+pub mod first_level;
+#[cfg(windows)]
+pub mod stale_jobs;
+#[cfg(windows)]
+pub mod texture_records;
+#[cfg(windows)]
+pub mod wait_events;
+#[cfg(windows)]
 pub use insertq::translate_insertq;
 #[cfg(windows)]
 mod rewrite;

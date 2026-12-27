@@ -2271,6 +2271,9 @@ fn pixel(desc: &ResourceDesc) -> u64 {
             f => format::pixel(f),
         };
     }
+    if super::wide_small::wanted(desc) {
+        return mtl::R32_UINT;
+    }
     if desc.flags & (RENDER_TARGET | UNORDERED) != 0 {
         return format::target(host);
     }
@@ -2659,6 +2662,9 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
     } else {
         usage |= atomic_usage(atomic_usage_format(desc, raw_format), samples, usage);
     }
+    if super::wide_small::on() && matches!(format::texel_bytes(format), Some(1 | 2)) {
+        usage &= !0x20;
+    }
     Some(Described { format, samples, layers, kind, target, usage })
 }
 
@@ -2740,6 +2746,9 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         Some((made, pool)) => (made, Some(pool)),
         None => (m.texture(args)?, None),
     };
+    if super::wide_small::of(format, desc.format).is_some() {
+        super::wide_small::made(desc);
+    }
     Some(MetalTexture {
         handle: made.handle,
         resource_id: made.resource_id,
@@ -4008,6 +4017,10 @@ impl MetalTexture {
     /// that is all of it in its own format with identity swizzle.
     pub(crate) fn view(&self, key: ViewKey) -> Option<Object> {
         let (format, kind, level, levels, slice, slices, swizzle) = key;
+        let format = match self.small_format() {
+            Some(small) => super::wide_small::view_format(small, format)?,
+            None => format,
+        };
         // Metal stops the process on a view it does not make.
         if !format::view_compatible(self.format, format) || !format::same_texel_size(self.format, format) {
             return None;
@@ -4060,16 +4073,42 @@ impl MetalTexture {
         Some(v)
     }
 
+    /// Original 8/16-bit Metal format for a texture backed as `R32_UINT` (`super::wide_small`).
+    pub(crate) fn small_format(&self) -> Option<u64> {
+        super::wide_small::of(self.format, self.console_format)
+    }
+
+    /// Lazily allocated twin matching the original 8/16-bit format for copies/readbacks.
+    pub(crate) fn small_twin(&self) -> Option<&Arc<MetalTexture>> {
+        self.small_format()?;
+        self.depth_twin()?.planes.first()
+    }
+
+    /// Copies one level and slice between an `R32_UINT`-backed texture and its
+    /// [`small_twin`](Self::small_twin). Caller must insert surrounding barriers.
+    pub(crate) fn record_small_sync(&self, to_small: bool, level: u32, slice: u32, stream: &mut Stream) -> bool {
+        const NUMBERS: u64 = 5;
+        let Some(twin) = self.small_twin() else { return false };
+        let place = |format| (format, kind::TWO, level, 1, slice, 1, 0);
+        let (Some(small), Some(wide)) = (twin.view(place(twin.format)), self.view(place(self.format))) else { return false };
+        let (src, dst) = if to_small { (wide.handle, small.handle) } else { (small.handle, wide.handle) };
+        stream.sync_depth(NUMBERS, src, dst, (self.width >> level).max(1), (self.height >> level).max(1));
+        true
+    }
+
     /// Lazily creates a compute-writable twin (colour textures for the depth
     /// and optional stencil planes) so compute UAV writes of 16-bit/32-bit
     /// depth and 8-bit stencil can be converted cleanly into this depth texture.
     pub(crate) fn depth_twin(&self) -> Option<&DepthTwin> {
         self.twin
             .get_or_init(|| {
-                if self.samples != 1 || !format::has_depth(self.format) || self.kind == kind::THREE {
+                let small = self.small_format();
+                if self.samples != 1 || (small.is_none() && !format::has_depth(self.format)) || self.kind == kind::THREE {
                     return None;
                 }
                 let (formats, is_u16): (&[u64], bool) = match self.console_format {
+                    _ if small == Some(mtl::R8_UINT) => (&[mtl::R8_UINT], false),
+                    _ if small.is_some() => (&[mtl::R16_UINT], true),
                     53 | 55 => (&[mtl::R16_UINT], true),
                     39..=41 => (&[mtl::R32_UINT], false),
                     118..=120 => (&[mtl::R16_UINT, mtl::R8_UINT], true),
@@ -4180,6 +4219,7 @@ impl MetalTexture {
                     mips = self.mips,
                     is_u16,
                     planes = planes.len(),
+                    small = small.is_some(),
                     "metal: created writable depth twin"
                 );
                 Some(DepthTwin { planes, is_u16, newer: AtomicU8::new(DEPTH) })

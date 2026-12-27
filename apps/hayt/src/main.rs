@@ -9,6 +9,8 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod census;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cull_area;
 #[cfg(windows)]
 mod first_person_fov;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -272,6 +272,8 @@ mod capture_scan_tests;
 mod bvh_tests;
 mod container;
 #[cfg(test)]
+mod cube_array_tests;
+#[cfg(test)]
 mod code_table_tests;
 /// A translated pipeline's root signature as data, and its `RTS0` form.
 pub mod root;
@@ -334,8 +336,11 @@ mod mesh_probe_tests;
 mod mesh_size;
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
+mod view_end;
+pub use view_end::{view_ends_for, with_view_ends};
 mod water;
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
+pub use lower::reads_cube_array;
 #[cfg(test)]
 mod scalar_extra_tests;
 mod sampler;
@@ -875,6 +880,9 @@ pub struct Options {
     /// reduction bilinear sampler returns, made by hand where the host
     /// ignores reduction (`lower::Mac::min_gather`). Set per program by the caller; the shader cache keys on it.
     pub min_gather_samples: bool,
+    /// Converts `image_sample_lz` on 2D-array dimension in listed distant-light
+    /// shaders into cube-array sampling (`lower::cube_array`, `HAYT_CUBE_ARRAYS=1`).
+    pub cube_arrays: bool,
     /// With [`Options::halves_exchange`]: a program whose hand-overs sit
     /// in code only some lanes run (behind an early-out, inside `if`
     /// bodies) is translated with those skips left out, every lane walking
@@ -939,6 +947,9 @@ pub struct Options {
     /// explains in full ([`queries`]; `HAYT_RAY_QUERIES`). Off by
     /// default. The shader cache keys on it. Mac.
     pub ray_queries: bool,
+    /// With [`Options::ray_queries`]: each lane reads its own candidate and hit
+    /// descriptors and skips console structure root loads (`HAYT_RAY_OWN_LANES=1`).
+    pub ray_own_lanes: bool,
     /// The BVH node test by node kind (`lower::bvh`, `Mac::bvh_branch`,
     /// `HAYT_BVH_BRANCH`): 0 as before, 1 a branch per kind, 2 that
     /// and the box bounds decoded per layout. Mode 3 also simplifies
@@ -1879,6 +1890,7 @@ fn emit_form_with_fused(
             exchange: options.halves_exchange,
             uav_level0: options.uav_size_level0,
             min_gather: options.min_gather_samples,
+            cube_arrays: options.cube_arrays,
             typed_gap: options.typed_gap,
             walk: options.halves_walk,
             across: options.halves_across,

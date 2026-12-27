@@ -173,6 +173,7 @@ pub(super) struct LowerCtx<'a> {
     pub(super) depth2d_arr_p: AirTy,
     pub(super) tex3d_p: AirTy,
     pub(super) texcube_p: AirTy,
+    pub(super) texcube_arr_p: AirTy,
     pub(super) tbuf_p: AirTy,
     pub(super) sampler_p: AirTy,
     pub(super) read_f32_ret: AirTy,
@@ -614,6 +615,8 @@ fn lower_module_impl(
     let tex3d_p = air.ptr(tex3d_s, 1);
     let texcube_s = air.opaque("struct._texture_cube_t");
     let texcube_p = air.ptr(texcube_s, 1);
+    let texcube_arr_s = air.opaque("struct._texture_cube_array_t");
+    let texcube_arr_p = air.ptr(texcube_arr_s, 1);
     let tbuf_s = air.opaque("struct._texture_buffer_1d_t");
     let tbuf_p = air.ptr(tbuf_s, 1);
     let sampler_s = air.opaque("struct._sampler_t");
@@ -773,6 +776,7 @@ fn lower_module_impl(
         depth2d_arr_p,
         tex3d_p,
         texcube_p,
+        texcube_arr_p,
         tbuf_p,
         sampler_p,
         read_f32_ret,
@@ -2984,6 +2988,12 @@ mod tests {
         std::fs::write(dir.join("d1_half_ps.metallib"), super::super::metallib::build_mtlb_for(&d1_ps_h_bc, "main", super::super::metallib::StageKind::Fragment)).unwrap();
         let d1_rne_bc = build_d1_f16_rne_module();
         std::fs::write(dir.join("d1_f16_rne_exact.metallib"), super::super::metallib::build_mtlb(&d1_rne_bc, "main")).unwrap();
+
+        // Batch 1: raw-buffer view-end bounds (getDimensions + dynamic rawBufferLoad) and texturecube_array.
+        let b1_ve_bc = build_b1_view_ends_module();
+        std::fs::write(dir.join("b1_view_ends.metallib"), super::super::metallib::build_mtlb(&b1_ve_bc, "main")).unwrap();
+        let b1_ca_bc = build_b1_cube_array_module();
+        std::fs::write(dir.join("b1_cube_array.metallib"), super::super::metallib::build_mtlb(&b1_ca_bc, "main")).unwrap();
     }
 
     fn build_ps_ff_pad_module() -> Vec<u8> {
@@ -5320,5 +5330,173 @@ mod tests {
         }
         let r_bc = build_d1_f16_rne_module();
         let _ = verify_bc("f16-rne", &r_bc);
+    }
+
+    fn build_b1_view_ends_module() -> Vec<u8> {
+        let mut m = DxModule::default();
+        let i32t = m.int(32);
+        let i8t = m.int(8);
+        let i1t = m.int(1);
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let props_t = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let res_i32 = m.named_struct("dx.types.ResRet.i32", vec![i32t, i32t, i32t, i32t, i32t]);
+        let dims_t = m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+        let void_t = m.void();
+        let bb = m.new_block();
+
+        let mk_h_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let mk_h = m.function("dx.op.createHandleFromBinding", mk_h_ty, Some(Attr::ReadNone), false);
+        let mk_hp_ty = m.func_ty(handle_t, vec![i32t, i32t, i1t, i1t]);
+        let mk_hp = m.function("dx.op.createHandleFromHeap", mk_hp_ty, Some(Attr::ReadNone), false);
+        let ann_ty = m.func_ty(handle_t, vec![i32t, handle_t, props_t]);
+        let ann = m.function("dx.op.annotateHandle", ann_ty, Some(Attr::ReadNone), false);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid_f = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let gd_ty = m.func_ty(dims_t, vec![i32t, handle_t, i32t]);
+        let gd_f = m.function("dx.op.getDimensions", gd_ty, Some(Attr::ReadOnly), false);
+        let ld_ty = m.func_ty(res_i32, vec![i32t, handle_t, i32t, i32t, i8t, i32t]);
+        let ld_f = m.function("dx.op.rawBufferLoad.i32", ld_ty, Some(Attr::ReadOnly), false);
+        let st_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let st_f = m.function("dx.op.rawBufferStore.i32", st_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c4 = m.i32(4);
+        let c11 = m.i32(11);
+        let c72 = m.i32(72);
+        let c93 = m.i32(93);
+        let c139 = m.i32(139);
+        let c140 = m.i32(140);
+        let c216 = m.i32(216);
+        let c217 = m.i32(217);
+        let c218 = m.i32(218);
+        let c1_i8 = m.i8(1);
+        let fl = m.bool(false);
+        let iu = m.undef(i32t);
+
+        let uav_b = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_uav = m.call(bb, mk_h, vec![c217, uav_b, c0, fl]);
+        let hr = m.call(bb, mk_hp, vec![c218, c0, fl, fl]);
+        let p_raw = m.aggregate(props_t, &[c11, c0]);
+        let h_raw = m.call(bb, ann, vec![c216, hr, p_raw]);
+
+        let tid = m.call(bb, tid_f, vec![c93, c0]);
+        let off = m.bin(bb, Bin::Mul, tid, c4);
+        let dims = m.call(bb, gd_f, vec![c72, h_raw, c0]);
+        let view_bytes = m.extract(bb, dims, 0);
+        let in_bounds = m.cmp(bb, 36, off, view_bytes); // ICMP_ULT
+        let ld = m.call(bb, ld_f, vec![c139, h_raw, off, iu, c1_i8, c4]);
+        let w = m.extract(bb, ld, 0);
+        let val = m.select(bb, in_bounds, w, c0);
+        let _ = m.call(bb, st_f, vec![c140, h_uav, off, iu, val, iu, iu, iu, c1_i8, c4]);
+        m.terminate(bb, Term::Ret);
+        let slots = vec![TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 0 }];
+        lower_compute_module_opts(&m, [4, 1, 1], &slots, false).expect("lower b1 view_ends")
+    }
+
+    fn build_b1_cube_array_module() -> Vec<u8> {
+        let mut m = DxModule::default();
+        let i32t = m.int(32);
+        let i8t = m.int(8);
+        let i1t = m.int(1);
+        let f32t = m.float();
+        let bind_t = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let props_t = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+        let i8p = m.ptr(i8t);
+        let handle_t = m.named_struct("dx.types.Handle", vec![i8p]);
+        let res_f32 = m.named_struct("dx.types.ResRet.f32", vec![f32t, f32t, f32t, f32t, i32t]);
+        let dims_t = m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+        let void_t = m.void();
+        let bb = m.new_block();
+
+        let mk_h_ty = m.func_ty(handle_t, vec![i32t, bind_t, i32t, i1t]);
+        let mk_h = m.function("dx.op.createHandleFromBinding", mk_h_ty, Some(Attr::ReadNone), false);
+        let mk_hp_ty = m.func_ty(handle_t, vec![i32t, i32t, i1t, i1t]);
+        let mk_hp = m.function("dx.op.createHandleFromHeap", mk_hp_ty, Some(Attr::ReadNone), false);
+        let ann_ty = m.func_ty(handle_t, vec![i32t, handle_t, props_t]);
+        let ann = m.function("dx.op.annotateHandle", ann_ty, Some(Attr::ReadNone), false);
+        let sl_ty = m.func_ty(res_f32, vec![i32t, handle_t, handle_t, f32t, f32t, f32t, f32t, i32t, i32t, i32t, f32t]);
+        let sl_f = m.function("dx.op.sampleLevel.f32", sl_ty, Some(Attr::ReadOnly), false);
+        let gd_ty = m.func_ty(dims_t, vec![i32t, handle_t, i32t]);
+        let gd_f = m.function("dx.op.getDimensions", gd_ty, Some(Attr::ReadOnly), false);
+        let st_ty = m.func_ty(void_t, vec![i32t, handle_t, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let st_f = m.function("dx.op.rawBufferStore.i32", st_ty, Some(Attr::NoUnwind), false);
+
+        let c0 = m.i32(0);
+        let c1 = m.i32(1);
+        let c4 = m.i32(4);
+        let c9 = m.i32(9);
+        let c16 = m.i32(16);
+        let c62 = m.i32(62);
+        let c72 = m.i32(72);
+        let c140 = m.i32(140);
+        let c216 = m.i32(216);
+        let c217 = m.i32(217);
+        let c218 = m.i32(218);
+        let c1_i8 = m.i8(1);
+        let c3_i8 = m.i8(3);
+        let c15_i8 = m.i8(15);
+        let fl = m.bool(false);
+        let tr = m.bool(true);
+        let iu = m.undef(i32t);
+        let f0 = m.f32(0);
+        let f1 = m.f32(1.0f32.to_bits());
+
+        let uav_b = m.aggregate(bind_t, &[c0, c0, c1, c1_i8]);
+        let h_uav = m.call(bb, mk_h, vec![c217, uav_b, c0, fl]);
+        let htr = m.call(bb, mk_hp, vec![c218, c0, fl, fl]);
+        let p_ca = m.aggregate(props_t, &[c9, c0]);
+        let h_ca = m.call(bb, ann, vec![c216, htr, p_ca]);
+        let h_smp = m.call(bb, mk_hp, vec![c218, c0, tr, fl]);
+
+        // Sample +Z face (0, 0, 1) on cube slice 0 and slice 1 at LOD 0.
+        let s0 = m.call(bb, sl_f, vec![c62, h_ca, h_smp, f0, f0, f1, f0, iu, iu, iu, f0]);
+        let s1 = m.call(bb, sl_f, vec![c62, h_ca, h_smp, f0, f0, f1, f1, iu, iu, iu, f0]);
+        let r0_f = m.extract(bb, s0, 0);
+        let r1_f = m.extract(bb, s1, 0);
+        let r0_i = m.cast(bb, Cast::Bitcast, r0_f, i32t);
+        let r1_i = m.cast(bb, Cast::Bitcast, r1_f, i32t);
+        let dims = m.call(bb, gd_f, vec![c72, h_ca, c0]);
+        let w = m.extract(bb, dims, 0);
+        let h = m.extract(bb, dims, 1);
+        let arr = m.extract(bb, dims, 2);
+        let mips = m.extract(bb, dims, 3);
+        let _ = m.call(bb, st_f, vec![c140, h_uav, c0, iu, r0_i, r1_i, w, h, c15_i8, c4]);
+        let _ = m.call(bb, st_f, vec![c140, h_uav, c16, iu, arr, mips, iu, iu, c3_i8, c4]);
+        m.terminate(bb, Term::Ret);
+        let slots = vec![TopAbSlot::RootPtr { kind: RootKind::Uav, space: 1, register: 0, byte_offset: 0 }];
+        lower_compute_module_opts(&m, [1, 1, 1], &slots, false).expect("lower b1 cube_array")
+    }
+
+    #[test]
+    fn b1_view_ends_and_cube_array_verify() {
+        let opt = "/opt/homebrew/opt/llvm/bin/opt";
+        let dis = "/opt/homebrew/opt/llvm/bin/llvm-dis";
+        let verify_bc = |tag: &str, bc: &[u8]| -> Option<String> {
+            if !std::path::Path::new(opt).exists() || !std::path::Path::new(dis).exists() {
+                return None;
+            }
+            let tmp = std::env::temp_dir().join(format!("hayt-air-b1-{tag}.bc"));
+            std::fs::write(&tmp, bc).unwrap();
+            let v = std::process::Command::new(opt)
+                .args(["-mtriple=aarch64-apple-macosx", "-passes=verify", "-disable-output"])
+                .arg(&tmp)
+                .output()
+                .unwrap();
+            assert!(v.status.success(), "opt verify {tag} failed: {}", String::from_utf8_lossy(&v.stderr));
+            let d = std::process::Command::new(dis).arg(&tmp).arg("-o").arg("-").output().unwrap();
+            let _ = std::fs::remove_file(&tmp);
+            assert!(d.status.success());
+            Some(String::from_utf8_lossy(&d.stdout).into_owned())
+        };
+        let ve_bc = build_b1_view_ends_module();
+        let _ = verify_bc("view-ends", &ve_bc);
+        let ca_bc = build_b1_cube_array_module();
+        if let Some(ll) = verify_bc("cube-array", &ca_bc) {
+            assert!(ll.contains("air.sample_texture_cube_array.v4f32"), "missing cube array sample:\n{ll}");
+            assert!(ll.contains("air.get_array_size_texture_cube_array"), "missing cube array size:\n{ll}");
+        }
     }
 }
