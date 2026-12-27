@@ -10,6 +10,8 @@ struct Option: Identifiable {
         switch id {
         case "HAYT_CONSOLE": "Series S (default)"
         case "HAYT_METAL_ASPECT_16_9": "Fit 16:9 (default)"
+        case "HAYT_DISPLAY_MODE": "Last used in game (default)"
+        case "HAYT_PREFERRED_DISPLAY": "Automatic — Prefer External (default)"
         case "HAYT_UPSCALER_MODE": "Balanced (58%)"
         case "HAYT_FIDELITYFX_METALFX": "FSR 4 Lite (default)"
         case "HAYT_OUTPUT": "Game default"
@@ -45,7 +47,7 @@ let quick = [
     Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "1280x720:1280 × 720|1664x936:1664 × 936|1728x1080:1728 × 1080 (16:10, fills a MacBook screen)|1920x1080:1920 × 1080|2304x1440:2304 × 1440 (16:10, fills a MacBook screen)|2560x1440:2560 × 1440|3840x2160:3840 × 2160", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; sizes from 2304 × 1440 up need the Series X profile."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)"),
-    Option("APP", "Game as its own app", "1:On|0:Off", "macOS turns Game Mode on for the game in full screen. Screen recording and agents can also select it by name. Requires a signed ARM64 wine.app loader.")
+    Option("APP", "Game as its own app", "1:On|0:Off", "Mast enables macOS Game Mode automatically in full screen. On ARM64 Wine, enables Game Mode in full screen and lets screen recording select the game by name (requires a signed wine.app loader with Game Mode keys).")
 ]
 let renderQuality = Option("UPSCALER_MODE", "Render quality",
     "quality:Quality|" + (50...66).reversed().filter { $0 != 58 }.map { "\($0)%" }.joined(separator: "|"),
@@ -56,7 +58,67 @@ let renderQuality = Option("UPSCALER_MODE", "Render quality",
 let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
     "fsr4-lite:FSR 4 Lite|fsr4-lite-pixfix:FSR 4 Lite + pixel fix|fsr4-full:FSR 4.1.1 full model|fsr4-full-exact:FSR 4.1.1 full, exact math|fsr4-full-lossy:FSR 4.1.1 full, lossy|fsr4-lite-rg:FSR 4 Lite, reduced grid|fsr4-full-rg:FSR 4.1.1 full, reduced grid|temporal:MetalFX temporal|spatial:MetalFX spatial|bilinear:Bilinear|0:Game",
     "FSR 4 needs its optional component (System → FSR 4 upscaler → Install). Above 1920 × 1080 only FSR 4 Lite runs, and a component installed before 20 Dec 2026 must be installed again for it. Otherwise MetalFX temporal upscales. The full models cost more GPU time than Lite. The reduced-grid choices cost less and are lossy.")
+// The window's display mode (crates/hayt-hle/src/display_mode.rs). Unset keeps the one last chosen in game (F10 or
+// Option-Enter, saved in settings.ini); a choice here wins over it for each launch.
+let displayMode = Option("DISPLAY_MODE", "Display mode",
+    "windowed:Windowed|borderless:Borderless fullscreen|native:Native fullscreen (macOS)",
+    "Borderless covers the window's display and hides the menu bar and Dock. Option-Enter switches in game. The render and output sizes stay the same.")
+// The display the game goes on (crates/hayt-hle/src/display_target.rs). A display is saved by its macOS UUID, never
+// by its place in the list; its name is kept beside it for when it is not connected. Unset keeps the one chosen in
+// game (F10, settings.ini), automatic at first; a choice here wins over it for each launch.
+let preferredDisplay = Option("PREFERRED_DISPLAY", "Preferred display",
+    "auto:Automatic — prefer external|builtin:Built-in display|primary:Primary display",
+    "Automatic puts the game on an external display, moves it to the built-in one when that is unplugged and back when it returns.")
+let preferredDisplayName = "HAYT_PREFERRED_DISPLAY_NAME"
+
+/// A display connected now, as Hayt.app lists it (Displays.swift): its macOS UUID, name and whether it is built in.
+struct ConnectedDisplay: Equatable {
+    let uuid: String
+    let name: String
+    let builtin: Bool
+}
+
+/// A CoreFoundation UUID string (8-4-4-4-12 hex digits), the form a display is saved in.
+func isDisplayUUID(_ text: String) -> Bool {
+    let groups = text.split(separator: "-", omittingEmptySubsequences: false)
+    return groups.count == 5 && zip(groups, [8, 4, 4, 4, 12]).allSatisfy { group, count in
+        group.count == count && group.allSatisfy(\.isHexDigit) && group.allSatisfy(\.isASCII)
+    }
+}
+
+extension Settings {
+    /// The Preferred display menu: the fixed choices, each display connected now by its UUID (external ones first),
+    /// and a saved display that is not connected, by the name kept with it.
+    func displayChoices(_ connected: [ConnectedDisplay]) -> [(String, String)] {
+        var list = preferredDisplay.choices
+        let sorted = connected.sorted { ($0.builtin ? 1 : 0, $0.name, $0.uuid) < ($1.builtin ? 1 : 0, $1.name, $1.uuid) }
+        for display in sorted where !list.contains(where: { $0.0 == display.uuid }) {
+            list.append((display.uuid, display.name))
+        }
+        if let saved = values[preferredDisplay.id], isDisplayUUID(saved),
+           !list.contains(where: { $0.0.caseInsensitiveCompare(saved) == .orderedSame }) {
+            let name = values[preferredDisplayName].flatMap { $0.isEmpty ? nil : $0 } ?? "Saved display"
+            list.append((saved, name + " (not connected)"))
+        }
+        return list
+    }
+
+    /// Chooses a preferred display, keeping a named display's name beside its UUID.
+    mutating func selectDisplay(_ value: String?, connected: [ConnectedDisplay]) {
+        values[preferredDisplay.id] = value
+        if let value, isDisplayUUID(value) {
+            if let display = connected.first(where: { $0.uuid.caseInsensitiveCompare(value) == .orderedSame }) {
+                values[preferredDisplayName] = display.name
+            }
+        } else {
+            values[preferredDisplayName] = nil
+        }
+    }
+}
+
 let display = [
+    displayMode,
+    preferredDisplay,
     renderQuality,
     upscaler,
     Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
@@ -620,6 +682,15 @@ struct Settings: Codable {
             result["HAYT_TITLE_SET"] = titleFields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         }
         if !profile.isEmpty { result["HAYT_TITLE_PROFILE"] = profile }
+        if let mode = result[displayMode.id], !mode.isEmpty {
+            result["HAYT_DISPLAY_MODE_EXPLICIT"] = "1"
+        }
+        if let id = result[preferredDisplay.id], !id.isEmpty {
+            result["HAYT_PREFERRED_DISPLAY_EXPLICIT"] = "1"
+            if isDisplayUUID(id), let name = values[preferredDisplayName], !name.isEmpty {
+                result[preferredDisplayName] = name
+            }
+        }
         if !folder.isEmpty { result["HAYT_GAME_DIR"] = "Z:" + folder.replacingOccurrences(of: "/", with: "\\") }
         if keepLog { result["HAYT_METAL_HITCH_MS"] = "100" }
         for (key, value) in extra where key == "WINEMSYNC" || Self.validCustomKey(key) {
