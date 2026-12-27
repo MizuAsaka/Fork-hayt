@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
 
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (dev != nil) {
+        if (dev != nil && [dev supportsFamily:MTLGPUFamilyApple7]) {
             struct init_args init;
             memset(&init, 0, sizeof(init));
             _Atomic uint64_t comp = 0, errs = 0, gns = 0;
@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
             }
             printf("mast-bridge-abi: Metal device=%s unified=%llu\n", init.name, (unsigned long long)init.unified);
         } else {
-            printf("mast-bridge-abi: no Metal device present; skipped Call::Init GPU check\n");
+            printf("mast-bridge-abi: no Apple7+ Metal device present; skipped Call::Init GPU check\n");
         }
     }
 
