@@ -356,6 +356,7 @@ struct hud_state {
     char ms_str[16];
     char cpu_str[16];
     char ram_str[16];
+    char runtime_str[16];
     char pipe_left_str[40];
     char pipe_right_str[32];
     int fg_active;
@@ -506,6 +507,21 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
     snprintf(tbuf, sizeof(tbuf), "%d", st->thermal_level > 9 ? 9 : (st->thermal_level < 0 ? 0 : st->thermal_level));
     CTLineRef l_heat_v = st->thermal_level >= 0 ? hud_make_line(tbuf, f_val, 0.92, 0.94, 0.97, 0.94, cs_srgb) : NULL;
 
+    CGFloat rt_r = 0.88, rt_g = 0.91, rt_b = 0.95, rt_a = 0.90;
+    CGFloat rt_fr = 1.00, rt_fg = 1.00, rt_fb = 1.00, rt_fa = 0.10;
+    CGFloat rt_sr = 1.00, rt_sg = 1.00, rt_sb = 1.00, rt_sa = 0.26;
+    if (strcmp(st->runtime_str, "MAST") == 0) {
+        rt_r = 0.48; rt_g = 0.96; rt_b = 0.78; rt_a = 0.96;
+        rt_fr = 0.18; rt_fg = 0.85; rt_fb = 0.62; rt_fa = 0.16;
+        rt_sr = 0.24; rt_sg = 0.88; rt_sb = 0.66; rt_sa = 0.42;
+    } else if (strcmp(st->runtime_str, "CROSSARCH") == 0) {
+        rt_r = 0.74; rt_g = 0.88; rt_b = 1.00; rt_a = 0.94;
+        rt_fr = 0.36; rt_fg = 0.68; rt_fb = 1.00; rt_fa = 0.14;
+        rt_sr = 0.46; rt_sg = 0.74; rt_sb = 1.00; rt_sa = 0.36;
+    }
+    CTLineRef l_runtime = st->runtime_str[0]
+        ? hud_make_line(st->runtime_str, f_badge, rt_r, rt_g, rt_b, rt_a, cs_srgb) : NULL;
+
     CTLineRef l_pipe_l = st->compiling ? hud_make_line(st->pipe_left_str, f_pipe, 1.0, 0.80, 0.30, 0.96, cs_srgb) : NULL;
     CTLineRef l_pipe_r = st->compiling ? hud_make_line(st->pipe_right_str, f_pipe, 0.96, 0.85, 0.56, 0.78, cs_srgb) : NULL;
 
@@ -513,6 +529,7 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
     CGFloat w_fg_idle = l_fg_idle ? (hud_line_width(l_fg_idle) + 10.0) : 0.0;
     CGFloat w_f9_cap = hud_line_width(l_f9) + 9.0;
     CGFloat w_hint = w_f9_cap + 4.0 + hud_line_width(l_hide);
+    CGFloat w_rt_badge = l_runtime ? (hud_line_width(l_runtime) + 10.0) : 0.0;
 
     CGFloat row1_left = (l_fg_badge ? w_fg_badge + 6.0 : 0.0)
                       + hud_line_width(l_fps) + 3.0 + hud_line_width(l_fps_u)
@@ -526,6 +543,9 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
                    + hud_line_width(l_ram_k) + 3.5 + hud_line_width(l_ram_v);
     if (l_heat_k) {
         row2_w += 14.0 + hud_line_width(l_heat_k) + 4.5 + 5.5 + 3.5 + hud_line_width(l_heat_v);
+    }
+    if (l_runtime) {
+        row2_w += 14.0 + w_rt_badge;
     }
 
     CGFloat row3_w = st->compiling ? (hud_line_width(l_pipe_l) + 16.0 + hud_line_width(l_pipe_r)) : 0.0;
@@ -552,6 +572,7 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
         if (l_ram_v) CFRelease(l_ram_v);
         if (l_heat_k) CFRelease(l_heat_k);
         if (l_heat_v) CFRelease(l_heat_v);
+        if (l_runtime) CFRelease(l_runtime);
         if (l_pipe_l) CFRelease(l_pipe_l);
         if (l_pipe_r) CFRelease(l_pipe_r);
         return 0;
@@ -562,6 +583,23 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
         (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | (CGBitmapInfo)kCGBitmapByteOrder32Little);
     if (!ctx) {
         free(pixels);
+        if (l_fg_badge) CFRelease(l_fg_badge);
+        if (l_fps) CFRelease(l_fps);
+        if (l_fps_u) CFRelease(l_fps_u);
+        if (l_ms) CFRelease(l_ms);
+        if (l_ms_u) CFRelease(l_ms_u);
+        if (l_fg_idle) CFRelease(l_fg_idle);
+        if (l_f9) CFRelease(l_f9);
+        if (l_hide) CFRelease(l_hide);
+        if (l_cpu_k) CFRelease(l_cpu_k);
+        if (l_cpu_v) CFRelease(l_cpu_v);
+        if (l_ram_k) CFRelease(l_ram_k);
+        if (l_ram_v) CFRelease(l_ram_v);
+        if (l_heat_k) CFRelease(l_heat_k);
+        if (l_heat_v) CFRelease(l_heat_v);
+        if (l_runtime) CFRelease(l_runtime);
+        if (l_pipe_l) CFRelease(l_pipe_l);
+        if (l_pipe_r) CFRelease(l_pipe_r);
         return 0;
     }
     CGContextSetShouldAntialias(ctx, true);
@@ -681,6 +719,19 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
         hud_draw_line(ctx, l_heat_v, x2, r2_base, h_pt);
     }
 
+    if (l_runtime) {
+        CGFloat rx = w_pt - pad_x - w_rt_badge;
+        CGRect rr = CGRectMake(rx, h_pt - 30.5 - 13.5, w_rt_badge, 13.5);
+        hud_rounded_rect_path(ctx, rr, 3.5);
+        CGContextSetRGBFillColor(ctx, rt_fr, rt_fg, rt_fb, rt_fa);
+        CGContextFillPath(ctx);
+        hud_rounded_rect_path(ctx, rr, 3.5);
+        CGContextSetRGBStrokeColor(ctx, rt_sr, rt_sg, rt_sb, rt_sa);
+        CGContextSetLineWidth(ctx, 1.0 / sc);
+        CGContextStrokePath(ctx);
+        hud_draw_line(ctx, l_runtime, rx + 5.0, r2_base, h_pt);
+    }
+
     // Optional pipeline compile status row + smooth rounded progress bar.
     if (st->compiling) {
         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.11);
@@ -721,6 +772,7 @@ static int hud_rasterize_bgra(const struct hud_state *st, uint8_t **out_pixels, 
     if (l_ram_v) CFRelease(l_ram_v);
     if (l_heat_k) CFRelease(l_heat_k);
     if (l_heat_v) CFRelease(l_heat_v);
+    if (l_runtime) CFRelease(l_runtime);
     if (l_pipe_l) CFRelease(l_pipe_l);
     if (l_pipe_r) CFRelease(l_pipe_r);
 
@@ -735,6 +787,26 @@ static unsigned hud_tex_idx;
 static struct hud_state hud_prev_state;
 static int hud_prev_valid;
 static id<MTLTexture> fg_hud_tex;
+
+static const char *hud_runtime_label(void)
+{
+    if (g_mast_host) return "MAST";
+    const char *mast = getenv("HAYT_MAST");
+    if (mast && strcmp(mast, "1") == 0) return "MAST";
+    const char *tr = getenv("HAYT_ARM64_TRANSLATOR");
+    if (tr && *tr) {
+        if (strcasecmp(tr, "fex") == 0 || strcasecmp(tr, "arm64-fex") == 0) return "FEX";
+        if (strcasecmp(tr, "mast") == 0 || strcasecmp(tr, "arm64-mast") == 0) return "MAST";
+        if (strcasecmp(tr, "crossarch") == 0 || strcasecmp(tr, "arm64-crossarch") == 0 || strcasecmp(tr, "arm64") == 0)
+            return "CROSSARCH";
+    }
+    const char *pfx = getenv("WINEPREFIX");
+    if (pfx && *pfx) {
+        if (strstr(pfx, "crossarch")) return "CROSSARCH";
+        if (strstr(pfx, "arm64-play")) return "FEX";
+    }
+    return "CROSSARCH";
+}
 
 static float hud_compute_scale(float target_w)
 {
@@ -854,6 +926,7 @@ static id<MTLTexture> update_fps_hud(
     if (st.scale_half < 2) st.scale_half = 2;
     st.fg_armed = fg_armed ? 1 : 0;
     st.thermal_level = disp_thermal;
+    snprintf(st.runtime_str, sizeof(st.runtime_str), "%s", hud_runtime_label());
 
     if (disp_fps >= 0.0) {
         double f = disp_fps > 999.9 ? 999.9 : disp_fps;

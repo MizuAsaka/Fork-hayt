@@ -121,6 +121,7 @@ int main(void)
         s1.fps_tier = 0;
         s1.thermal_level = 0;
         s1.scale_half = 4;
+        strcpy(s1.runtime_str, "CROSSARCH");
         test_state("hud-normal", &s1);
 
         struct hud_state s2 = s1;
@@ -131,11 +132,13 @@ int main(void)
         s2.fg_active = 1;
         s2.fg_armed = 1;
         s2.thermal_level = 2;
+        strcpy(s2.runtime_str, "MAST");
         test_state("hud-fg-heat2", &s2);
 
         struct hud_state s3 = s2;
         s3.compiling = 1;
         s3.bar_permille = 680;
+        strcpy(s3.runtime_str, "FEX");
         strcpy(s3.pipe_left_str, "Pipelines 42 left · 180 done");
         strcpy(s3.pipe_right_str, "0:14 · ETA 0:04");
         test_state("hud-compiling", &s3);
