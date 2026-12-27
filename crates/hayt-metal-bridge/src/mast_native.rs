@@ -87,7 +87,7 @@ pub fn fast_fmodf_core(x: f32, y: f32) -> Option<f32> {
     let xd = f64::from(x);
     let yd = f64::from(y);
     let q = xd / yd;
-    if !(q.abs() < 268_435_456.0) {
+    if q.is_nan() || q.abs() >= 268_435_456.0 {
         return None;
     }
     let trunc_q = (q as i64) as f64;
@@ -139,7 +139,7 @@ pub fn fast_exp2f_core(x: f32) -> Option<f32> {
     exp2_f64_to_f32(f64::from(x))
 }
 
-const INV_PIO2: f64 = 0.636_619_772_367_581_4;
+const INV_PIO2: f64 = core::f64::consts::FRAC_2_PI;
 const PIO2_1: f64 = f64::from_bits(0x3ff9_21fb_5440_0000);
 const PIO2_2: f64 = f64::from_bits(0x3dd0_b461_1a60_0000);
 const PIO2_3: f64 = f64::from_bits(0x3ba3_198a_2e03_7073);
@@ -273,7 +273,7 @@ pub fn fast_expf_core(x: f32) -> Option<f32> {
 #[inline(always)]
 fn ln_normal_f32(x: f32) -> Option<(i32, f64)> {
     let bits = x.to_bits();
-    if bits < 0x0080_0000 || bits >= 0x7f80_0000 {
+    if !(0x0080_0000..0x7f80_0000).contains(&bits) {
         return None;
     }
     let mut e = ((bits >> 23) as i32) - 127;
@@ -388,6 +388,7 @@ unsafe fn swap_elems(a: *mut u8, b: *mut u8, size: usize) {
     if a == b {
         return;
     }
+    // SAFETY: Caller guarantees `a` and `b` are valid pointers to `size` bytes.
     unsafe {
         match size {
             8 => {
@@ -482,6 +483,7 @@ unsafe fn sift_down(
     size: usize,
     compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
 ) {
+    // SAFETY: Caller guarantees `base` holds `end` elements of `size` bytes and `compar` is valid for them.
     unsafe {
         loop {
             let child = root * 2 + 1;
@@ -510,6 +512,7 @@ unsafe fn heapsort(
     size: usize,
     compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
 ) {
+    // SAFETY: Caller guarantees `base` holds `n` elements of `size` bytes and `compar` is valid for them.
     unsafe {
         let mut start = n / 2;
         while start > 0 {
@@ -532,6 +535,7 @@ unsafe fn introsort(
     mut depth: usize,
     compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
 ) {
+    // SAFETY: Caller guarantees `base` holds `n` elements of `size` bytes and `compar` is valid for them.
     unsafe {
         while n > 16 {
             if depth == 0 {
@@ -621,6 +625,7 @@ pub unsafe extern "C" fn fast_qsort(
         return;
     }
     let depth = 2 * (usize::BITS - nmemb.leading_zeros()) as usize;
+    // SAFETY: Caller satisfies C `qsort` preconditions for `base`, `nmemb`, `size`, and `compar`.
     unsafe { introsort(base.cast::<u8>(), nmemb, size, depth, compar) };
 }
 
@@ -644,6 +649,7 @@ pub unsafe extern "C" fn fast_bsearch(
     let bytes = base.cast::<u8>();
     let mut lo = 0usize;
     let mut hi = nmemb;
+    // SAFETY: Caller satisfies C `bsearch` preconditions for `key`, `base`, `nmemb`, `size`, and `compar`.
     unsafe {
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -673,6 +679,7 @@ pub unsafe extern "C" fn fast_strlen(s: *const u8) -> usize {
         let addr = s as usize;
         let lead = addr & 15;
         let mut p = (addr & !15) as *const u8;
+        // SAFETY: Aligned 16-byte load starts at or before `s` within the same page; a NUL terminates before crossing pages.
         unsafe {
             let zero = _mm_setzero_si128();
             let v = _mm_load_si128(p.cast());
@@ -694,6 +701,7 @@ pub unsafe extern "C" fn fast_strlen(s: *const u8) -> usize {
     #[cfg(not(target_arch = "x86_64"))]
     {
         let mut n = 0usize;
+        // SAFETY: Caller satisfies C `strlen` precondition that `s` is NUL-terminated.
         unsafe {
             while *s.add(n) != 0 {
                 n += 1;
@@ -714,6 +722,7 @@ fn ascii_lower(b: u8) -> u8 {
 /// Same contract as C `strcmp`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strcmp(mut a: *const u8, mut b: *const u8) -> i32 {
+    // SAFETY: Caller satisfies C `strcmp` precondition that `a` and `b` are NUL-terminated.
     unsafe {
         loop {
             let ca = a.read_volatile();
@@ -733,6 +742,7 @@ pub unsafe extern "C" fn fast_strcmp(mut a: *const u8, mut b: *const u8) -> i32 
 /// Same contract as C `strncmp`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strncmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
+    // SAFETY: Caller satisfies C `strncmp` preconditions for `a`, `b`, and `n`.
     unsafe {
         while n != 0 {
             let ca = a.read_volatile();
@@ -754,6 +764,7 @@ pub unsafe extern "C" fn fast_strncmp(mut a: *const u8, mut b: *const u8, mut n:
 /// Same contract as UCRT `_stricmp` in the `"C"` locale.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_stricmp(mut a: *const u8, mut b: *const u8) -> i32 {
+    // SAFETY: Caller satisfies UCRT `_stricmp` precondition that `a` and `b` are NUL-terminated.
     unsafe {
         loop {
             let la = ascii_lower(a.read_volatile());
@@ -773,6 +784,7 @@ pub unsafe extern "C" fn fast_stricmp(mut a: *const u8, mut b: *const u8) -> i32
 /// Same contract as UCRT `_strnicmp` in the `"C"` locale.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strnicmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
+    // SAFETY: Caller satisfies UCRT `_strnicmp` preconditions for `a`, `b`, and `n`.
     unsafe {
         while n != 0 {
             let la = ascii_lower(a.read_volatile());
@@ -795,6 +807,7 @@ pub unsafe extern "C" fn fast_strnicmp(mut a: *const u8, mut b: *const u8, mut n
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strchr(mut s: *const u8, c: i32) -> *mut u8 {
     let needle = c as u8;
+    // SAFETY: Caller satisfies C `strchr` precondition that `s` is NUL-terminated.
     unsafe {
         loop {
             let ch = s.read_volatile();
@@ -817,6 +830,7 @@ pub unsafe extern "C" fn fast_strchr(mut s: *const u8, c: i32) -> *mut u8 {
 pub unsafe extern "C" fn fast_strrchr(mut s: *const u8, c: i32) -> *mut u8 {
     let needle = c as u8;
     let mut last: *mut u8 = core::ptr::null_mut();
+    // SAFETY: Caller satisfies C `strrchr` precondition that `s` is NUL-terminated.
     unsafe {
         loop {
             let ch = s.read_volatile();
@@ -838,6 +852,7 @@ pub unsafe extern "C" fn fast_strrchr(mut s: *const u8, c: i32) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_memchr(mut s: *const u8, c: i32, mut n: usize) -> *mut u8 {
     let needle = c as u8;
+    // SAFETY: Caller satisfies C `memchr` preconditions for `s` and `n`.
     unsafe {
         while n != 0 {
             if s.read_volatile() == needle {
@@ -856,6 +871,7 @@ pub unsafe extern "C" fn fast_memchr(mut s: *const u8, c: i32, mut n: usize) -> 
 /// Same contract as C `strstr`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strstr(mut haystack: *const u8, needle: *const u8) -> *mut u8 {
+    // SAFETY: Caller satisfies C `strstr` precondition that `haystack` and `needle` are NUL-terminated.
     unsafe {
         let first = needle.read_volatile();
         if first == 0 {
@@ -894,6 +910,7 @@ pub unsafe extern "C" fn fast_strstr(mut haystack: *const u8, needle: *const u8)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strcpy(dst: *mut u8, mut src: *const u8) -> *mut u8 {
     let mut d = dst;
+    // SAFETY: Caller satisfies C `strcpy` preconditions for `dst` and `src`.
     unsafe {
         loop {
             let ch = src.read_volatile();
@@ -914,6 +931,7 @@ pub unsafe extern "C" fn fast_strcpy(dst: *mut u8, mut src: *const u8) -> *mut u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_strncpy(dst: *mut u8, mut src: *const u8, mut n: usize) -> *mut u8 {
     let mut d = dst;
+    // SAFETY: Caller satisfies C `strncpy` preconditions for `dst`, `src`, and `n`.
     unsafe {
         while n != 0 {
             let ch = src.read_volatile();
@@ -941,6 +959,7 @@ pub unsafe extern "C" fn fast_strncpy(dst: *mut u8, mut src: *const u8, mut n: u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_wcslen(s: *const u16) -> usize {
     let mut n = 0usize;
+    // SAFETY: Caller satisfies C `wcslen` precondition that `s` is NUL-terminated.
     unsafe {
         while s.add(n).read_volatile() != 0 {
             n += 1;
@@ -955,6 +974,7 @@ pub unsafe extern "C" fn fast_wcslen(s: *const u16) -> usize {
 /// Same contract as C `wcscmp`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_wcscmp(mut a: *const u16, mut b: *const u16) -> i32 {
+    // SAFETY: Caller satisfies C `wcscmp` precondition that `a` and `b` are NUL-terminated.
     unsafe {
         loop {
             let ca = a.read_volatile();
@@ -975,6 +995,7 @@ pub unsafe extern "C" fn fast_wcscmp(mut a: *const u16, mut b: *const u16) -> i3
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_wcsrchr(mut s: *const u16, c: u16) -> *mut u16 {
     let mut last: *mut u16 = core::ptr::null_mut();
+    // SAFETY: Caller satisfies C `wcsrchr` precondition that `s` is NUL-terminated.
     unsafe {
         loop {
             let ch = s.read_volatile();
@@ -1104,7 +1125,7 @@ pub fn fast_atan2f_core(y: f32, x: f32) -> Option<f32> {
 #[inline]
 pub fn fast_asinf_core(x: f32) -> Option<f32> {
     let ax = f64::from(x).abs();
-    if !(ax <= 1.0) {
+    if ax.is_nan() || ax > 1.0 {
         return None;
     }
     if x == 0.0 {
@@ -1121,7 +1142,7 @@ pub fn fast_asinf_core(x: f32) -> Option<f32> {
 #[inline]
 pub fn fast_acosf_core(x: f32) -> Option<f32> {
     let xd = f64::from(x);
-    if !(xd.abs() <= 1.0) {
+    if xd.is_nan() || xd.abs() > 1.0 {
         return None;
     }
     if x == 1.0 {

@@ -322,7 +322,22 @@ def resolve_mast_drive_c(repo: Path) -> Path:
 
     cid = inspect_container()
     if not cid:
-        subprocess.run([mast_bin, "run", str(rt_exe), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        # Run with a short timeout and kill the process group if mast-host stays in its runloop.
+        proc = subprocess.Popen(
+            [mast_bin, "run", str(rt_exe), "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
         cid = inspect_container()
     if not cid:
         raise RuntimeError(f"Could not resolve Mast container id for {rt_exe}")
