@@ -25,6 +25,16 @@ cp -f "$built" "$tmp"
 install_name_tool -id @rpath/libhayt_native_mast.dylib "$tmp" 2>/dev/null || true
 
 sign_id="${WINE_SIGNING_IDENTITY:-}"
+if [ -z "$sign_id" ]; then
+    for mast_cand in \
+        "${HAYT_MAST_DIR:+$HAYT_MAST_DIR/mast.framework/mast}" \
+        "$root/target/mast/mast.framework/mast" \
+        "$root/target/mast/mast.framework/Versions/Current/mast"; do
+        [ -n "$mast_cand" ] && [ -f "$mast_cand" ] || continue
+        sign_id="$(codesign -dvv "$mast_cand" 2>&1 | awk -F= '/^Authority=/{print $2; exit}')"
+        [ -n "$sign_id" ] && break
+    done
+fi
 if [ -z "$sign_id" ] && [ -f "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" ]; then
     sign_id="$(codesign -dvv "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" 2>&1 \
         | awk -F= '/^Authority=/{print $2; exit}')"
@@ -37,6 +47,7 @@ fi
 
 nm -gU "$tmp" | grep -q _mbi_bridge_entry || { echo "$built: missing _mbi_bridge_entry" >&2; exit 1; }
 mv -f "$tmp" "$plug/libhayt_native_mast.dylib"
+chmod 755 "$plug/libhayt_native_mast.dylib"
 
 cat > "$plug/bridge.conf" <<'EOF'
 library libhayt_native_mast.dylib

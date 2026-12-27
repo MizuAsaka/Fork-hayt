@@ -19,6 +19,9 @@ struct Option: Identifiable {
         case "HAYT_KEYS": "On (default)"
         case "HAYT_WINE_RUNTIME": "Mast Framework (default)"
         case "HAYT_PROFILE": "Default (Series S 1080p)"
+        case "HAYT_PRO_LOOK", "HAYT_FULL_REFLECTIONS", "HAYT_DIRECT_TEXTURES",
+             "HAYT_METALFX_FG_SHADOWS", "HAYT_FIRST_LEVEL", "HAYT_METAL_TILE_SURVEY": "Off (default)"
+        case "HAYT_IDLE_TEXTURE_MEMORY", "HAYT_SERIES_S_POOLS": "Automatic (default)"
         default: "Default"
         }
     }
@@ -57,17 +60,17 @@ let display = [
     renderQuality,
     upscaler,
     Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
-    Option("METALFX_FG_CLEAN", "Motion clean-up"),
+    Option("METALFX_FG_CLEAN", "Motion clean-up", "1:On|0:Off", "Reduces motion smear around moving edges when Frame Generation is on."),
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
-    Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX"),
+    Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX", "How the finished frame is scaled to fit the window or display."),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
     Option("HDR", "HDR (HDR10)", "1:On|0:Off",
            "Off by default. On a screen with HDR (EDR) headroom, such as a MacBook Pro's XDR display, the game renders HDR10 and highlights go brighter than white. Stays SDR on other screens. Not yet tested with frame generation; if the picture freezes at the start, turn it off."),
     Option("PREWARM", "Shader cache", "1:Rescan before launch|full:All pipelines before launch|only:Prepare only|0:Off",
            "Prepare shaders, Metal IR, and standalone compute pipelines before play. All pipelines before launch prebuilds every graphics and compute pipeline from the shader pack before starting the game."),
-    Option("METAL_FPS_OVERLAY", "Frame rate and pipeline progress"),
-    Option("METAL_HUD_SCALE", "Counter size", "1|2|3|4|5|6"),
-    Option("SETTINGS_MENU", "In-game settings (F10)")
+    Option("METAL_FPS_OVERLAY", "Frame rate and pipeline progress", "1:On|0:Off", "Shows live FPS, frame time, and pipeline compile progress in the corner."),
+    Option("METAL_HUD_SCALE", "Counter size", "1|2|3|4|5|6", "Text size multiplier for the in-game FPS overlay."),
+    Option("SETTINGS_MENU", "In-game settings (F10)", "1:On|0:Off", "Enables the F10 quick-settings overlay in game.")
 ]
 func percentages(_ low: Int) -> String {
     stride(from: low, through: 150, by: 10).map { "\(Double($0)/100):\($0)%" }.joined(separator: "|")
@@ -133,15 +136,34 @@ let wineRuntime = Option("WINE_RUNTIME", "Runtime / translator",
 let memoryOptions = [
     wineRuntime,
     Option("METAL_TEX_MIP_DROP", "Texture levels to skip", "0|1|2|3", "Higher values save memory and soften textures."),
-    Option("METAL_BUDGET_GB", "Metal budget (GB)", (4...48).map(String.init).joined(separator: "|")),
-    Option("METAL_GOVERNOR", "Release unused textures"),
-    Option("METAL_NO_APP_NAP", "Prevent App Nap"),
-    Option("METAL_NO_CACHE", "Bypass shader cache"),
-    Option("DIAGNOSTICS", "Build with diagnostics")
+    Option("METAL_BUDGET_GB", "Metal budget (GB)", (4...48).map(String.init).joined(separator: "|"), "Optional hard ceiling on Metal GPU memory. Leave Default to let Hayt size caches automatically for your Mac’s RAM."),
+    Option("METAL_GOVERNOR", "Release unused textures", "1:On|0:Off", "Reclaims texture memory when approaching the GPU budget. Enabled automatically on 16 GB Macs."),
+    Option("METAL_NO_APP_NAP", "Prevent App Nap", "1:On|0:Off", "Prevents macOS from throttling background game threads when the window loses focus."),
+    Option("METAL_NO_CACHE", "Bypass shader cache", "1:On|0:Off", "Diagnostic only. Ignores the saved shader cache and recompiles shaders from scratch."),
+    Option("DIAGNOSTICS", "Build with diagnostics", "1:On|0:Off", "Diagnostic only. Builds with extra runtime checks and logging for bug reports; slower.")
+]
+// Curated optional, experimental, and auto-policy override switches shown on the Advanced page.
+let advancedExperimental = [
+    Option("PRO_LOOK", "Pro graphics preset", "1:On|0:Off",
+           "Off by default. Raises 17 internal lighting, shadow, reflection, and foliage settings above Series X defaults. Measured on M4 Max 1440p RT: ~−3.5 fps on downtown scenes, 0 hitches."),
+    Option("FULL_REFLECTIONS", "Full-detail RT reflections", "1:On|0:Off",
+           "Off by default. Removes quality cutbacks in ray-traced reflection shaders for cleaner mirrors and wet surfaces at extra GPU cost."),
+    Option("DIRECT_TEXTURES", "Direct textures in game memory", "1:On|0:Off",
+           "Off by default (experimental). Reads ~1,400 loaded block-compressed textures straight from game memory in Apple GPU tile order (~40 MB saved; verified on M4 Max & M5). Self-checks on startup and falls back safely if unsupported."),
+    Option("METALFX_FG_SHADOWS", "Frame generation shadow check", "1:On|0:Off",
+           "Off by default. Adds shadow-consistency checks to the Frame Generation settle pass. Only enable if you see shadow ghosting with Frame Generation on."),
+    Option("FIRST_LEVEL", "Aggressive first-mip streaming", "1:On|0:Off",
+           "Off by default (experimental). Defers finer texture mip levels until directly viewed to trim memory spikes during fast travel; may cause brief texture pop-in."),
+    Option("IDLE_TEXTURE_MEMORY", "Idle memory reclaim", "30:30 seconds (aggressive)|60:60 seconds (balanced)|120:2 minutes|0:Off",
+           "Automatic by default: 30 s on ≤24 GB Macs, 60 s on 36+ GB Macs. Reclaims idle unpacked streaming cache, staging buffers, and unused textures (saved 82–884 MiB in tests with 0 hitches)."),
+    Option("SERIES_S_POOLS", "Series S render-target pools", "fit:Fit output size|0:Game default",
+           "Automatic by default: Fit on Series S, Game default on Series X. Scales Series S render-target and page pools to match sub-1080p or laptop-fitted windows."),
+    Option("METAL_TILE_SURVEY", "Render-pass tile survey (diagnostic)", "1:On|0:Off",
+           "Off by default (diagnostic only). Logs per-pass tile-kind telemetry to the session log for profiling; leave Off during normal play.")
 ]
 let compute = [Option("COMPUTE_PACK", "Compute helpers of your shader folder"), Option("BVH_BRANCH", "Traversal mode", "2:Previous|3:Standard|4:Experimental")]
 let hybrid = [Option("RAYS_PLUS", "Load all replacements")]
-private let commonOptions = quick + display + world + visualPolish + titleQuality + screenEffects + inputOptions + memoryOptions
+private let commonOptions = quick + display + world + visualPolish + titleQuality + screenEffects + inputOptions + memoryOptions + advancedExperimental
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.

@@ -52,6 +52,7 @@ struct Launcher: View {
     @ViewState private var warn = false
     @ViewState private var reset = false
     @ViewState private var search = ""
+    @ViewState private var showRawOverrides = false
     @ViewState private var copied = false
     @ViewState private var firstVisit = true
     static let switches = Bundle.main.url(forResource: "switches", withExtension: "txt")
@@ -290,6 +291,14 @@ struct Launcher: View {
                     }
                 }
                 HStack(spacing: 12) {
+                    let idle = cfg.env["HAYT_IDLE_TEXTURE_MEMORY"].flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+                    let idleText = idle.map { "idle reclaim \($0)s" } ?? "idle reclaim off"
+                    let poolsText = cfg.env["HAYT_SERIES_S_POOLS"] == "fit" ? " · Series S pools: fit" : ""
+                    Label("Configured for your Mac: Apple family \(cfg.host.gpu_family) · \(cfg.host.ram_gb) GB · \(cfg.host.runtime) · \(idleText)\(poolsText)",
+                          systemImage: "checkmark.seal.fill")
+                        .font(.callout).foregroundStyle(mint).lineLimit(1).truncationMode(.tail)
+                }
+                HStack(spacing: 12) {
                     Text(cfg.manifest).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Button("Copy Run Manifest") {
@@ -406,32 +415,48 @@ struct Launcher: View {
         let filtered = known.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }.sorted()
         let custom = search.uppercased()
         return Group {
-            Text("Extra switches from the launch scripts and guides. Enable a switch to send its value, including an empty value.").foregroundStyle(.secondary)
-            HStack {
-                TextField("Search switches", text: $search).textFieldStyle(.roundedBorder)
-                Button("Tuning guide") { openFile("docs/tuning.md") }
-            }
-            if filtered.isEmpty {
-                if Settings.validCustomKey(custom) && !managed.contains(custom) {
-                    Button("Add " + custom) { s.settings.extra[custom] = "" }
-                } else {
-                    Text("No extra switches found. Use the regular controls for built-in options or type a full HAYT_ name to add a custom switch.").foregroundStyle(.secondary)
-                }
-            }
+            heading("Optional & experimental switches")
+            Text("Proven stability, visual, and GPU optimizations are enabled automatically for your Mac. Only change the switches below if you want to opt into an experimental feature or override an automatic memory policy.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            options(advancedExperimental)
             if s.settings.hardwareRays {
                 Text("Hardware rays controls the replacement pack and tracing settings. Conflicting switches are dimmed.").foregroundStyle(mint)
             }
-            LazyVStack(spacing: 12) {
-                ForEach(filtered, id: \.self) { key in
+            DisclosureGroup(isExpanded: $showRawOverrides) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Raw registered environment switches for debugging and testing. Enable a switch to send its value, including an empty value.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Toggle(key, isOn: Binding(get: { s.settings.extra[key] != nil }, set: { s.settings.extra[key] = $0 ? "" : nil }))
-                            .font(.system(.callout, design: .monospaced))
-                        Spacer()
-                        TextField("Value", text: Binding(get: { s.settings.extra[key] ?? "" }, set: { s.settings.extra[key] = $0 }))
-                            .textFieldStyle(.roundedBorder).frame(width: 155).disabled(s.settings.extra[key] == nil)
-                    }.disabled(s.settings.ignoredOverrides.contains(key))
+                        TextField("Search switches", text: $search).textFieldStyle(.roundedBorder)
+                        Button("Tuning guide") { openFile("docs/tuning.md") }
+                    }
+                    if filtered.isEmpty {
+                        if Settings.validCustomKey(custom) && !managed.contains(custom) {
+                            Button("Add " + custom) { s.settings.extra[custom] = "" }
+                        } else {
+                            Text("No extra switches found. Use the regular controls for built-in options or type a full HAYT_ name to add a custom switch.").foregroundStyle(.secondary)
+                        }
+                    }
+                    LazyVStack(spacing: 12) {
+                        ForEach(filtered, id: \.self) { key in
+                            HStack {
+                                Toggle(key, isOn: Binding(get: { s.settings.extra[key] != nil }, set: { s.settings.extra[key] = $0 ? "" : nil }))
+                                    .font(.system(.callout, design: .monospaced))
+                                Spacer()
+                                TextField("Value", text: Binding(get: { s.settings.extra[key] ?? "" }, set: { s.settings.extra[key] = $0 }))
+                                    .textFieldStyle(.roundedBorder).frame(width: 155).disabled(s.settings.extra[key] == nil)
+                            }.disabled(s.settings.ignoredOverrides.contains(key))
+                        }
+                    }
+                }.padding(.top, 10)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("EXPERT ENVIRONMENT OVERRIDES").font(.caption.bold()).tracking(1.6).foregroundStyle(.secondary)
+                    if !s.settings.extra.isEmpty {
+                        Text("\(s.settings.extra.count) active").font(.caption).foregroundStyle(mint)
+                    }
                 }
-            }
+            }.padding(.top, 8)
         }
     }
 

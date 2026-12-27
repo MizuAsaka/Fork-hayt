@@ -75,8 +75,23 @@ PROBE
     -Wall -Wno-unused-function -dynamiclib -Wl,-no_deduplicate -install_name @rpath/hayt_metal.so -o "$so_tmp" \
     -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
     -I"$root" -x objective-c "$bridge/bridge.m" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework CoreText
-if [ -n "${WINE_SIGNING_IDENTITY:-}" ] && [ "$WINE_SIGNING_IDENTITY" != "-" ]; then
-    codesign --force --options runtime --timestamp=none --sign "$WINE_SIGNING_IDENTITY" "$so_tmp"
+sign_id="${WINE_SIGNING_IDENTITY:-}"
+if [ -z "$sign_id" ]; then
+    for mast_cand in \
+        "${HAYT_MAST_DIR:+$HAYT_MAST_DIR/mast.framework/mast}" \
+        "$root/target/mast/mast.framework/mast" \
+        "$root/target/mast/mast.framework/Versions/Current/mast"; do
+        [ -n "$mast_cand" ] && [ -f "$mast_cand" ] || continue
+        sign_id="$(codesign -dvv "$mast_cand" 2>&1 | awk -F= '/^Authority=/{print $2; exit}')"
+        [ -n "$sign_id" ] && break
+    done
+fi
+if [ -z "$sign_id" ] && [ -f "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" ]; then
+    sign_id="$(codesign -dvv "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" 2>&1 \
+        | awk -F= '/^Authority=/{print $2; exit}')"
+fi
+if [ -n "$sign_id" ] && [ "$sign_id" != "-" ]; then
+    codesign --force --options runtime --timestamp=none --sign "$sign_id" "$so_tmp"
 else
     codesign -s - -f "$so_tmp" 2>/dev/null
 fi
@@ -88,6 +103,7 @@ cp -f "$so" "$dylib"
 mast_plug="$out/mast-bridges/hayt-metal"
 mkdir -p "$mast_plug"
 cp -f "$so" "$mast_plug/libhayt_metal_mast.dylib"
+chmod 755 "$mast_plug/libhayt_metal_mast.dylib"
 cat > "$mast_plug/bridge.conf" <<'EOF'
 library libhayt_metal_mast.dylib
 dll hayt_metal_mast.dll

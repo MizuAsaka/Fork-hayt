@@ -823,34 +823,34 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_SHADER_REPLACE_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_AIR_DIRECT", category: SettingCategory::DiagnosticOrExperimental, default_value: "1", affects_shader_cache: true },
     SettingSpec { key: "HAYT_AIR_BOUNDS_FOR", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_MAKEUP_FIX", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_CUBE_ARRAYS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_RAY_OWN_LANES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_WATER_XOR", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_CULL_AREA_FIX", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_SMALL_ATOMICS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_WAIT_EVENTS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_TEXTURE_RECORDS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_STALE_JOBS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_EMPTY_READS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MAKEUP_FIX", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_CUBE_ARRAYS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_RAY_OWN_LANES", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_WATER_XOR", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_CULL_AREA_FIX", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SMALL_ATOMICS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WAIT_EVENTS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TEXTURE_RECORDS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_STALE_JOBS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_EMPTY_READS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_FIRST_LEVEL", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_FG_SHADOWS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METALFX_DIRECT_OUT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_TILE_KINDS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_TILE_KINDS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_TILE_SURVEY", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_METAL_OCCLUSION", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_SUPEROPT", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_LDS_WAITS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_COUNTED_LOOPS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_NO_LOOP_DISCARD", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_MEET_TOGETHER", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_FIRST_LANE", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_TYPED_FUSE", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_CHARACTER_GRAPH", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_OCCLUSION", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUPEROPT", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_LDS_WAITS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_COUNTED_LOOPS", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_NO_LOOP_DISCARD", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_MEET_TOGETHER", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_FIRST_LANE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_TYPED_FUSE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_CHARACTER_GRAPH", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_PRO_LOOK", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
     SettingSpec { key: "HAYT_FULL_REFLECTIONS", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: true },
-    SettingSpec { key: "HAYT_SERIES_S_POOLS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
-    SettingSpec { key: "HAYT_IDLE_TEXTURE_MEMORY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SERIES_S_POOLS", category: SettingCategory::HardwarePolicy, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_IDLE_TEXTURE_MEMORY", category: SettingCategory::HardwarePolicy, default_value: "60", affects_shader_cache: false },
     SettingSpec { key: "HAYT_DIRECT_TEXTURES", category: SettingCategory::DiagnosticOrExperimental, default_value: "0", affects_shader_cache: false },
     SettingSpec { key: "HAYT_SKIP_LAUNCHER_BUILD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
 ];
@@ -1320,20 +1320,24 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "256", ValueSource::HardwarePolicy("ram-16gb"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "128", ValueSource::HardwarePolicy("ram-16gb"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "256", ValueSource::HardwarePolicy("ram-16gb"));
+        set(&mut entries, "HAYT_IDLE_TEXTURE_MEMORY", "30", ValueSource::HardwarePolicy("ram-16gb-idle"));
     } else if h.ram_gb >= 48 {
         set(&mut entries, "HAYT_METAL_TEX_HEAP_MB", "64", ValueSource::HardwarePolicy("ram-48gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "4096", ValueSource::HardwarePolicy("ram-48gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "1024", ValueSource::HardwarePolicy("ram-48gb+"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-48gb+"));
+        set(&mut entries, "HAYT_IDLE_TEXTURE_MEMORY", "60", ValueSource::HardwarePolicy("ram-36gb+-idle"));
     } else if h.ram_gb >= 36 {
         set(&mut entries, "HAYT_METAL_TEX_HEAP_MB", "64", ValueSource::HardwarePolicy("ram-36gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "1024", ValueSource::HardwarePolicy("ram-36gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "512", ValueSource::HardwarePolicy("ram-36gb+"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-36gb+"));
+        set(&mut entries, "HAYT_IDLE_TEXTURE_MEMORY", "60", ValueSource::HardwarePolicy("ram-36gb+-idle"));
     } else {
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_MB", "1024", ValueSource::HardwarePolicy("ram-24gb+"));
         set(&mut entries, "HAYT_DSTORAGE_MEMCACHE_ZLIB_MB", "256", ValueSource::HardwarePolicy("ram-24gb+"));
         set(&mut entries, "HAYT_METAL_RT_POSITIONS_MB", "512", ValueSource::HardwarePolicy("ram-24gb+"));
+        set(&mut entries, "HAYT_IDLE_TEXTURE_MEMORY", "30", ValueSource::HardwarePolicy("ram-24gb-idle"));
     }
 
     // 3. Profile (declarative profiles/<name>.toml)
@@ -1449,6 +1453,24 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
             .get(key)
             .is_none_or(|e| !matches!(e.source, ValueSource::ExplicitEnv))
     };
+
+    // Derive Series S pool fitting when console resolves to series-s (unless explicitly or profile-set)
+    let is_series_s = entries
+        .get("HAYT_CONSOLE")
+        .is_some_and(|e| e.value.trim().eq_ignore_ascii_case("series-s"));
+    if is_series_s
+        && not_explicit(&entries, "HAYT_SERIES_S_POOLS")
+        && entries.get("HAYT_SERIES_S_POOLS").is_none_or(|e| {
+            matches!(e.source, ValueSource::CompiledDefault | ValueSource::HardwarePolicy(_))
+        })
+    {
+        set(
+            &mut entries,
+            "HAYT_SERIES_S_POOLS",
+            "fit",
+            ValueSource::HardwarePolicy("series-s-pools"),
+        );
+    }
 
     // Derive upscaler -> MetalFX FidelityFX replacement
     let upscaler = entries
@@ -1856,10 +1878,86 @@ mod tests {
                             resolved.get("HAYT_METAL_PUMP_WRAP_CACHE"),
                             if runtime == WineRuntime::Arm64Mast { "1" } else { "0" }
                         );
+                        // Invariant 13: Promoted Batch 1 & 2 defaults are active everywhere
+                        for key in [
+                            "HAYT_MAKEUP_FIX",
+                            "HAYT_CUBE_ARRAYS",
+                            "HAYT_RAY_OWN_LANES",
+                            "HAYT_WATER_XOR",
+                            "HAYT_CULL_AREA_FIX",
+                            "HAYT_METAL_SMALL_ATOMICS",
+                            "HAYT_WAIT_EVENTS",
+                            "HAYT_TEXTURE_RECORDS",
+                            "HAYT_STALE_JOBS",
+                            "HAYT_EMPTY_READS",
+                            "HAYT_METAL_OCCLUSION",
+                            "HAYT_CHARACTER_GRAPH",
+                            "HAYT_METAL_TILE_KINDS",
+                            "HAYT_SUPEROPT",
+                            "HAYT_LDS_WAITS",
+                            "HAYT_COUNTED_LOOPS",
+                            "HAYT_NO_LOOP_DISCARD",
+                            "HAYT_MEET_TOGETHER",
+                            "HAYT_FIRST_LANE",
+                            "HAYT_TYPED_FUSE",
+                        ] {
+                            assert_eq!(resolved.get(key), "1", "expected {key}=1 by default");
+                        }
+                        // Invariant 14: RAM-tiered idle reclamation & Series S pool fitting
+                        assert_eq!(
+                            resolved.get("HAYT_IDLE_TEXTURE_MEMORY"),
+                            if ram_gb <= 24 { "30" } else { "60" }
+                        );
+                        assert_eq!(resolved.get("HAYT_SERIES_S_POOLS"), "fit");
+                        // Invariant 15: Opt-in experiments stay off by default
+                        for key in [
+                            "HAYT_DIRECT_TEXTURES",
+                            "HAYT_PRO_LOOK",
+                            "HAYT_FULL_REFLECTIONS",
+                            "HAYT_METALFX_FG_SHADOWS",
+                            "HAYT_FIRST_LEVEL",
+                            "HAYT_METAL_TILE_SURVEY",
+                        ] {
+                            assert_eq!(resolved.get(key), "0", "expected {key}=0 by default");
+                        }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn promoted_ram_and_series_s_policies_respect_overrides() {
+        let host = HostCaps {
+            gpu_family: 9,
+            ram_gb: 64,
+            macos_major: 27,
+            runtime: WineRuntime::Arm64Mast,
+            fsr4_installed: false,
+        };
+        // Series X leaves HAYT_SERIES_S_POOLS empty and uses 60s idle reclaim on 64 GB
+        let mut sx_env = BTreeMap::new();
+        sx_env.insert("HAYT_CONSOLE".to_owned(), "series-x".to_owned());
+        let sx = resolve(&ResolveInput {
+            host: host.clone(),
+            explicit_env: sx_env,
+            ..Default::default()
+        });
+        assert_eq!(sx.get("HAYT_SERIES_S_POOLS"), "");
+        assert_eq!(sx.get("HAYT_IDLE_TEXTURE_MEMORY"), "60");
+
+        // Explicit overrides win on both Series S pools and idle memory reclaim
+        let mut ov_env = BTreeMap::new();
+        ov_env.insert("HAYT_CONSOLE".to_owned(), "series-s".to_owned());
+        ov_env.insert("HAYT_SERIES_S_POOLS".to_owned(), "0".to_owned());
+        ov_env.insert("HAYT_IDLE_TEXTURE_MEMORY".to_owned(), "0".to_owned());
+        let ov = resolve(&ResolveInput {
+            host: HostCaps { ram_gb: 16, ..host },
+            explicit_env: ov_env,
+            ..Default::default()
+        });
+        assert_eq!(ov.get("HAYT_SERIES_S_POOLS"), "0");
+        assert_eq!(ov.get("HAYT_IDLE_TEXTURE_MEMORY"), "0");
     }
 
     #[test]

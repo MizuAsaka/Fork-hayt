@@ -451,7 +451,106 @@ fn rewrite_mast_posix_path(val: &str, game_dir: &Path) -> Option<String> {
     }
 }
 
+fn parse_codesign_field(output: &str, field: &str) -> Option<String> {
+    let prefix = format!("{field}=");
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+fn codesign_field(path: &Path, field: &str) -> Option<String> {
+    let out = Command::new("codesign")
+        .args(["-dvv"])
+        .arg(path)
+        .output()
+        .ok()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse_codesign_field(&text, field)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_or_resign_mast_bridges(mast_fw: &Path, bridge_dir: &Path) -> Result<()> {
+    let mast_bin = [
+        mast_fw.join("mast"),
+        mast_fw.join("Versions/Current/mast"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    let Some(mast_bin) = mast_bin else {
+        return Ok(());
+    };
+    let Some(mast_team) = codesign_field(&mast_bin, "TeamIdentifier")
+        .filter(|t| !t.eq_ignore_ascii_case("not set"))
+    else {
+        return Ok(());
+    };
+    let authority = codesign_field(&mast_bin, "Authority");
+    for (rel, identifier) in [
+        ("mast-bridges/hayt-metal/libhayt_metal_mast.dylib", None),
+        ("mast-bridges/hayt-native/libhayt_native_mast.dylib", Some("hayt_native_mast")),
+    ] {
+        let dylib = bridge_dir.join(rel);
+        if !dylib.is_file() {
+            continue;
+        }
+        let dylib_team = codesign_field(&dylib, "TeamIdentifier");
+        if dylib_team.as_deref() == Some(mast_team.as_str()) {
+            continue;
+        }
+        let Some(ref sign_id) = authority else {
+            bail!(
+                "Mast bridge {} has TeamIdentifier={} but Mast requires TeamIdentifier={mast_team} and no signing Authority was found",
+                dylib.display(),
+                dylib_team.as_deref().unwrap_or("none")
+            );
+        };
+        eprintln!(
+            "hayt: re-signing {} to match Mast TeamIdentifier={mast_team}",
+            dylib.display()
+        );
+        let mut cmd = Command::new("codesign");
+        cmd.args(["--force", "--options", "runtime", "--timestamp=none"]);
+        if let Some(id) = identifier {
+            cmd.args(["--identifier", id]);
+        }
+        let status = cmd
+            .args(["--sign", sign_id])
+            .arg(&dylib)
+            .status()
+            .with_context(|| format!("re-signing {}", dylib.display()))?;
+        if !status.success() {
+            bail!(
+                "failed to re-sign {} with '{sign_id}' to match Mast TeamIdentifier={mast_team}",
+                dylib.display()
+            );
+        }
+        let after = codesign_field(&dylib, "TeamIdentifier");
+        if after.as_deref() != Some(mast_team.as_str()) {
+            bail!(
+                "Mast bridge {} TeamIdentifier mismatch after re-sign: got {}, expected {mast_team}",
+                dylib.display(),
+                after.as_deref().unwrap_or("none")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn verify_or_resign_mast_bridges(_mast_fw: &Path, _bridge_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
 fn stage_mast_bridge_folder(bridge_dir: &Path, mast_fw: &Path) -> Result<PathBuf> {
+    verify_or_resign_mast_bridges(mast_fw, bridge_dir)?;
     let merged = bridge_dir.join("mast-bridges-merged");
     let _ = std::fs::remove_dir_all(&merged);
     std::fs::create_dir_all(&merged)?;
@@ -1417,6 +1516,9 @@ fn main() -> Result<ExitCode> {
                     .envs(resolved.env_map())
                     .env("HAYT_MAST", "1")
                     .env("MAST_BRIDGE_FOLDER", &merged_bridges);
+                if std::env::var_os("PTHREAD_YIELD_TO_ZERO").is_none() {
+                    cmd.env("PTHREAD_YIELD_TO_ZERO", "0");
+                }
                 if let Some(c) = &metal_cache_dir {
                     let _ = std::fs::create_dir_all(c);
                     cmd.env("HAYT_METAL_CACHE", c);
@@ -1517,6 +1619,9 @@ fn main() -> Result<ExitCode> {
                 )
                 .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
+            if std::env::var_os("PTHREAD_YIELD_TO_ZERO").is_none() {
+                cmd.env("PTHREAD_YIELD_TO_ZERO", "0");
+            }
             let cache_dir = resolved.get("HAYT_CACHE_DIR");
             if cache_dir.starts_with('/') {
                 cmd.env("HAYT_CACHE_DIR", to_wine_path(Path::new(cache_dir)));
@@ -1605,6 +1710,9 @@ fn main() -> Result<ExitCode> {
                 .env("HAYT_METAL_DYLIB", &dylib)
                 .env("HAYT_HOST_CAPS", resolved.host.to_spec())
                 .envs(resolved.env_map());
+            if std::env::var_os("PTHREAD_YIELD_TO_ZERO").is_none() {
+                cmd.env("PTHREAD_YIELD_TO_ZERO", "0");
+            }
             if resolved.get("HAYT_CACHE_DIR").is_empty()
                 && resolved.host.runtime == WineRuntime::Arm64Mast
             {
@@ -2069,5 +2177,24 @@ mod tests {
             rewrite_mast_posix_path(outside.to_str().unwrap(), &game),
             None
         );
+    }
+
+    #[test]
+    fn parse_codesign_field_extracts_team_and_authority() {
+        let signed = "\
+Executable=/tmp/mast
+Signature size=4738
+Authority=Developer ID Application: Example Dev (ABCDE12345)
+Authority=Developer ID Certification Authority
+TeamIdentifier=ABCDE12345
+";
+        assert_eq!(parse_codesign_field(signed, "TeamIdentifier").as_deref(), Some("ABCDE12345"));
+        assert_eq!(
+            parse_codesign_field(signed, "Authority").as_deref(),
+            Some("Developer ID Application: Example Dev (ABCDE12345)")
+        );
+        let adhoc = "Signature=adhoc\nTeamIdentifier=not set\n";
+        assert_eq!(parse_codesign_field(adhoc, "TeamIdentifier").as_deref(), Some("not set"));
+        assert_eq!(parse_codesign_field(adhoc, "Authority"), None);
     }
 }

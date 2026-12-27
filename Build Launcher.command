@@ -27,11 +27,9 @@ fi
 rm -f "$err_log"
 swift "$src/Icon.swift" "$work/Hayt.iconset"
 iconutil -c icns "$work/Hayt.iconset" -o "$bundle/Resources/Hayt.icns"
-# Reflect changes to registered switches and documented flags on each build.
-LC_ALL=C grep -Eoh 'HAYT_[A-Z0-9_]+|WINEMSYNC' \
-    crates/hayt-core/src/run_config.rs \
-    apps/launcher/CommunityModel.swift \
-    profiles/*.toml docs/{tuning,macos,macos-arm64}.md hayt.example.toml |
+# Reflect only registered switches from run_config.rs (plus WINEMSYNC) on each build.
+awk -F'"' '/SettingSpec \{ key:/ { print $2 }' crates/hayt-core/src/run_config.rs |
+    { cat; echo WINEMSYNC; } |
     LC_ALL=C sort -u > "$bundle/Resources/switches.txt"
 cp "$src"/{update.sh,mirror-update.sh,mirrors.txt,release-signers.txt} "$bundle/Resources/"
 cp "$src/Info.plist" "$bundle/"

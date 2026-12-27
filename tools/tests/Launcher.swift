@@ -227,6 +227,22 @@ struct LauncherTests {
             "unexpected merged HAYT_TITLE_SET: \(gfx.environment["HAYT_TITLE_SET"] ?? "nil")"
         )
 
+        // 8. Curated Advanced optional/experimental switches all carry explanations and emit cleanly
+        precondition(advancedExperimental.count == 8, "expected 8 curated advanced switches, got \(advancedExperimental.count)")
+        for opt in advancedExperimental {
+            precondition(!opt.hint.isEmpty, "missing hint for \(opt.id)")
+        }
+        var adv = Settings(exe: exe.path, folder: temp.path)
+        adv.values["HAYT_DIRECT_TEXTURES"] = "1"
+        adv.values["HAYT_PRO_LOOK"] = "1"
+        adv.values["HAYT_IDLE_TEXTURE_MEMORY"] = "30"
+        adv.values["HAYT_SERIES_S_POOLS"] = "fit"
+        let advEnv = adv.environment
+        precondition(advEnv["HAYT_DIRECT_TEXTURES"] == "1")
+        precondition(advEnv["HAYT_PRO_LOOK"] == "1")
+        precondition(advEnv["HAYT_IDLE_TEXTURE_MEMORY"] == "30")
+        precondition(advEnv["HAYT_SERIES_S_POOLS"] == "fit")
+
         print("Launcher tests passed (ARM64-only + RunConfig JSON)")
     }
 }
