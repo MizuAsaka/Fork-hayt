@@ -92,4 +92,10 @@ mkdir -p "$work/locked"; chmod 500 "$work/locked"
 run set "$work/locked/x" >/dev/null 2>&1 && fail "set into an unwritable folder succeeded"
 [ "$(run path)" = "$folder" ] || fail "a failed set changed the folder"
 chmod 700 "$work/locked"
+# 8. Mast container saves are discovered and imported without mutating the container.
+mast_data="$HOME/Library/Application Support/Mast/Containers/abcd1234ef567890/hayt/saves"
+save "$mast_data" slot3 mast-progress 202612241200
+run prepare >/dev/null
+[ "$(cat "$folder/7952987A/saves/0009/slot3/0")" = mast-progress ] || fail "Mast container saves not imported"
+[ "$(cat "$mast_data/7952987A/saves/0009/slot3/0")" = mast-progress ] || fail "Mast container saves were modified"
 echo "saves folder: ok"

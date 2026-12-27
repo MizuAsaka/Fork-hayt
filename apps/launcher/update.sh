@@ -76,33 +76,70 @@ if [[ ! -L target && ! -L target/metal-arm64-fsr4 && -f target/metal-arm64-fsr4/
     IFS= read -r noted < target/metal-arm64-fsr4/fsr4-root || true
     [[ $noted != /* ]] || fsr=$noted
 fi
-# Rebuild the Native ARM64 Metal bridge (and optional ARM64 FSR 4 bridge) when installed and llvm-mingw is present.
-if [[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll && ! -L target/metal-arm64 &&
+# Rebuild the Native ARM64 Metal bridge (and optional ARM64 FSR 4 bridge) for Wine and/or Mast installs.
+mast_sign_id=""
+if [[ -d target/mast/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app ]]; then
+    mast_sign_id="$(codesign -dvv target/mast/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app 2>&1 | awk -F= '/^Authority=/{print $2; exit}')"
+fi
+arm64_cc=""
+for cand in "$PWD"/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang \
+            "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang"; do
+    [[ -x $cand ]] && { arm64_cc="$cand"; break; }
+done
+has_wine_bridge=0
+[[ -s target/metal-arm64/aarch64-windows/hayt_metal.dll ]] && has_wine_bridge=1
+has_mast_bridge=0
+[[ -s target/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib ]] && has_mast_bridge=1
+if [[ ( $has_wine_bridge == 1 || $has_mast_bridge == 1 ) && ! -L target/metal-arm64 &&
       ! -L target/metal-arm64/aarch64-unix && ! -L target/metal-arm64/aarch64-windows ]]; then
-    arm64_cc=""
-    for cand in "$PWD"/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang \
-                "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw/bin/arm64ec-w64-mingw32-clang"; do
-        [[ -x $cand ]] && { arm64_cc="$cand"; break; }
-    done
-    if [[ -n $arm64_cc ]]; then
+    bridge_cc="none"
+    [[ -n $arm64_cc ]] && bridge_cc="$arm64_cc"
+    if [[ $bridge_cc != none || $has_mast_bridge == 1 ]]; then
         mkdir -p "$stage/target"
-        if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-metal-bridge.sh target/metal-arm64 "$arm64_cc") >/dev/null 2>&1; then
-            mkdir -p "$backup/target/metal-arm64/aarch64-unix" "$backup/target/metal-arm64/aarch64-windows" \
-                     target/metal-arm64/aarch64-unix target/metal-arm64/aarch64-windows
-            paths+=(target/metal-arm64/gpu-family target/metal-arm64/aarch64-unix/hayt_metal.so target/metal-arm64/aarch64-windows/hayt_metal.dll)
+        if (cd "$stage" && WINE_SIGNING_IDENTITY="$mast_sign_id" HAYT_BRIDGE_ARCH=arm64 sh tools/macos/build-metal-bridge.sh target/metal-arm64 "$bridge_cc") >/dev/null 2>&1; then
+            mkdir -p "$backup/target/metal-arm64/arm64-unix" "$backup/target/metal-arm64/mast-bridges/hayt-metal" \
+                     target/metal-arm64/arm64-unix target/metal-arm64/mast-bridges/hayt-metal
+            paths+=(target/metal-arm64/gpu-family target/metal-arm64/arm64-unix/hayt_metal.dylib
+                    target/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib
+                    target/metal-arm64/mast-bridges/hayt-metal/bridge.conf)
+            if [[ $bridge_cc != none ]]; then
+                mkdir -p "$backup/target/metal-arm64/aarch64-unix" "$backup/target/metal-arm64/aarch64-windows" \
+                         target/metal-arm64/aarch64-unix target/metal-arm64/aarch64-windows
+                paths+=(target/metal-arm64/aarch64-unix/hayt_metal.so target/metal-arm64/aarch64-windows/hayt_metal.dll)
+            fi
         else
             echo "The ARM64 Metal bridge was not rebuilt. Re-run ./setup.sh from System." >&2
         fi
     fi
-    if [[ -s target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll && -d $fsr/src && -n $arm64_cc &&
+    if [[ -s target/metal-arm64/mast-bridges/hayt-native/libhayt_native_mast.dylib && ! -L target/metal-arm64/mast-bridges/hayt-native ]]; then
+        if (cd "$stage" && PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH" WINE_SIGNING_IDENTITY="$mast_sign_id" sh tools/macos/build-mast-native.sh target/metal-arm64) >/dev/null 2>&1; then
+            mkdir -p "$backup/target/metal-arm64/mast-bridges/hayt-native" target/metal-arm64/mast-bridges/hayt-native
+            paths+=(target/metal-arm64/mast-bridges/hayt-native/libhayt_native_mast.dylib
+                    target/metal-arm64/mast-bridges/hayt-native/bridge.conf)
+        else
+            echo "The native ARM64 Mast bridge was not rebuilt. Re-run tools/macos/install-mast.sh." >&2
+        fi
+    fi
+    has_fsr_wine=0
+    [[ -s target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll ]] && has_fsr_wine=1
+    has_fsr_mast=0
+    [[ -s target/metal-arm64-fsr4/mast-bridges/hayt-metal/libhayt_metal_mast.dylib ]] && has_fsr_mast=1
+    if [[ ( $has_fsr_wine == 1 || $has_fsr_mast == 1 ) && -d $fsr/src && ( -n $arm64_cc || $has_fsr_mast == 1 ) &&
           ! -L target/metal-arm64-fsr4 && ! -L target/metal-arm64-fsr4/aarch64-unix &&
           ! -L target/metal-arm64-fsr4/aarch64-windows ]]; then
         mkdir -p "$stage/target"
-        if (cd "$stage" && HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 \
-                sh tools/macos/build-metal-bridge.sh target/metal-arm64-fsr4 "$arm64_cc") >/dev/null 2>&1; then
-            mkdir -p "$backup/target/metal-arm64-fsr4/aarch64-unix" "$backup/target/metal-arm64-fsr4/aarch64-windows" \
-                     target/metal-arm64-fsr4/aarch64-unix target/metal-arm64-fsr4/aarch64-windows
-            paths+=(target/metal-arm64-fsr4/gpu-family target/metal-arm64-fsr4/aarch64-unix/hayt_metal.so target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll)
+        if (cd "$stage" && WINE_SIGNING_IDENTITY="$mast_sign_id" HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$fsr" HAYT_BUILD_FSR4=1 \
+                sh tools/macos/build-metal-bridge.sh target/metal-arm64-fsr4 "$bridge_cc") >/dev/null 2>&1; then
+            mkdir -p "$backup/target/metal-arm64-fsr4/arm64-unix" "$backup/target/metal-arm64-fsr4/mast-bridges/hayt-metal" \
+                     target/metal-arm64-fsr4/arm64-unix target/metal-arm64-fsr4/mast-bridges/hayt-metal
+            paths+=(target/metal-arm64-fsr4/gpu-family target/metal-arm64-fsr4/arm64-unix/hayt_metal.dylib
+                    target/metal-arm64-fsr4/mast-bridges/hayt-metal/libhayt_metal_mast.dylib
+                    target/metal-arm64-fsr4/mast-bridges/hayt-metal/bridge.conf)
+            if [[ $bridge_cc != none ]]; then
+                mkdir -p "$backup/target/metal-arm64-fsr4/aarch64-unix" "$backup/target/metal-arm64-fsr4/aarch64-windows" \
+                         target/metal-arm64-fsr4/aarch64-unix target/metal-arm64-fsr4/aarch64-windows
+                paths+=(target/metal-arm64-fsr4/aarch64-unix/hayt_metal.so target/metal-arm64-fsr4/aarch64-windows/hayt_metal.dll)
+            fi
         else
             echo "The ARM64 FSR 4 bridge was not rebuilt. Install FSR 4 again from System." >&2
         fi

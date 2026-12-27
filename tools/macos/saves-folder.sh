@@ -110,17 +110,23 @@ merge() {
 # The hayt data folders of every Wine prefix this checkout or the shared ARM64 cache has, the current one too.
 prefixes() {
     root=$(cd "$(dirname "$0")/../.." && pwd -P)
-    for pfx in "$root"/target/wineprefix-play "$root"/target/wineprefix-arm64-play \
-               "$root"/target/wineprefix-arm64-play-crossarch \
-               "$HOME"/Library/Caches/hayt-macos-arm64/target/wineprefix-arm64-play \
-               "$HOME"/Library/Caches/hayt-macos-arm64/target/wineprefix-arm64-play-crossarch \
-               ${WINEPREFIX:+"$WINEPREFIX"}; do
-        for data in "$pfx"/drive_c/users/*/AppData/Local/hayt/data; do
-            [ -d "$data" ] || continue
-            case "$data" in */users/Public/*) continue ;; esac
-            (cd "$data" && pwd -P)
+    {
+        for pfx in "$root"/target/wineprefix-play "$root"/target/wineprefix-arm64-play \
+                   "$root"/target/wineprefix-arm64-play-crossarch \
+                   "$HOME"/Library/Caches/hayt-macos-arm64/target/wineprefix-arm64-play \
+                   "$HOME"/Library/Caches/hayt-macos-arm64/target/wineprefix-arm64-play-crossarch \
+                   ${WINEPREFIX:+"$WINEPREFIX"}; do
+            for data in "$pfx"/drive_c/users/*/AppData/Local/hayt/data; do
+                [ -d "$data" ] || continue
+                case "$data" in */users/Public/*) continue ;; esac
+                (cd "$data" && pwd -P)
+            done
         done
-    done | awk '!seen[$0]++'
+        for mast_data in "$HOME/Library/Application Support/Mast/Containers"/*/hayt/saves; do
+            [ -d "$mast_data" ] || continue
+            (cd "$mast_data" && pwd -P)
+        done
+    } | awk '!seen[$0]++'
 }
 
 lock() {
@@ -145,7 +151,7 @@ prepare() {
     while IFS= read -r data; do
         [ -n "$data" ] && [ "$data" != "$dest" ] || continue
         grep -Fxq "$data" "$imported" && continue
-        label=$(printf '%s' "$data" | sed -E 's#.*/(wineprefix[^/]*)/drive_c/users/([^/]*)/.*#\1-\2#; s#[^A-Za-z0-9._-]#_#g')
+        label=$(printf '%s' "$data" | sed -E 's#.*/(wineprefix[^/]*)/drive_c/users/([^/]*)/.*#\1-\2#; s#.*/Mast/Containers/([A-Za-z0-9]{8})[^/]*/hayt/saves$#mast-\1#; s#[^A-Za-z0-9._-]#_#g')
         if ! merge "$data" "$label"; then
             say "could not copy the saves of $data; left them there"
             return 1

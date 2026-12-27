@@ -18,6 +18,117 @@ die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
 
 [[ ${HAYT_SETUP_ARM64_SOURCE_ONLY:-0} != 1 ]] || return 0
 
+setup_mode="${HAYT_SETUP_RUNTIME:-auto}"
+while (( $# > 0 )); do
+  case "$1" in
+    --auto) setup_mode="auto" ;;
+    --mast) setup_mode="mast" ;;
+    --wine) setup_mode="wine" ;;
+    --all) setup_mode="all" ;;
+    -h|--help)
+      print "Usage: ./setup.sh [--auto | --mast | --wine | --all]"
+      print "  --auto  (default) Use Mast if it supports external bridges or a dev signing profile is present; else zero-signing Native ARM64 Wine"
+      print "  --mast  Auto-install signed Mast Framework, bridges, runtime & CLI (~2 min)"
+      print "  --wine  Build optional Native ARM64 Wine 12 + CrossArch/FEX runtime (~20 min)"
+      print "  --all   Install Mast Framework and also build Native ARM64 Wine 12"
+      exit 0
+      ;;
+    *) die "unknown option '$1' (expected --auto, --mast, --wine, or --all)" ;;
+  esac
+  shift
+done
+
+auto_should_use_mast() {
+  [[ -x "$ROOT/target/mast/mast.framework/Versions/Current/Helpers/mast" ]] && return 0
+  local app helper ent
+  for app in "/Applications/Mast.app" "$HOME/Applications/Mast.app"; do
+    for helper in \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app" \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app" \
+      "$app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app"; do
+      [[ -d $helper ]] || continue
+      ent="$(codesign -d --entitlements :- "$helper" 2>/dev/null || true)"
+      if python3 - "$ent" <<'PY'
+import sys
+t = sys.argv[1]
+i = t.find("com.apple.security.cs.disable-library-validation")
+sys.exit(0 if i >= 0 and any("<true/>" in line for line in t[i:].splitlines()[:3]) else 1)
+PY
+      then
+        return 0
+      fi
+    done
+  done
+  local udid
+  udid="$(system_profiler SPHardwareDataType 2>/dev/null | awk '/Provisioning UDID/{print $3; exit}')"
+  python3 - "$udid" <<'PY'
+import datetime, glob, hashlib, os, plistlib, re, subprocess, sys
+udid = sys.argv[1].strip()
+try:
+    id_out = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning"], stderr=subprocess.DEVNULL, text=True)
+except Exception:
+    sys.exit(1)
+ids = []
+for line in id_out.splitlines():
+    m = re.match(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"', line)
+    if m and (m.group(2).startswith("Apple Development:") or m.group(2).startswith("Developer ID Application:")):
+        ids.append(m.group(1).upper())
+if not ids:
+    sys.exit(1)
+cands = []
+for pat in (
+    os.path.expanduser("~/.config/hayt-macos/*.provisionprofile"),
+    os.path.expanduser("~/Downloads/*.provisionprofile"),
+    os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles/*.provisionprofile"),
+    os.path.expanduser("~/Library/Developer/Xcode/UserData/Provisioning Profiles/*.provisionprofile"),
+):
+    cands.extend(glob.glob(pat))
+now = datetime.datetime.now(datetime.timezone.utc)
+for path in cands:
+    try:
+        pl = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", path], stderr=subprocess.DEVNULL))
+    except Exception:
+        continue
+    ent = pl.get("Entitlements", {})
+    if not ent.get("com.apple.developer.cross-architecture-support"):
+        continue
+    exp = pl.get("ExpirationDate")
+    if exp is not None:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=datetime.timezone.utc)
+        if exp < now:
+            continue
+    app_id = ent.get("com.apple.application-identifier", "")
+    bundle = app_id.split(".", 1)[1] if "." in app_id else app_id
+    if not bundle or "*" in bundle:
+        continue
+    devs = pl.get("ProvisionedDevices", [])
+    if udid and devs and udid not in devs:
+        continue
+    sha1s = {hashlib.sha1(c).hexdigest().upper() for c in pl.get("DeveloperCertificates", [])}
+    if any(s in sha1s for s in ids):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+if [[ $setup_mode == auto ]]; then
+  if auto_should_use_mast; then
+    say "detected Mast bridge support or Apple Developer signing profile; using Mast setup (recommended)"
+    setup_mode="mast"
+  else
+    say "using zero-signing Native ARM64 Wine setup (Mast auto-enables once upstream adds disable-library-validation or a dev profile is present)"
+    setup_mode="wine"
+  fi
+fi
+
+if [[ $setup_mode == mast ]]; then
+  exec "$ROOT/tools/macos/install-mast.sh"
+fi
+if [[ $setup_mode == all ]]; then
+  "$ROOT/tools/macos/install-mast.sh"
+fi
+
 # 1. Machine and OS checks.
 [[ $(uname -m) == arm64 ]] || die "this needs an Apple Silicon Mac (M1 or newer)"
 macos_major="${$(sw_vers -productVersion)%%.*}"

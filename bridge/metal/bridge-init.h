@@ -321,6 +321,24 @@ static void press_down(NSEvent *event, uint32_t bit, int pressure)
             (unsigned long long)n, bit, (unsigned long long)event.associatedEventsMask, capable);
 }
 
+static int hud_key_monitor_installed;
+static void fps_overlay_toggle_hotkey(void);
+static void install_hud_key_monitor_main(void)
+{
+    if (hud_key_monitor_installed) return;
+    hud_key_monitor_installed = 1;
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (event.keyCode == 101 && !event.isARepeat) { // F9
+            NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+            if (mods == 0) {
+                fps_overlay_toggle_hotkey();
+                return nil;
+            }
+        }
+        return event;
+    }];
+}
+
 static void install_mouse_monitor_main(void)
 {
     if (mouse_monitor_installed || !mouse_pad_enabled()) return;

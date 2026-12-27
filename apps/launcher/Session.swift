@@ -23,11 +23,14 @@ final class Session: ObservableObject {
         }
     }
 
+    var activeTranslator: String { settings.effectiveTranslator(root: root) }
+
     func refreshEffectiveConfig() {
         effectiveConfig = RunConfigBridge.resolve(
             root: root,
             profile: settings.selectedProfile,
-            overrides: settings.environment
+            overrides: settings.launchEnvironment(fsrInstalled: fsrInstalled),
+            hostOverride: "runtime=\(activeTranslator)"
         )
     }
 
@@ -103,19 +106,31 @@ final class Session: ObservableObject {
 
     var checks: [(String, Bool)] {
         let hasCli = RunConfigBridge.cliBinary(root: root) != nil
-        let list: [(String, Bool)] = [
+        if activeTranslator == "mast" {
+            return [
+                ("Hayt source folder", fm.fileExists(atPath: root.appendingPathComponent("setup.sh").path)),
+                ("Hayt host CLI", hasCli),
+                ("Mast Framework", mastInstalled),
+                ("Mast external bridge support", mastExternalBridgesOK),
+                ("Mast Metal & native bridges", mastBridgesInstalled),
+            ]
+        }
+        return [
             ("Hayt source folder", fm.fileExists(atPath: root.appendingPathComponent("setup.sh").path)),
             ("Hayt host CLI", hasCli),
             ("Native ARM64 Wine", arm64Installed),
             ("ARM64 Metal bridge", fm.fileExists(atPath: root.appendingPathComponent("target/metal-arm64/aarch64-unix/hayt_metal.so").path)),
         ]
-        return list
     }
 
+    var mastInstalled: Bool { Settings.mastInstalled(root: root) }
+    var mastExternalBridgesOK: Bool { Settings.mastSupportsExternalBridges(root: root) }
+    var mastBridgesInstalled: Bool { Settings.mastBridgesInstalled(root: root) }
+    var mastReady: Bool { Settings.mastReady(root: root) }
     var arm64Installed: Bool { Settings.arm64Installed(root: root) }
     var arm64CrossArch: Bool { Settings.arm64CrossArchInstalled(root: root) }
 
-    var needsSetup: Bool { !arm64Installed || checks.contains { !$0.1 } }
+    var needsSetup: Bool { checks.contains { !$0.1 } }
 
     func choose(_ kind: String) {
         let panel = NSOpenPanel()
@@ -167,6 +182,12 @@ final class Session: ObservableObject {
     func setup() {
         guard !running else { return }
         run(Settings.setupProcess(root: root, dmg: dmg), setup: true)
+    }
+
+    /// Automatic Mast Framework + bridge + runtime installer (System page).
+    func installMast() {
+        guard !running else { return }
+        run(Settings.mastSetupProcess(root: root), setup: true)
     }
 
     var fsrInstalled: Bool { Settings.fsrInstalled(root: root) }

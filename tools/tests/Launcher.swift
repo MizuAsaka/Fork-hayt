@@ -63,12 +63,16 @@ struct LauncherTests {
         bad.exe = inside.path
         precondition(bad.problem(root: repo)?.contains("outside the Hayt folder") == true)
 
-        // 3. ARM64-only runtime selection & declarative profile routing
+        // 3. ARM64/Mast runtime selection & declarative profile routing
         precondition(settings.wineArm64, "Hayt is ARM64-only")
-        precondition(settings.arm64Translator == "crossarch")
+        precondition(settings.arm64Translator == "mast")
         precondition(settings.selectedProfile == "default")
         precondition(settings.arguments == ["hayt", "run", "--profile", "default", exe.path])
         precondition(settings.environment["HAYT_WINE_ARM64"] == "1")
+        precondition(settings.environment["HAYT_ARM64_TRANSLATOR"] == "mast")
+
+        settings.values[wineRuntime.id] = "arm64-crossarch"
+        precondition(settings.arm64Translator == "crossarch")
         precondition(settings.environment["HAYT_ARM64_TRANSLATOR"] == "crossarch")
 
         settings.values[runProfile.id] = "seriesx-1440p-rt"
@@ -83,12 +87,30 @@ struct LauncherTests {
         precondition(settings.environment["HAYT_ARM64_TRANSLATOR"] == "mast")
         settings.values[wineRuntime.id] = "arm64-fex"
 
-        // 4. Process invocation targets native `hayt` CLI binary
+        // 3b. HAYT_RAYS emitted (never bare RAYS), FSR4 omitted when not installed, Series X profile enables 1440p/4K
+        settings.values["RAYS"] = "1"
+        let raysEnv = settings.environment
+        precondition(raysEnv["HAYT_RAYS"] == "1" && raysEnv["RAYS"] == nil, "expected HAYT_RAYS=1 without bare RAYS")
+        precondition(raysEnv["HAYT_RAYS_PLUS"] == "1" && raysEnv["RAYS_PLUS"] == nil, "expected HAYT_RAYS_PLUS=1 without bare RAYS_PLUS")
+        let noFsrEnv = settings.launchEnvironment(fsrInstalled: false)
+        precondition(noFsrEnv["HAYT_FSR4"] == nil && noFsrEnv["HAYT_FSR4_MODE"] == nil, "FSR4 must be omitted when not installed")
+        precondition(settings.supportsOutput("2560x1440"), "seriesx-1440p-rt must unlock 1440p even when console is unset")
+        precondition(settings.supportsOutput("3840x2160"), "seriesx-1440p-rt must unlock 4K even when console is unset")
+        var defaultProf = Settings(exe: exe.path, folder: temp.path)
+        precondition(!defaultProf.supportsOutput("2560x1440"), "default Series S profile must disable 1440p")
+        defaultProf.values["HAYT_CONSOLE"] = "series-x"
+        precondition(defaultProf.supportsOutput("2560x1440"), "explicit series-x console must unlock 1440p")
+
+        // 4. Process invocation targets native `hayt` CLI binary (`run` vs `prewarm`)
         let proc = settings.process(root: repo)
         precondition(proc.executableURL?.path == stubCli.path)
         precondition(proc.arguments == ["run", "--profile", "seriesx-1440p-rt", exe.path])
         precondition(proc.environment?["HAYT_REPO_ROOT"] == repo.path)
         precondition(proc.environment?["HAYT_GPU"] == "metal")
+        let preProc = settings.process(root: repo, prewarmMode: "pipelines")
+        precondition(preProc.arguments == ["prewarm", "--profile", "seriesx-1440p-rt", "--mode", "pipelines", exe.path])
+        let recProc = settings.process(root: repo, prepareRecent: true)
+        precondition(recProc.arguments == ["prewarm", "--profile", "seriesx-1440p-rt", "--mode", "recent", exe.path])
 
         // 5. ARM64 Wine + CrossArchitecture + bridge install detection
         let arm64Cache = temp.appendingPathComponent("arm64-cache")
@@ -118,6 +140,42 @@ struct LauncherTests {
             try Data().write(to: f)
         }
         precondition(Settings.arm64CrossArchInstalled(root: repo, cache: arm64Cache))
+
+        // 5b. Mast bridge readiness detection (freshness checked without Wine DLL)
+        precondition(!Settings.mastBridgesInstalled(root: repo))
+        for rel in [
+            "target/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib",
+            "target/metal-arm64/mast-bridges/hayt-metal/bridge.conf",
+            "target/metal-arm64/mast-bridges/hayt-native/libhayt_native_mast.dylib",
+            "target/metal-arm64/mast-bridges/hayt-native/bridge.conf",
+        ] {
+            let f = repo.appendingPathComponent(rel)
+            try fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: f)
+        }
+        precondition(Settings.mastBridgesInstalled(root: repo))
+
+        // 5c. Local target/mast enables external bridge support, and Mast-only FSR 4 bridge satisfies fsrInstalled
+        precondition(!Settings.mastSupportsExternalBridges(root: repo))
+        let fakeMastHelper = repo.appendingPathComponent("target/mast/mast.framework/Versions/Current/Helpers/mast")
+        try fm.createDirectory(at: fakeMastHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\n".write(to: fakeMastHelper, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeMastHelper.path)
+        precondition(Settings.mastSupportsExternalBridges(root: repo))
+        precondition(Settings.mastReady(root: repo))
+
+        let fakeFsrRuntime = temp.appendingPathComponent("fsr4-rt")
+        try fm.createDirectory(at: fakeFsrRuntime.appendingPathComponent("build/fsr412_native_1080"), withIntermediateDirectories: true)
+        precondition(!Settings.fsrInstalled(root: repo, runtime: fakeFsrRuntime))
+        for rel in [
+            "target/metal-arm64-fsr4/mast-bridges/hayt-metal/libhayt_metal_mast.dylib",
+            "target/metal-arm64-fsr4/mast-bridges/hayt-metal/bridge.conf",
+        ] {
+            let f = repo.appendingPathComponent(rel)
+            try fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: f)
+        }
+        precondition(Settings.fsrInstalled(root: repo, runtime: fakeFsrRuntime), "Mast-only FSR 4 bridge must satisfy fsrInstalled")
 
         // 6. Live RunConfigBridge JSON decode against real workspace profiles & hayt CLI
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)

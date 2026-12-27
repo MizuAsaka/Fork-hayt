@@ -17,7 +17,7 @@ struct Option: Identifiable {
         case "HAYT_PREWARM": "Automatic (default)"
         case "HAYT_KEYMAP": "PC (default)"
         case "HAYT_KEYS": "On (default)"
-        case "HAYT_WINE_RUNTIME": "Apple CrossArch (default)"
+        case "HAYT_WINE_RUNTIME": "Mast Framework (default)"
         case "HAYT_PROFILE": "Default (Series S 1080p)"
         default: "Default"
         }
@@ -128,8 +128,8 @@ let inputOptions = [
     Option("PAD_RUMBLE", "Wine controller vibration", "1:On|0:Off", "Xbox and other Wine controllers. For native feedback, choose Configure next to DualSense.")
 ]
 let wineRuntime = Option("WINE_RUNTIME", "Runtime / translator",
-    "arm64-crossarch:Apple CrossArch (default)|arm64-fex:FEX-darwin|arm64-mast:Mast Framework (experimental)",
-    "Hayt runs on Native ARM64 Wine 12 + ARM64EC (CrossArch default, FEX optional) or experimental Mast Framework.")
+    "arm64-mast:Mast Framework (recommended)|arm64-crossarch:Apple CrossArch|arm64-fex:FEX-darwin",
+    "Hayt recommends Mast Framework (auto-installed, no signing needed). Native ARM64 Wine 12 (CrossArch or FEX) is optional.")
 let memoryOptions = [
     wineRuntime,
     Option("METAL_TEX_MIP_DROP", "Texture levels to skip", "0|1|2|3", "Higher values save memory and soften textures."),
@@ -413,8 +413,15 @@ struct Settings: Codable {
         }
     }
 
+    var isSeriesXConsole: Bool {
+        if values["HAYT_CONSOLE"] == "series-x" { return true }
+        if values["HAYT_CONSOLE"] == "series-s" { return false }
+        let p = selectedProfile.lowercased()
+        return p.contains("seriesx") || p.contains("series-x")
+    }
+
     func supportsOutput(_ size: String) -> Bool {
-        values["HAYT_CONSOLE"] == "series-x" || !["2304x1440", "2560x1440", "3840x2160"].contains(size)
+        isSeriesXConsole || !["2304x1440", "2560x1440", "3840x2160"].contains(size)
     }
 
     var hardwareRays: Bool { values["RAYS"] == "1" }
@@ -459,9 +466,10 @@ struct Settings: Codable {
 
     var arm64Translator: String? {
         switch values[wineRuntime.id] {
+        case "arm64-crossarch": return "crossarch"
         case "arm64-fex": return "fex"
         case "arm64-mast": return "mast"
-        default: return "crossarch"
+        default: return "mast"
         }
     }
 
@@ -480,14 +488,19 @@ struct Settings: Codable {
     }
 
     func runtimeHint(arm64Installed: Bool, crossArch: Bool, mastInstalled: Bool = false) -> String {
-        let mastNote = mastInstalled ? " Mast Framework is detected." : ""
+        if mastInstalled && arm64Installed {
+            return "Mast Framework is ready (recommended). Native ARM64 Wine 12 is also installed."
+        }
+        if mastInstalled {
+            return "Mast Framework is ready. No Apple Developer account or Wine loader signing required."
+        }
         if arm64Installed && crossArch {
-            return "Native ARM64 Wine 12 is installed with Apple CrossArchitecture.framework and FEX-darwin." + mastNote
+            return "Native ARM64 Wine 12 is installed with Apple CrossArchitecture.framework and FEX-darwin. Install Mast Framework on System to switch."
         }
         if arm64Installed {
-            return "Native ARM64 Wine 12 is installed with FEX-darwin. Add CrossArchitecture.framework via System → Setup to use CrossArch." + mastNote
+            return "Native ARM64 Wine 12 is installed with FEX-darwin. Install Mast Framework (recommended) or CrossArch on System."
         }
-        return "Run ./setup.sh (or System → Setup) to install Native ARM64 Wine 12 + ARM64EC." + mastNote
+        return "Run ./setup.sh (or System → Setup) to install Mast Framework automatically."
     }
 
     /// Whether the GPU runs FSR 4 on the port's tensor kernels (Apple GPU family 10, M5). M1 to M4 run its slower
@@ -607,16 +620,34 @@ struct Settings: Codable {
             result["HAYT_ONE_PAD"] = "0"
         }
         result["HAYT_GPU"] = "metal"
+        if let rawRays = result.removeValue(forKey: "RAYS") {
+            result["HAYT_RAYS"] = rawRays
+        }
+        result.removeValue(forKey: "RAYS_PLUS")
         if hardwareRays {
-            result["RAYS_PLUS"] = "1"
+            result["HAYT_RAYS_PLUS"] = "1"
             for key in ignoredOverrides { result.removeValue(forKey: key) }
         }
         // Hybrid needs a shader folder of the player's own. Without one the game would not start, so a saved
         // Hybrid choice runs as hardware rays.
         if values["RAYS"] == "hybrid", (result["HAYT_SHADERS_DIR"] ?? "").isEmpty,
            (result["HAYT_SHADER_REPLACE_DIR"] ?? "").isEmpty {
-            result["RAYS"] = "1"
-            result.removeValue(forKey: "RAYS_PLUS")
+            result["HAYT_RAYS"] = "1"
+            result.removeValue(forKey: "HAYT_RAYS_PLUS")
+        }
+        return result
+    }
+
+    /// Environment passed to `hayt run` / `hayt config`: omits `HAYT_FSR4*` when FSR 4 is not installed
+    /// so `hayt_core::run_config` stays cleanly on MetalFX temporal without bypassing its safety fallback.
+    func launchEnvironment(fsrInstalled: Bool) -> [String: String] {
+        var result = environment
+        if !fsrInstalled && fsrMode != nil {
+            result.removeValue(forKey: "HAYT_FSR4")
+            result.removeValue(forKey: "HAYT_FSR4_MODE")
+            if values[upscaler.id] == nil {
+                result.removeValue(forKey: upscaler.id)
+            }
         }
         return result
     }
@@ -716,16 +747,19 @@ struct Settings: Codable {
         let p = Process()
         p.currentDirectoryURL = root
         p.executableURL = RunConfigBridge.cliBinary(root: root) ?? root.appendingPathComponent("target/release/hayt")
-        p.arguments = Array(arguments.dropFirst())
+        if let mode = prewarmMode {
+            p.arguments = ["prewarm", "--profile", selectedProfile, "--mode", mode, exe]
+        } else if prepareRecent {
+            p.arguments = ["prewarm", "--profile", selectedProfile, "--mode", "recent", exe]
+        } else {
+            p.arguments = Array(arguments.dropFirst())
+        }
         var base = Self.baseEnvironment
         for key in ignoredOverrides { base.removeValue(forKey: key) }
-        var launch = base.merging(environment) { _, new in new }
+        let launchEnv = launchEnvironment(fsrInstalled: Self.fsrInstalled(root: root))
+        var launch = base.merging(launchEnv) { _, new in new }
+        launch["HAYT_ARM64_TRANSLATOR"] = effectiveTranslator(root: root)
         launch["HAYT_REPO_ROOT"] = root.path
-        if let mode = prewarmMode {
-            launch["HAYT_PREWARM"] = mode
-        } else if prepareRecent {
-            launch["HAYT_PREWARM"] = "recent"
-        }
         p.environment = launch
         return p
     }
@@ -750,19 +784,24 @@ struct Settings: Codable {
             : URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/fsr4-native-macos")
     }
 
-    /// Whether the optional ARM64 FSR 4 upscaler is ready: its bridge in the checkout and its runtime folder.
+    /// Whether the optional ARM64 FSR 4 upscaler is ready: its Wine OR Mast bridge in the checkout and its runtime folder.
     static func fsrInstalled(root: URL, runtime: URL? = nil) -> Bool {
         let fm = FileManager.default
         let runtime = runtime ?? fsrRuntime(root: root)
         let dir = "target/metal-arm64-fsr4"
-        let win = "aarch64-windows"
-        let unix = "aarch64-unix"
         // A bridge older than its sources is rebuilt by `hayt run`, so it does not count as installed.
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
-        guard let dll = modified(root.appendingPathComponent("\(dir)/\(win)/hayt_metal.dll")),
-              let so = modified(root.appendingPathComponent("\(dir)/\(unix)/hayt_metal.so")),
-              fm.fileExists(atPath: runtime.appendingPathComponent("build/fsr412_native_1080").path) else { return false }
-        let built = min(dll, so)
+        guard fm.fileExists(atPath: runtime.appendingPathComponent("build/fsr412_native_1080").path) else { return false }
+        let built: Date
+        if let dll = modified(root.appendingPathComponent("\(dir)/aarch64-windows/hayt_metal.dll")),
+           let so = modified(root.appendingPathComponent("\(dir)/aarch64-unix/hayt_metal.so")) {
+            built = min(dll, so)
+        } else if let mastDylib = modified(root.appendingPathComponent("\(dir)/mast-bridges/hayt-metal/libhayt_metal_mast.dylib")),
+                  let mastConf = modified(root.appendingPathComponent("\(dir)/mast-bridges/hayt-metal/bridge.conf")) {
+            built = min(mastDylib, mastConf)
+        } else {
+            return false
+        }
         for source in ["tools/macos/build-metal-bridge.sh", "bridge/fsr4/build.sh",
                        "bridge/fsr4/simd_kernels.metal", "bridge/fsr4/simd_epilogue.h",
                        "bridge/fsr4/simd_kernels.py", "tools/metal/fg-projection/projected.h"] {
@@ -801,6 +840,17 @@ struct Settings: Codable {
         var env = baseEnvironment
         env["HAYT_SKIP_LAUNCHER_BUILD"] = "1"
         if let dmg { env["GPTK_DMG"] = dmg.path }
+        p.environment = env
+        return p
+    }
+
+    static func mastSetupProcess(root: URL) -> Process {
+        let p = Process()
+        p.currentDirectoryURL = root
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = [root.appendingPathComponent("tools/macos/install-mast.sh").path]
+        var env = baseEnvironment
+        env["HAYT_SKIP_LAUNCHER_BUILD"] = "1"
         p.environment = env
         return p
     }
@@ -869,6 +919,144 @@ struct Settings: Codable {
         return candidates.contains { fm.isExecutableFile(atPath: $0) }
     }
 
+    /// Whether Hayt's Mast Metal & native ARM64 MBI bridges exist and are up to date.
+    static func mastBridgesInstalled(root: URL) -> Bool {
+        let fm = FileManager.default
+        func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
+        guard let metalDylib = modified(root.appendingPathComponent("target/metal-arm64/mast-bridges/hayt-metal/libhayt_metal_mast.dylib")),
+              let metalConf = modified(root.appendingPathComponent("target/metal-arm64/mast-bridges/hayt-metal/bridge.conf")),
+              let nativeDylib = modified(root.appendingPathComponent("target/metal-arm64/mast-bridges/hayt-native/libhayt_native_mast.dylib")),
+              let nativeConf = modified(root.appendingPathComponent("target/metal-arm64/mast-bridges/hayt-native/bridge.conf")) else {
+            return false
+        }
+        let metalBuilt = min(metalDylib, metalConf)
+        let nativeBuilt = min(nativeDylib, nativeConf)
+        for source in ["tools/macos/build-metal-bridge.sh", "bridge/metal/bridge.m",
+                       "tools/metal/fg-projection/projected.h"] {
+            if let changed = modified(root.appendingPathComponent(source)), changed > metalBuilt { return false }
+        }
+        let bridgeDir = root.appendingPathComponent("bridge/metal")
+        for file in (try? fm.contentsOfDirectory(atPath: bridgeDir.path)) ?? [] where file.hasSuffix(".h") {
+            if let changed = modified(bridgeDir.appendingPathComponent(file)), changed > metalBuilt { return false }
+        }
+        for source in ["tools/macos/build-mast-native.sh", "crates/hayt-mast-bridge/Cargo.toml"] {
+            if let changed = modified(root.appendingPathComponent(source)), changed > nativeBuilt { return false }
+        }
+        let nativeSrcDir = root.appendingPathComponent("crates/hayt-mast-bridge/src")
+        for file in (try? fm.contentsOfDirectory(atPath: nativeSrcDir.path)) ?? [] where file.hasSuffix(".rs") {
+            if let changed = modified(nativeSrcDir.appendingPathComponent(file)), changed > nativeBuilt { return false }
+        }
+        return true
+    }
+
+    /// Whether Mast's host helper allows loading third-party bridges (either a locally signed
+    /// `target/mast/mast.framework` or upstream `com.apple.security.cs.disable-library-validation`).
+    static func mastSupportsExternalBridges(root: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.isExecutableFile(atPath: root.appendingPathComponent("target/mast/mast.framework/Versions/Current/Helpers/mast").path)
+            || fm.isExecutableFile(atPath: root.appendingPathComponent("target/mast/mast.framework/Helpers/mast").path) {
+            return true
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        let helperCandidates = [
+            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
+            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app",
+            "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app",
+            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
+            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm.app",
+            home + "/Applications/Mast.app/Contents/Frameworks/mast.framework/Versions/Current/Helpers/mast-host.app",
+            "/Library/Frameworks/mast.framework/Versions/Current/Helpers/mast-host-arm-game.app",
+        ]
+        guard let helper = helperCandidates.first(where: { fm.fileExists(atPath: $0) }) else { return false }
+        let p = Process()
+        let out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        p.arguments = ["-d", "--entitlements", ":-", helper]
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        guard let range = text.range(of: "com.apple.security.cs.disable-library-validation") else { return false }
+        return text[range.lowerBound...].split(separator: "\n").prefix(3).contains { $0.contains("<true/>") }
+    }
+
+    /// Whether this Mac has a valid Keychain signing cert matched to a non-expired
+    /// `com.apple.developer.cross-architecture-support` provisioning profile.
+    static func hasLocalCrossArchSigning() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = ["-c", """
+import datetime, glob, hashlib, os, plistlib, re, subprocess, sys
+try:
+    id_out = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning"], stderr=subprocess.DEVNULL, text=True)
+except Exception:
+    sys.exit(1)
+ids = []
+for line in id_out.splitlines():
+    m = re.match(r'^\\s*\\d+\\)\\s+([0-9A-Fa-f]{40})\\s+"([^"]+)"', line)
+    if m and (m.group(2).startswith("Apple Development:") or m.group(2).startswith("Developer ID Application:")):
+        ids.append(m.group(1).upper())
+if not ids:
+    sys.exit(1)
+cands = []
+for pat in (
+    os.path.expanduser("~/.config/hayt-macos/*.provisionprofile"),
+    os.path.expanduser("~/Downloads/*.provisionprofile"),
+    os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles/*.provisionprofile"),
+    os.path.expanduser("~/Library/Developer/Xcode/UserData/Provisioning Profiles/*.provisionprofile"),
+):
+    cands.extend(glob.glob(pat))
+now = datetime.datetime.now(datetime.timezone.utc)
+for path in cands:
+    try:
+        pl = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", path], stderr=subprocess.DEVNULL))
+    except Exception:
+        continue
+    ent = pl.get("Entitlements", {})
+    if not ent.get("com.apple.developer.cross-architecture-support"):
+        continue
+    exp = pl.get("ExpirationDate")
+    if exp is not None:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=datetime.timezone.utc)
+        if exp < now:
+            continue
+    app_id = ent.get("com.apple.application-identifier", "")
+    bundle = app_id.split(".", 1)[1] if "." in app_id else app_id
+    if not bundle or "*" in bundle:
+        continue
+    sha1s = {hashlib.sha1(c).hexdigest().upper() for c in pl.get("DeveloperCertificates", [])}
+    if any(s in sha1s for s in ids):
+        sys.exit(0)
+sys.exit(1)
+"""]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    static func preferredDefaultTranslator(root: URL) -> String {
+        (mastSupportsExternalBridges(root: root) || hasLocalCrossArchSigning()) ? "mast" : "crossarch"
+    }
+
+    func effectiveTranslator(root: URL) -> String {
+        switch values[wineRuntime.id] {
+        case "arm64-mast": return "mast"
+        case "arm64-crossarch": return "crossarch"
+        case "arm64-fex": return "fex"
+        default: return Self.preferredDefaultTranslator(root: root)
+        }
+    }
+
+    /// Whether Mast Framework and both of Hayt's Mast bridges are installed and ready.
+    static func mastReady(root: URL) -> Bool {
+        mastInstalled(root: root) && mastSupportsExternalBridges(root: root) && mastBridgesInstalled(root: root)
+    }
+
     /// Whether Apple CrossArchitecture.framework is staged into the installed Native ARM64 Wine prefix.
     static func arm64CrossArchInstalled(root: URL, cache: URL = arm64Cache) -> Bool {
         let fm = FileManager.default
@@ -878,12 +1066,12 @@ struct Settings: Codable {
             && fm.fileExists(atPath: dir.appendingPathComponent("lib/wine/aarch64-windows/libcrossarchitecture.dll").path)
     }
 
-    /// Native ARM64 Wine setup (System page): runs ./setup.sh.
+    /// Native ARM64 Wine setup (System page): runs ./setup.sh --wine.
     static func arm64SetupProcess(root: URL, dmg: URL?, signedLoader: URL?, profile: URL?) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = [root.appendingPathComponent("setup.sh").path]
+        p.arguments = [root.appendingPathComponent("setup.sh").path, "--wine"]
         var env = baseEnvironment
         for key in ["GPTK_DMG", "WINE_SIGNED_LOADER", "WINE_PROVISIONING_PROFILE"] { env.removeValue(forKey: key) }
         if let dmg { env["GPTK_DMG"] = dmg.path }

@@ -1,60 +1,51 @@
-# Running Hayt on Mast Framework (Experimental)
+# Running Hayt on Mast Framework
 
-Hayt includes experimental support for running its guest runtime (`hayt-rt.exe`, built as `x86_64-pc-windows-gnullvm`) under an externally installed **Mast Framework** (`mast.framework`) on Apple Silicon Macs running macOS 27+, bypassing Wine, `wineserver`, Rosetta 2, CrossArchitecture.framework, and FEX.
+Hayt supports running its guest runtime (`hayt-rt.exe`, built as `x86_64-pc-windows-gnullvm`) under an externally installed **Mast Framework** (`mast.framework`) on Apple Silicon Macs running macOS 27+, bypassing Wine, `wineserver`, Rosetta 2, CrossArchitecture.framework, and FEX.
 
-> **Status:** Experimental development branch (`feat/mast-runtime`). ARM64 Wine 12 + ARM64EC (`crossarch` / `fex`) remains the default runtime.
+> **Status:** `feat/mast-runtime` Stage 2.18 reaches parity with Native ARM64 Wine + CrossArchitecture.framework using both the dual-entry Metal bridge (`hayt_metal_mast.dll`) and the native ARM64 MBI helper bridge (`hayt_native_mast.dll` from `crates/hayt-mast-bridge`).
 
 ## Architecture & Clean-Room Licensing
 
-- **External runtime:** Mast Framework is AGPL-3.0-only and is never vendored or linked into Hayt. Users install it separately.
-- **Clean-room ABI boundary:** `bridge/metal/mast-abi.h` declares only minimal GPL-3.0-or-later C ABI structs matching Mast's public MBI ABI v1 layout (`mbi_bridge_entry`).
-- **Dual-entry Metal bridge:** `tools/macos/build-metal-bridge.sh` builds a single native `arm64` library exporting both Wine's `__wine_unix_call_funcs` and Mast's `mbi_bridge_entry` (`hayt_metal_mast.dll` → `hayt_metal_call`), packaged under `<bridge_dir>/mast-bridges/hayt-metal/`.
-- **In-process native calls:** When running under Mast (`HAYT_MAST=1`), `hayt-metal-bridge` invokes `hayt_metal_call(code, args)` directly on the same thread instead of going through `ntdll!__wine_unix_call`.
-- **Environment forwarding:** `hayt run --runtime mast` forwards guest `HAYT_*` settings via Mast's `--env KEY=VAL` flags (before `hayt-rt.exe`), while passing `MAST_BRIDGE_FOLDER` and `HAYT_METAL_CACHE` in the host process environment so native bridges see them via `getenv()`.
-- **Direct-AIR 2.7:** Shaders continue to compile directly from SSA IR to Apple AIR 2.7 (`MTLB` v2.8) with no MSC or GPTK dependency.
+- **External runtime:** Mast Framework is `AGPL-3.0-only` and is never vendored or redistributed inside Hayt. Users install upstream Mast separately (or via `tools/macos/install-mast.sh`, which verifies `TeamIdentifier=TQK8H7V7RP` and SHA-256 on direct DMG fallback).
+- **Clean-room ABI boundary:** `bridge/metal/mast-abi.h` declares only minimal `GPL-3.0-or-later` C ABI structs matching Mast's public MBI ABI v1 layout (`mbi_bridge_entry`).
+- **Dual-entry Metal bridge:** `tools/macos/build-metal-bridge.sh` builds a native `arm64` library exporting both Wine's `__wine_unix_call_funcs` and Mast's `mbi_bridge_entry` (`hayt_metal_mast.dll` → `hayt_metal_call`), packaged under `<bridge_dir>/mast-bridges/hayt-metal/`.
+- **Native ARM64 helper bridge:** `tools/macos/build-mast-native.sh` builds `crates/hayt-mast-bridge` (`libhayt_native_mast.dylib`), accelerating hot pure-Rust operations (zlib inflate, BCPack decode, hashing, texture walks, DSP convolution, XMA decode) directly in shared guest memory.
+- **In-process native calls:** When running under Mast (`HAYT_MAST=1`), `hayt-metal-bridge` calls `hayt_metal_call(code, args)` directly on the same thread instead of going through `ntdll!__wine_unix_call`.
+- **Direct-AIR 2.7:** Shaders compile directly from SSA IR to Apple AIR 2.7 (`MTLB` v2.8) with no MSC or GPTK dependency.
+- **Modern Retina HUD (`F9`):** The in-game FPS / frame time / CPU / RAM / HEAT overlay renders crisp 1:1 Retina CoreText typography with a subtle `F9 Hide` hint and can be toggled live with `F9` or from the `F10` menu.
 
-## Prerequisites
+## Signing & Automatic Detection
 
-1. **Install Mast Framework** (signed prebuilt binary):
-   ```sh
-   brew install --cask metalsharp/tap/mast
-   ```
-   Or point Hayt at a custom checkout/bundle with `HAYT_MAST_DIR=/path/to/mast.framework`.
+Official Mast `1.0.1` helpers (`mast-host-arm-game.app`) are signed with Hardened Runtime without `com.apple.security.cs.disable-library-validation`, so stock `Mast.app` currently rejects third-party bridge dylibs signed ad-hoc or with a different Team ID.
 
-2. **Add the x86-64 Windows Rust target** (Mast does not run mixed ARM64EC binaries):
-   ```sh
-   rustup target add x86_64-pc-windows-gnullvm
-   ```
+Hayt handles this automatically with zero manual configuration:
 
-3. **Verify detection:**
-   ```sh
-   cargo run -p hayt-cli -- doctor
-   ```
+- **`setup.sh` (default `--auto`):** Chooses Mast automatically if `target/mast/mast.framework` exists, if installed `Mast.app` already includes `com.apple.security.cs.disable-library-validation`, or if a local paid Apple Developer cert plus `com.apple.developer.cross-architecture-support` provisioning profile is found. Otherwise it runs the zero-signing Native ARM64 Wine setup.
+- **Zero future update needed:** The moment upstream Mast adds `com.apple.security.cs.disable-library-validation`, `setup.sh`, `hayt-core::run_config`, `hayt doctor`, and `Hayt.app` detect it automatically and make stock `Mast.app` the default runtime with zero signing required.
+- **Manual installer:** Run `./tools/macos/install-mast.sh` directly to install/verify `Mast.app`, install minimal Homebrew dependencies (`rustup`, `llvm`, `lld`, `mingw-w64`), build the Mast bridges (no `llvm-mingw` required), build `x86_64` `hayt-rt.exe`, and compile `hayt`.
 
-## Launch
+## Verify & Launch
 
 ```sh
+# Check runtime, signing entitlement, and bridge status
+./target/release/hayt doctor
+
 # Dry run (prints resolved manifest, drive mapping, and Mast bridge layout)
-cargo run -p hayt-cli -- run --runtime mast --dry-run /path/to/title.exe
+./target/release/hayt run --runtime mast --dry-run /path/to/title.exe
 
 # Live launch
-cargo run -p hayt-cli -- run --runtime mast --profile seriesx-1440p-rt /path/to/title.exe
+./target/release/hayt run --runtime mast --profile seriesx-1440p-rt /path/to/title.exe
 ```
 
-## Drive Layout & Paths
+## Drive Layout, Saves & Cache Alignment
 
 Mast maps drives differently than Wine (there is no `Z:` drive):
 
-| Drive | Contents |
+| Drive / Path | Contents |
 |---|---|
-| `E:` | Game folder passed via `mast run --in <game_dir>`; guest exe launched as `E:\<exe_name>` |
-| `C:\hayt\saves` | Persistent saves and `controls.ini` inside the Mast container |
-| `C:\hayt\cache` | Shader translation cache inside the Mast container |
-| `HAYT_METAL_CACHE` | Optional POSIX path override passed to the native Metal bridge for archive/pipeline caching |
+| `E:` | Game folder passed via `mast run --in <game_dir>`; guest exe launched as `E:\<exe_name>` (or relative path if `HAYT_GAME_DIR` points to an ancestor directory) |
+| `C:\hayt\saves` | Persistent saves and `controls.ini` inside the Mast container (automatically imported by `tools/macos/saves-folder.sh`) |
+| `C:\hayt\cache` | Shader translation cache inside the Mast container (aligned with `hayt prewarm` when the Mast container exists) |
+| `HAYT_METAL_CACHE` | Host POSIX cache directory shared by `hayt prewarm` and `hayt run --runtime mast` (defaults to `$XDG_CACHE_HOME/hayt/cache` or `~/.cache/hayt/cache`) |
 
-## Known Caveats to Test
-
-- Multi-view `MapViewOfFile3` physical-page aliasing (`xmem`) across placeholder ranges.
-- Static TLS slot-0 redirection inside Mast's PE/TEB loader.
-- Audio pacing accuracy (Mast's audio engine period vs Hayt's 187.5 Hz / 5.33 ms mixer pacing).
-- Fast-driving 1% lows and frame pacing vs ARM64 Wine 12 + CrossArchitecture.framework.
+POSIX paths in `HAYT_TITLE_PROFILE`, `HAYT_SHADERS_DIR`, or `HAYT_SHADER_REPLACE_DIR` are automatically rewritten to `E:\...` when inside the game folder (`HAYT_TITLE_PROFILE` outside the game folder is staged to `C:\hayt\title-profile.toml`).

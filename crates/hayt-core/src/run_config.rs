@@ -162,9 +162,16 @@ impl HostCaps {
         let runtime = match std::env::var("HAYT_ARM64_TRANSLATOR").as_deref() {
             Ok("fex" | "arm64-fex") => WineRuntime::Arm64Fex,
             Ok("mast" | "arm64-mast") => WineRuntime::Arm64Mast,
-            _ => WineRuntime::Arm64CrossArch,
+            Ok("crossarch" | "arm64-crossarch" | "arm64") => WineRuntime::Arm64CrossArch,
+            _ => {
+                if detect_mast_usable(repo_root) {
+                    WineRuntime::Arm64Mast
+                } else {
+                    WineRuntime::Arm64CrossArch
+                }
+            }
         };
-        let fsr4_installed = detect_fsr4_installed();
+        let fsr4_installed = detect_fsr4_installed_in(repo_root);
         Self {
             gpu_family,
             ram_gb,
@@ -298,13 +305,83 @@ fn detect_macos_major() -> Option<u32> {
     ver.split('.').next()?.parse().ok()
 }
 
-fn detect_fsr4_installed() -> bool {
-    if let Ok(root) = std::env::var("HAYT_FSR4_ROOT") {
-        return Path::new(&root).is_dir();
+fn mast_framework_allows_external_bridges(fw: &Path) -> bool {
+    let helpers = [
+        "Versions/Current/Helpers/mast-host-arm-game.app",
+        "Versions/Current/Helpers/mast-host-arm.app",
+        "Versions/Current/Helpers/mast-host-game.app",
+        "Versions/Current/Helpers/mast-host.app",
+        "Helpers/mast-host-arm-game.app",
+        "Helpers/mast-host-arm.app",
+        "Helpers/mast-host-game.app",
+        "Helpers/mast-host.app",
+    ];
+    let Some(app) = helpers.into_iter().map(|r| fw.join(r)).find(|p| p.is_dir()) else {
+        return false;
+    };
+    let Ok(out) = std::process::Command::new("codesign")
+        .args(["-d", "--entitlements", ":-"])
+        .arg(&app)
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    if let Some(pos) = text.find("com.apple.security.cs.disable-library-validation") {
+        let tail = &text[pos..];
+        return tail.lines().take(3).any(|l| l.contains("<true/>"));
+    }
+    false
+}
+
+fn detect_mast_usable(repo_root: &Path) -> bool {
+    let has_helper = |fw: &Path| {
+        fw.join("Versions/Current/Helpers/mast").is_file() || fw.join("Helpers/mast").is_file()
+    };
+    let local_fw = repo_root.join("target/mast/mast.framework");
+    if has_helper(&local_fw) {
+        return true;
+    }
+    let mut candidates = Vec::new();
+    if let Ok(explicit) = std::env::var("HAYT_MAST_DIR")
+        && !explicit.trim().is_empty()
+    {
+        let p = PathBuf::from(explicit.trim());
+        candidates.push(p.join("Contents/Frameworks/mast.framework"));
+        candidates.push(p.join("mast.framework"));
+        candidates.push(p);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    candidates.push(PathBuf::from("/Applications/Mast.app/Contents/Frameworks/mast.framework"));
+    candidates.push(PathBuf::from(&home).join("Applications/Mast.app/Contents/Frameworks/mast.framework"));
+    candidates.push(PathBuf::from("/Library/Frameworks/mast.framework"));
+    if let Some(fw) = candidates.into_iter().find(|p| has_helper(p)) {
+        return mast_framework_allows_external_bridges(&fw);
+    }
+    false
+}
+
+fn detect_fsr4_installed_in(repo_root: &Path) -> bool {
+    if let Ok(root) = std::env::var("HAYT_FSR4_ROOT")
+        && !root.trim().is_empty()
+    {
+        return Path::new(root.trim()).is_dir();
+    }
+    let noted = repo_root.join("target/metal-arm64-fsr4/fsr4-root");
+    if let Ok(text) = std::fs::read_to_string(noted)
+        && let Some(line) = text.lines().next()
+        && !line.trim().is_empty()
+        && Path::new(line.trim()).is_dir()
+    {
+        return true;
     }
     if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join("Library/Application Support/fsr4-native-macos");
-        return p.is_dir();
+        let base = Path::new(&home).join("Library/Application Support");
+        if base.join("Hayt/fsr4-native-macos-v4.7").is_dir()
+            || base.join("fsr4-native-macos").is_dir()
+        {
+            return true;
+        }
     }
     false
 }
@@ -1468,11 +1545,13 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
     }
 
     // FSR 4 requested when not installed -> fall back to MetalFX temporal
-    if entries
+    let fsr4_requested = entries
         .get("HAYT_UPSCALER")
         .is_some_and(|e| e.value.eq_ignore_ascii_case("fsr4"))
-        && !h.fsr4_installed
-    {
+        || entries
+            .get("HAYT_FSR4")
+            .is_some_and(|e| !e.value.trim().is_empty() && e.value.trim() != "0");
+    if fsr4_requested && !h.fsr4_installed {
         set(
             &mut entries,
             "HAYT_UPSCALER",
@@ -1971,5 +2050,27 @@ mod tests {
         assert_eq!(off.get("HAYT_RAY_SKIP"), "activate,shadow");
         assert_eq!(off.get("HAYT_METAL_AMBIENT_RECIP"), "1");
         assert_eq!(off.get("HAYT_METAL_RT_FREE"), "");
+    }
+
+    #[test]
+    fn fsr4_env_override_falls_back_when_not_installed() {
+        let mut env = BTreeMap::new();
+        env.insert("HAYT_FSR4".to_owned(), "412".to_owned());
+        env.insert("HAYT_FSR4_MODE".to_owned(), "lite".to_owned());
+        let resolved = resolve(&ResolveInput {
+            host: HostCaps {
+                fsr4_installed: false,
+                ..HostCaps::default()
+            },
+            explicit_env: env,
+            ..Default::default()
+        });
+        assert_eq!(resolved.get("HAYT_FSR4"), "0");
+        assert_eq!(resolved.get("HAYT_UPSCALER"), "metalfx");
+        assert_eq!(
+            resolved.entries["HAYT_FSR4"].source,
+            ValueSource::Fallback("fsr4-not-installed")
+        );
+        assert!(resolved.fallback_count() >= 1);
     }
 }

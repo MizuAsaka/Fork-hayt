@@ -182,6 +182,7 @@ struct SetupGuide: View {
     @State private var confirm = false
     @State private var expand = false
     @State private var confirmFSR = false
+    @State private var confirmMast = false
     @State private var confirmARM64 = false
     @State private var loaderCheck: LoaderCheck?
     // The optional FSR 4 step was put off. It stays on this page as one line and can be installed any time.
@@ -197,11 +198,54 @@ struct SetupGuide: View {
         Group {
             setup
             if !s.needsSetup && !root.path.contains("/AppTranslocation/") { fsr }
+            if hasSource && !root.path.contains("/AppTranslocation/") { mast }
             if hasSource && !root.path.contains("/AppTranslocation/") { arm64 }
         }
     }
 
-    /// Native ARM64 Wine runtime: runs Wine 12 + ARM64EC natively on Apple Silicon (macOS 27+).
+    /// Recommended Mast Framework runtime: auto-installed signed upstream Mast + native Hayt bridges.
+    @ViewBuilder var mast: some View {
+        let ready = s.mastReady
+        let canLoadExternal = s.mastExternalBridgesOK || prerequisites?.signingMatch != nil
+        Panel {
+            HStack {
+                Text("Mast Framework").font(.title3.bold())
+                Text("Recommended").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if ready {
+                    Button("Reinstall") { confirmMast = true }.disabled(s.running)
+                } else {
+                    Button("Install Mast") { confirmMast = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(s.running || (prerequisites?.tools == false) || (prerequisites?.brew == false) || !canLoadExternal)
+                }
+            }
+            if s.settingUp {
+                Button("View progress") { showSession() }.buttonStyle(.link)
+            } else {
+                row("Official signed Mast Framework (TeamID TQK8H7V7RP)", s.mastInstalled)
+                row("External bridge support (disable-library-validation or local signed host)", s.mastExternalBridgesOK)
+                row("Hayt Metal & native ARM64 Mast bridges", s.mastBridgesInstalled)
+                if canLoadExternal {
+                    Text("Auto-downloads upstream Mast via Homebrew (or verified GitHub release DMG) and builds Hayt’s Mast bridges and runtime. First setup takes about 2 minutes and 4 GB free.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Mast 1.0.1 does not yet include com.apple.security.cs.disable-library-validation on mast-host for custom bridges. Use Native ARM64 Wine below for zero-signing setup now, or provide a local Apple Developer certificate + cross-architecture-support profile. Hayt auto-detects when upstream Mast adds that entitlement.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .alert(ready ? "Reinstall Mast Framework?" : "Install Mast Framework?", isPresented: $confirmMast) {
+            Button("Cancel", role: .cancel) {}
+            Button(ready ? "Run installer" : "Install") { s.installMast(); showSession() }
+        } message: {
+            Text("This runs tools/macos/install-mast.sh from \(root.path). It verifies and installs official signed Mast.app, installs minimal Homebrew build tools (rustup, llvm, lld, mingw-w64), builds Hayt’s Mast bridges and x86_64 runtime, and compiles the hayt CLI. Keep Hayt open.")
+        }
+    }
+
+    /// Native ARM64 Wine runtime: optional Wine 12 + ARM64EC runtime on Apple Silicon (macOS 27+).
     @ViewBuilder var arm64: some View {
         let installed = s.arm64Installed
         let crossArch = s.arm64CrossArch
@@ -212,7 +256,7 @@ struct SetupGuide: View {
         Panel {
             HStack {
                 Text("Native ARM64 Wine").font(.title3.bold())
-                Text("Required · macOS 27+").font(.callout).foregroundStyle(.secondary)
+                Text("Optional · macOS 27+").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 if installed {
                     Button("Reinstall") { confirmARM64 = true }.disabled(s.running)
@@ -329,7 +373,7 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button(installed ? "Run setup" : "Install and build") { arm64Skipped = false; s.installARM64(); showSession() }
         } message: {
-            Text("This runs ./setup.sh from \(root.path). It installs Homebrew build tools, downloads llvm-mingw and the ARM64EC SDK, builds native ARM64 Wine 12 + FEX/CrossArchitecture and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB on the first run. If self-signing, allow the macOS Keychain prompt. Keep Hayt open.")
+            Text("This runs ./setup.sh --wine from \(root.path). It installs Homebrew build tools, downloads llvm-mingw and the ARM64EC SDK, builds native ARM64 Wine 12 + FEX/CrossArchitecture and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB on the first run. If self-signing, allow the macOS Keychain prompt. Keep Hayt open.")
         }
     }
 
@@ -415,16 +459,21 @@ struct SetupGuide: View {
                 if s.settingUp {
                     Button("View setup progress") { showSession() }.buttonStyle(.link)
                 } else if missing || expand {
+                    let isMast = s.activeTranslator == "mast"
+                    let needGB = isMast ? 4 : 20
                     Divider()
-                    Text("First ARM64 setup takes about 20 minutes and needs internet, 20 GB of free space and an Apple Silicon Mac with at least 16 GB of memory.")
+                    Text(isMast
+                         ? "First Mast setup takes about 2 minutes and needs internet, 4 GB of free space and an Apple Silicon Mac with at least 16 GB of memory."
+                         : "First ARM64 Wine setup takes about 20 minutes and needs internet, 20 GB of free space and an Apple Silicon Mac with at least 16 GB of memory.")
                     if let info = prerequisites {
                         row("Xcode Command Line Tools", info.tools)
                         if !info.tools { command("xcode-select --install") }
                         row("Homebrew", info.brew)
                         if !info.brew { Link("Install Homebrew, then check again ↗", destination: URL(string: "https://brew.sh/")!) }
-                        let space = (info.freeGB ?? 20) >= 20 || fm.isExecutableFile(atPath: root.appendingPathComponent("target/wine-arm64/bin/wine").path)
+                        let alreadyBuilt = isMast ? s.mastReady : fm.isExecutableFile(atPath: root.appendingPathComponent("target/wine-arm64/bin/wine").path)
+                        let space = (info.freeGB ?? needGB) >= needGB || alreadyBuilt
                         if let gb = info.freeGB { row("\(gb) GB available on this disk", space) }
-                        Button("Run ARM64 setup") { confirm = true }
+                        Button(isMast ? "Install Hayt (Mast)" : "Run ARM64 setup") { confirm = true }
                             .buttonStyle(.borderedProminent)
                             .disabled(s.running || !info.tools || !info.brew || !space)
                     } else {
@@ -442,7 +491,9 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button("Install and build") { s.setup(); showSession() }
         } message: {
-            Text("This runs ./setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, builds Native ARM64 Wine 12 + ARM64EC and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB for the first build. Keep Hayt open.")
+            Text(s.activeTranslator == "mast"
+                 ? "This runs ./setup.sh from \(root.path). Only continue if you trust this folder. It auto-selects Mast when supported (or when a local dev signing profile is present), builds Hayt’s Mast bridges, x86_64 runtime, and hayt CLI. Allow about 2 minutes and 4 GB. Keep Hayt open."
+                 : "This runs ./setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, builds Native ARM64 Wine 12 + ARM64EC and the ARM64 Metal bridge, and compiles the hayt CLI. Allow about 20 minutes and 20 GB for the first build. Keep Hayt open.")
         }
     }
 

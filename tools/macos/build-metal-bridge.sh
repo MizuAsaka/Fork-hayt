@@ -74,7 +74,7 @@ PROBE
     -iquote "$bridge" \
     -Wall -Wno-unused-function -dynamiclib -Wl,-no_deduplicate -install_name @rpath/hayt_metal.so -o "$so_tmp" \
     -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
-    -I"$root" -x objective-c "$bridge/bridge.m" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit
+    -I"$root" -x objective-c "$bridge/bridge.m" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework CoreText
 if [ -n "${WINE_SIGNING_IDENTITY:-}" ] && [ "$WINE_SIGNING_IDENTITY" != "-" ]; then
     codesign --force --options runtime --timestamp=none --sign "$WINE_SIGNING_IDENTITY" "$so_tmp"
 else

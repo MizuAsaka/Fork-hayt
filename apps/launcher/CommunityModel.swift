@@ -187,7 +187,7 @@ enum ConfigMapping {
     /// Switches that describe one machine's install or session, or that the launcher adds by itself.
     static let machine: Set<String> = [
         "HAYT_TITLE_PROFILE", "HAYT_GAME_DIR", "HAYT_WINE_ARM64", "HAYT_ARM64_TRANSLATOR",
-        "HAYT_METAL_HITCH_MS", "HAYT_GPU", "RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
+        "HAYT_METAL_HITCH_MS", "HAYT_GPU", "RAYS_PLUS", "HAYT_RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
     ]
 
     /// The ARM64 Wine translator choice (CrossArch or FEX) depends on what this Mac has installed: kept on apply.
@@ -203,7 +203,14 @@ enum ConfigMapping {
 
     /// The switches of the current launch options that make sense on another Mac.
     static func switches(from settings: Settings) -> [String: String] {
-        settings.environment.filter { shareable($0.key) && SwitchLine.safeValue($0.value) }
+        var out: [String: String] = [:]
+        for (rawKey, value) in settings.environment {
+            let key = rawKey == "HAYT_RAYS" ? "RAYS" : rawKey
+            if shareable(key) && SwitchLine.safeValue(value) {
+                out[key] = value
+            }
+        }
+        return out
     }
 
     /// Settings with a config's switches in place of the current launch options. The game, its folder, the Wine
@@ -212,7 +219,10 @@ enum ConfigMapping {
         var out = current
         out.values = current.values.filter { !shareable($0.key) }
         out.extra = current.extra.filter { !shareable($0.key) }
-        var rest = switches.filter { shareable($0.key) }
+        var rest = switches.filter { shareable($0.key) || $0.key == "HAYT_RAYS" }
+        if let haytRays = rest.removeValue(forKey: "HAYT_RAYS"), rest["RAYS"] == nil {
+            rest["RAYS"] = haytRays
+        }
 
         // The launcher runs FSR 4 through the temporal path: HAYT_FSR4 and its mode become one Upscaler choice.
         let fsr = rest.removeValue(forKey: "HAYT_FSR4")

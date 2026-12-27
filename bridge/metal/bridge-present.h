@@ -57,8 +57,8 @@ static NTSTATUS panel(void *p)
             a->value = mfx_fg_enabled;
             a->ok = mfx_fg_ok;
         } else if (a->op == 2 && a->slot == 1) {
-            fps_overlay_on = a->value == 2 ? fps_overlay_env() : a->value != 0;
-            a->value = fps_overlay_on;
+            fps_overlay_set(a->value == 2 ? fps_overlay_env() : a->value != 0);
+            a->value = fps_overlay_enabled();
             a->ok = 1;
         } else if (a->op == 2 && a->slot == 2) {
             present_filter_mode = a->value >= 3 ? present_filter_env() : (int)a->value;
@@ -1105,11 +1105,11 @@ static NTSTATUS present(void *p)
                                     [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                                 }
                                 // The frame-rate overlay as the last real frame had it (its samples are the real frames').
-                                if (fps_overlay_enabled() && fps_hud_pipeline && fg_hud_saved) {
-                                    fit_fps_hud(&fg_hud_last, itarget.width, itarget.height, iviewport.width, iviewport.height);
+                                if (fps_overlay_enabled() && fps_hud_pipeline && fg_hud_saved && fg_hud_tex) {
+                                    fit_fps_hud_rect(&fg_hud_last, fg_hud_tex, itarget.width, iviewport.width, iviewport.height);
                                     [ienc setRenderPipelineState:fps_hud_pipeline];
                                     [ienc setVertexBytes:&fg_hud_last length:sizeof(fg_hud_last) atIndex:0];
-                                    [ienc setFragmentBytes:&fg_hud_last length:sizeof(fg_hud_last) atIndex:0];
+                                    [ienc setFragmentTexture:fg_hud_tex atIndex:0];
                                     [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                                 }
                                 draw_panels(ienc, iviewport);
@@ -1251,13 +1251,17 @@ static NTSTATUS present(void *p)
         }
         if (fps_overlay_enabled() && fps_hud_pipeline) {
             struct fps_hud_uniform hud;
-            fill_fps_hud(&hud, mfx_fg_enabled && mfx_fg_ok);
-            fit_fps_hud(&hud, target.width, target.height, viewport.width, viewport.height);
-            fg_hud_last = hud; fg_hud_saved = 1;
-            [encoder setRenderPipelineState:fps_hud_pipeline];
-            [encoder setVertexBytes:&hud length:sizeof(hud) atIndex:0];
-            [encoder setFragmentBytes:&hud length:sizeof(hud) atIndex:0];
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+            id<MTLTexture> htex = update_fps_hud(&hud, mfx_fg_enabled && mfx_fg_ok,
+                                                 target.width, viewport.width, viewport.height);
+            if (htex) {
+                fg_hud_last = hud;
+                fg_hud_tex = htex;
+                fg_hud_saved = 1;
+                [encoder setRenderPipelineState:fps_hud_pipeline];
+                [encoder setVertexBytes:&hud length:sizeof(hud) atIndex:0];
+                [encoder setFragmentTexture:htex atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+            }
         }
         draw_panels(encoder, viewport);
         [encoder updateFence:fence afterStages:MTLRenderStageFragment];

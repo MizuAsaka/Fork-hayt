@@ -124,6 +124,7 @@ const KEY_LINES: &[(&str, &str)] = &[
     ("Map: left drag", "move the map; a click picks"),
     ("Map: right click", "set the waypoint"),
     ("Map: scroll", "zoom in and out"),
+    ("F9", "hide or show FPS counter"),
     ("F10", "this menu"),
 ];
 const XBOX_KEYS: &[(&str, &str)] = &[
@@ -140,6 +141,7 @@ const XBOX_KEYS: &[(&str, &str)] = &[
     ("Arrows", "D-pad"),
     ("V / Esc or P", "View / Menu"),
     ("F8 / Option+Esc", "release mouse"),
+    ("F9", "hide or show FPS counter"),
     ("F10", "this menu"),
 ];
 

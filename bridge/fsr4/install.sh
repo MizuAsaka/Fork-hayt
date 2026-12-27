@@ -45,8 +45,12 @@ if [ -z "$arm64_cc" ]; then
     done
 fi
 
+has_mast_target=0
+if [ -d "$repo/target/metal-arm64/mast-bridges/hayt-metal" ] || [ -d "$repo/target/mast/mast.framework" ] || [ -d "/Applications/Mast.app/Contents/Frameworks/mast.framework" ] || [ -d "$HOME/Applications/Mast.app/Contents/Frameworks/mast.framework" ]; then
+    has_mast_target=1
+fi
 xcrun -f metal >/dev/null 2>&1 || { echo "fsr4: Xcode's Metal toolchain is missing: xcodebuild -downloadComponent MetalToolchain" >&2; exit 1; }
-if [ ! -x "$cc" ] && [ ! -x "$arm64_cc" ]; then
+if [ ! -x "$cc" ] && [ ! -x "$arm64_cc" ] && [ "$has_mast_target" != 1 ]; then
     echo "fsr4: no Windows compiler at $cc: run ./setup.sh or tools/macos/setup-arm64.sh first (or set WINDOWS_CC)" >&2
     exit 1
 fi
@@ -128,7 +132,7 @@ fi
 cd "$repo"
 passed=0
 smoke_arch=x86_64
-if [ ! -x "$cc" ] && [ -x "$arm64_cc" ]; then smoke_arch=arm64; fi
+if [ ! -x "$cc" ] && { [ -x "$arm64_cc" ] || [ "$has_mast_target" = 1 ]; }; then smoke_arch=arm64; fi
 for mode in $modes; do
     if HAYT_BRIDGE_ARCH="$smoke_arch" HAYT_FSR4_ROOT="$root" HAYT_FSR4=1 HAYT_FSR4_MODE="$mode" sh "$here/smoke.sh" >/dev/null 2>"$repo/target/fsr4-smoke.log"; then
         echo "fsr4: $mode runs on this GPU"
@@ -148,9 +152,14 @@ if [ -x "$cc" ]; then
     # The bridge reads this folder at run time: the launchers and the updater take it from here.
     printf '%s\n' "$root" > "$repo/target/metal-fsr4/fsr4-root"
 fi
-if [ -x "$arm64_cc" ] && { [ -d "$repo/target/metal-arm64" ] || [ -x "$repo/target/wine-arm64/bin/wine" ] || [ -x "$HOME/Library/Caches/hayt-macos-arm64/target/wine-arm64/bin/wine" ]; }; then
-    HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-metal-bridge.sh" "$repo/target/metal-arm64-fsr4" "$arm64_cc"
-    printf '%s\n' "$root" > "$repo/target/metal-arm64-fsr4/fsr4-root"
+if [ -x "$arm64_cc" ] || [ "$has_mast_target" = 1 ]; then
+    if [ -x "$arm64_cc" ] || [ -d "$repo/target/metal-arm64/mast-bridges/hayt-metal" ] || [ "$has_mast_target" = 1 ]; then
+        HAYT_BRIDGE_ARCH=arm64 HAYT_FSR4_ROOT="$root" HAYT_BUILD_FSR4=1 sh "$repo/tools/macos/build-metal-bridge.sh" "$repo/target/metal-arm64-fsr4" "${arm64_cc:-none}"
+        printf '%s\n' "$root" > "$repo/target/metal-arm64-fsr4/fsr4-root"
+        if [ -f "$repo/target/metal-arm64/mast-bridges/hayt-native/libhayt_native_mast.dylib" ]; then
+            sh "$repo/tools/macos/build-mast-native.sh" "$repo/target/metal-arm64-fsr4"
+        fi
+    fi
 fi
 case " $modes " in *" lite-rg "*) ;; *) echo "fsr4: this is the port's v3.2 release, without the reduced-grid modes (lite-rg, full-rg) of v4.7" ;; esac
 # A copy from before stays where it is: the other folder may be the port's own app's.
