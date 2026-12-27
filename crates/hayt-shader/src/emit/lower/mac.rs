@@ -145,6 +145,8 @@ pub(crate) struct Mac {
     /// barriers where every thread that has not ended meets
     /// ([`super::lds_rounds`], `emit::Options::lds_rounds`).
     pub lds_rounds: bool,
+    /// Fewer group barriers around commutative no-return LDS atomics (`HAYT_LDS_WAITS=1`).
+    pub lds_waits: bool,
     /// With [`Mac::walk`]: a first-lane read under a narrowed EXEC is handed
     /// over across the halves (the console's EXEC as a ballot, then its
     /// first lane's value), also in a block the group runs together

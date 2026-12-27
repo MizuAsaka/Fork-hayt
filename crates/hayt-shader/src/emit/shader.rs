@@ -10,7 +10,36 @@ thread_local! {
     /// The clean-up passes ([`opt`]) that [`Shader::new`] gives the programs
     /// this thread makes, while a [`CleanScope`] says so (mac).
     static CLEAN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static COUNTED_LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NO_LOOP_DISCARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEET_TOGETHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FIRST_LANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TYPED_FUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(test)]
+    pub(crate) static LOST_DISCARD: std::cell::Cell<(bool, usize, usize)> = const { std::cell::Cell::new((false, 0, 0)) };
 }
+
+macro_rules! bool_scope {
+    ($name:ident, $cell:ident) => {
+        pub(crate) struct $name(bool);
+        impl $name {
+            pub(crate) fn new(on: bool) -> Self {
+                $name($cell.with(|c| c.replace(on)))
+            }
+        }
+        impl Drop for $name {
+            fn drop(&mut self) {
+                $cell.with(|c| c.set(self.0));
+            }
+        }
+    };
+}
+
+bool_scope!(CountedLoopsScope, COUNTED_LOOPS);
+bool_scope!(NoLoopDiscardScope, NO_LOOP_DISCARD);
+bool_scope!(MeetTogetherScope, MEET_TOGETHER);
+bool_scope!(FirstLaneScope, FIRST_LANE);
+bool_scope!(TypedFuseScope, TYPED_FUSE);
 
 /// Gives the programs this thread makes the clean-up passes `passes`
 /// ([`opt`]; `emit::Options::shader_clean`) until it is dropped, when the
@@ -293,6 +322,12 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// Block a pixel shader leaves a loop through when stopped by the loop limit.
+    pub loop_stop: Option<usize>,
+    /// `emit::Options::first_lane`, captured from [`FirstLaneScope`].
+    pub first_lane: bool,
+    /// `emit::Options::typed_fuse`, captured from [`TypedFuseScope`].
+    pub typed_fuse: bool,
     /// Set when lowering emitted a native 64-bit typed texture atomic
     /// (`air_direct` + `native_atomics`), so `emit_with` can re-lower with
     /// locked spinloops if Direct-AIR declines the shader.
@@ -364,6 +399,9 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            loop_stop: None,
+            first_lane: FIRST_LANE.with(std::cell::Cell::get),
+            typed_fuse: TYPED_FUSE.with(std::cell::Cell::get),
             used_native_tex_atomic64: false,
         }
     }
@@ -811,17 +849,58 @@ impl Shader {
     ) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
+        let colours_only = self.outputs.iter().all(|o| o.kind == 16)
+            && self.flags & (flags::ROVS | flags::STENCIL_REF) == 0;
+        if NO_LOOP_DISCARD.with(std::cell::Cell::get)
+            && self.pixel
+            && colours_only
+            && let Some(stop) = self.loop_stop
+        {
+            #[cfg(test)]
+            let run = |m: &Module| (0..8).map(|seed| opt::check::run(m, seed)).collect::<Vec<_>>();
+            #[cfg(test)]
+            let before = run(&self.m);
+            let _lost = self.m.stop_without_discard(stop);
+            #[cfg(test)]
+            {
+                for (seed, (b, a)) in before.into_iter().zip(run(&self.m)).enumerate() {
+                    let cut = b.0.iter().any(|e| format!("{e:?}").contains("discard"));
+                    assert!(cut && _lost || a == b, "seed {seed}: the program changed");
+                }
+                LOST_DISCARD.with(|c| {
+                    c.set((
+                        _lost,
+                        self.m.calls_to("dx.op.discard"),
+                        self.m.calls_to("dx.op.storeOutput"),
+                    ))
+                });
+            }
+        }
         // Mac: the clean-up passes, before anything is declared about the
         // code; `uses` below then sees
         // what they left. Exact: the module computes the same values and
         // has the same effects for every input. Off by default.
         let passes = self.clean;
+        self.m.meet_together = MEET_TOGETHER.with(std::cell::Cell::get);
         self.m.one_wave = self.threads.is_some_and(|t| t.iter().product::<u32>() <= 64);
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
         if passes != 0 {
             self.m.optimise(passes);
+        }
+        if passes & opt::FOLD != 0
+            && COUNTED_LOOPS.with(std::cell::Cell::get)
+            && self.m.counted_loops(super::loop_limit()) > 0
+        {
+            self.m.optimise(passes);
+        }
+        if self.first_lane {
+            let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
+            self.m.first_lane(group);
+        }
+        if self.typed_fuse {
+            self.m.typed_fuse();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

@@ -2394,6 +2394,19 @@ pub(crate) fn has_newer_table(list: This) -> bool {
     table == NEWER_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr()
 }
 
+/// Whether a command list object is a direct list recorded for native Metal.
+///
+/// # Safety
+/// `list` is a live command list object.
+#[cfg(windows)]
+pub(crate) unsafe fn is_direct_metal(list: This) -> bool {
+    // SAFETY: every list object starts with its vtable pointer.
+    let table = unsafe { list.cast::<*const *const ()>().read() };
+    (table == METAL_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr())
+        // SAFETY: verified to be one of our lists above.
+        && unsafe { (*list.cast::<List>()).kind } == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

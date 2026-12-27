@@ -33,6 +33,8 @@ pub(crate) mod wide_small;
 // `HAYT_WIRE_OVERLAY`: overhead wires drawn again at output resolution after the upscale.
 #[cfg(windows)]
 pub(crate) mod wire_overlay;
+#[cfg(windows)]
+pub(crate) mod character_graph;
 // `HAYT_HAIR_BLUR`: less of the title's blur over hair.
 pub(crate) mod hair_blur;
 #[cfg(all(test, windows))]

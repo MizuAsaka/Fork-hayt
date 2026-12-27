@@ -311,6 +311,8 @@ mod image_store_tests;
 mod lds_order_tests;
 #[cfg(test)]
 mod lds_rounds_tests;
+#[cfg(test)]
+mod lds_waits_tests;
 mod lockstep;
 mod lower;
 #[cfg(test)]
@@ -336,6 +338,8 @@ mod mesh_probe_tests;
 mod mesh_size;
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
+mod full_reflections;
+pub use full_reflections::{full_reflections_for, with_full_reflections};
 mod view_end;
 pub use view_end::{view_ends_for, with_view_ends};
 mod water;
@@ -974,6 +978,18 @@ pub struct Options {
     /// (measured on D3DMetal). Exact for the LDS, or the program stays as
     /// it was. The shader cache keys on it.
     pub lds_rounds: bool,
+    /// Removes redundant group barriers around commutative no-return LDS atomics (`HAYT_LDS_WAITS=1`).
+    pub lds_waits: bool,
+    /// Drops safety loop-limit checks for loops proven to terminate below `loop_limit` (`HAYT_COUNTED_LOOPS=1`).
+    pub counted_loops: bool,
+    /// Replaces loop-limit abort discards in color-only pixel shaders with zero output stores (`HAYT_NO_LOOP_DISCARD=1`).
+    pub no_loop_discard: bool,
+    /// Coalesces consecutive independent wave-half hand-overs onto one barrier (`HAYT_MEET_TOGETHER=1`).
+    pub meet_together: bool,
+    /// Removes redundant wave first-lane reads and narrows <=32-thread group indices (`HAYT_FIRST_LANE=1`).
+    pub first_lane: bool,
+    /// Fuses consecutive diamond branches sharing the same condition (`HAYT_TYPED_FUSE=1`).
+    pub typed_fuse: bool,
     /// A compute program for dispatches whose counts are threads, not groups
     /// (the console's `DispatchX` with its thread-dimensions flag): the last
     /// group in a dimension is partial. The host runs whole groups, rounded
@@ -1189,6 +1205,8 @@ pub mod clean {
     pub const FLAT: u32 = super::bitcode::opt::FLAT;
     /// Ways that join only to part again on the same condition.
     pub const JOIN: u32 = super::bitcode::opt::JOIN;
+    /// Opt-in peephole superoptimization and constant folding (`HAYT_SUPEROPT=1`).
+    pub const SUPEROPT: u32 = super::bitcode::opt::SUPEROPT;
     /// Every pass there is, those only run when named included.
     pub const MODULE: u32 = super::bitcode::opt::MODULE;
     /// The passes a program gets when none are named.
@@ -1330,6 +1348,8 @@ fn prepare_for(container: &[u8], thread_counts: bool) -> Result<Prepared<'_>, Sh
     postfx::apply(&mut native);
     // The water's fixes [`with_water_fixes`] asks for, likewise.
     water::apply(&mut native);
+    // Full-resolution reflection patches [`with_full_reflections`] asks for.
+    full_reflections::apply(&mut native);
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
     let (mut p, mut st) = crate::range::build(&native.patched_code(), native.wave64, native.vgprs)?;
@@ -1646,6 +1666,11 @@ fn emit_pruned(
     // Mac (`Options::shader_clean`): the modules made from here on get the
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
+    let _counted_loops = shader::CountedLoopsScope::new(options.counted_loops);
+    let _no_loop_discard = shader::NoLoopDiscardScope::new(options.no_loop_discard);
+    let _meet_together = shader::MeetTogetherScope::new(options.meet_together);
+    let _first_lane = shader::FirstLaneScope::new(options.first_lane);
+    let _typed_fuse = shader::TypedFuseScope::new(options.typed_fuse);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
@@ -1907,6 +1932,7 @@ fn emit_form_with_fused(
             cross_page_reads: options.cross_page_reads,
             frame_seconds_at: options.frame_seconds_at,
             lds_rounds: options.lds_rounds,
+            lds_waits: options.lds_waits,
             whole_wave: options.halves_whole_wave,
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,

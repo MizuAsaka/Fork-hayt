@@ -956,8 +956,14 @@ enum {
     K_CLEAR_RECT = 44, // target, first slice, level, slices, type (0 float, 1 unsigned, 2 signed), x|y, w|h, v0|v1, v2|v3
     K_WIRE_RESOLVE = 45, // HAYT_WIRE_OVERLAY (wire-overlay.h)
     K_DISCARD = 46, // backing texture, packed (first_mip | num_mips<<16 | first_slice<<32 | num_slices<<48) or ~0ull (all), aspect_mask (1 color, 2 depth, 4 stencil)
+    K_QUERY_BEGIN = 47, // heap_buf, index (HAYT_METAL_OCCLUSION)
+    K_QUERY_END = 48,   // heap_buf, index
+    K_QUERY_RESOLVE = 49, // heap_buf, kind, first, count, dst_buf, dst_off
+    K_CHARACTER_GRAPH = 51, // character-graph.h
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
+#include "occlusion-query.h"
+#include "character-graph.h"
 
 #include "fg-ui-split.h"
 
@@ -1309,7 +1315,7 @@ static MTLFXTemporalScalerDescriptor *mfx_descriptor(struct mfx_temporal_key key
     desc.colorTextureFormat = key.color_fmt;
     desc.depthTextureFormat = key.depth_fmt;
     desc.motionTextureFormat = key.motion_fmt;
-    desc.outputTextureFormat = MTLPixelFormatRGBA16Float;
+    desc.outputTextureFormat = (key.cfg_flags & 32) ? MTLPixelFormatRGB9E5Float : MTLPixelFormatRGBA16Float;
     desc.inputWidth = key.in_w;
     desc.inputHeight = key.in_h;
     desc.outputWidth = key.out_w;
@@ -1831,9 +1837,13 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
             id<MTLLibrary> cached = [device newLibraryWithSource:[NSString stringWithUTF8String:AMBIENT_SOURCE] options:co error:&e];
             id<MTLFunction> gather = [cached newFunctionWithName:names[3]];
             id<MTLFunction> raise = [cached newFunctionWithName:names[4]];
+            id<MTLFunction> hold = [cached newFunctionWithName:names[6]];
+            id<MTLFunction> hold_f = [cached newFunctionWithName:names[7]];
             if (gather && raise) {
                 cached_gather = [device newComputePipelineStateWithFunction:gather error:&e];
                 cached_raise = [device newComputePipelineStateWithFunction:raise error:&e];
+                cached_hold = hold ? [device newComputePipelineStateWithFunction:hold error:&e] : nil;
+                cached_hold_f = hold_f ? [device newComputePipelineStateWithFunction:hold_f error:&e] : nil;
                 const char *wide = getenv("HAYT_METAL_AMBIENT_CACHED_GROUPS");
                 if (cached_raise && wide && !strcmp(wide, "1")) {
                     MTLSize limit = device.maxThreadsPerThreadgroup;
@@ -1842,7 +1852,7 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
                 }
                 if (cached_gather && cached_raise &&
                     (cached_raise_threads.width || !ambient_large_groups || cached_raise.maxTotalThreadsPerThreadgroup >= 1024)) {
-                    ambient_depth = [device newBufferWithLength:160 * 90 * sizeof(float) options:MTLResourceStorageModePrivate];
+                    ambient_depth = [device newBufferWithLength:160 * 90 * 4 * sizeof(float) options:MTLResourceStorageModePrivate];
                     if (ambient_depth) make_resident(ambient_depth);
                 }
             }
@@ -2439,7 +2449,8 @@ static id<MTLCounterSet> gt_set;
 #define GT_MAX 1024
 struct gt_rec { uint32_t kind, calls, w, h, gx, gy, gz, tx, ty, tz; u64 pipe; uint32_t pipes; u64 last_pipe;
                 // What was encoded untimed since the encoder ahead: buffer copies, fills, texture copies (uploads, downloads), and the buffers' bytes.
-                uint32_t pre_copies, pre_fills, pre_tex; u64 pre_bytes; };
+                uint32_t pre_copies, pre_fills, pre_tex; u64 pre_bytes; uint32_t survey; /* tile-kinds.h */ };
+#include "tile-kinds.h"
 static int gt_env_level(void)
 {
     static int lvl = -1;
@@ -2499,6 +2510,11 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
         ns_per_tick = gt.ns_per_tick;
     }
     if (ns_per_tick > 0) {
+        for (int j = 0; j < n; j++) {
+            const uint64_t a = t[2 * j], b = t[2 * j + 1];
+            if (rec[j].survey && a && a != ~0ull && b != ~0ull && b > a)
+                tile_survey_account(rec[j].survey, rec[j].w, rec[j].h, (double)(b - a) * ns_per_tick / 1e6);
+        }
         // HAYT_METAL_GPU_TIMES=4: every encoder of a submission with its start and length on the GPU's clock, in
         // the order encoded, and what was encoded untimed ahead of it, for four submissions of 60 encoders or more
         // (the 300th, 600th, 900th and 1,200th). For seeing whose time an interval is: the encoders run one after

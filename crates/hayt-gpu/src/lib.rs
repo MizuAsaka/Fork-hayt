@@ -60,6 +60,8 @@ pub mod bvh;
 mod capture;
 #[cfg(any(windows, test))]
 mod caption;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod character_graph;
 #[cfg(any(windows, test))]
 mod census_fast;
 #[cfg(any(windows, test))]
@@ -256,6 +258,8 @@ mod shader_replace;
 /// Screen effects left out at the switches' request (the screen-effect rows).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod postfx;
+pub mod full_reflections;
+pub mod pro_look;
 #[cfg(windows)]
 mod shadow;
 #[cfg(any(windows, test))]

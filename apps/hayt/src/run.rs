@@ -690,6 +690,21 @@ pub fn run(
         Console::SeriesS => hayt_hle::console::Console::SeriesS,
     });
     println!("console        {}", hayt_hle::console::current().name());
+    if hayt_gpu::pro_look::on() {
+        println!(
+            "pro look       on (HAYT_PRO_LOOK=1), {}{}",
+            if hayt_gpu::pro_look::rays() {
+                "including ray-traced settings"
+            } else {
+                "without ray-traced settings (rays disabled)"
+            },
+            if matches!(console, Console::SeriesS) {
+                "; designed for Series X (--console series-x)"
+            } else {
+                ""
+            },
+        );
+    }
     let dlls = hayt_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
@@ -888,7 +903,14 @@ pub fn run(
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());
-    hayt_game::gi_ultra::install(image.base(), image.info().size_of_image as usize);
+    hayt_game::gi_ultra::install(
+        image.base(),
+        image.info().size_of_image as usize,
+        hayt_gpu::full_reflections::on(),
+    );
+    // Main-character network fusion (`HAYT_CHARACTER_GRAPH=1`, native Metal).
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { crate::character_graph::install(image.base(), image.info().size_of_image as usize) };
     // Opt-in double-precision far corners for the full-detail culling volume (`HAYT_CULL_AREA_FIX=1`).
     // SAFETY: mapped title image; no title thread runs yet.
     unsafe { crate::cull_area::install(image.base(), image.info().size_of_image as usize) };

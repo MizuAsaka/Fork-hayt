@@ -102,6 +102,8 @@ pub(crate) struct Report {
     pub cut: bool,
     /// The bitcode's length and hash, to find the report of a container.
     pub bitcode: (usize, u64),
+    /// Buffer stores performed by the first seed run.
+    pub stores: usize,
 }
 
 thread_local! {
@@ -212,6 +214,12 @@ pub(crate) fn after(m: &Module, before: Before, bitcode: &[u8], strict: bool) {
     let (found, cut) = differ(m, &before.runs, if before.branches { run_by_lanes } else { run });
     report.differs = before.first.map(|d| format!("before the branches: {d}")).or(found);
     report.cut = cut;
+    let first_run = run(m, SEEDS[0]);
+    report.stores = first_run
+        .0
+        .iter()
+        .filter(|e| e.0.starts_with("dx.op.rawBufferStore") || e.0.starts_with("dx.op.bufferStore"))
+        .count();
     if report.differs.is_none() && !before.groups.is_empty() {
         let got = groups(m, before.size);
         let differ = before.groups.iter().zip(&got).enumerate().find_map(|(n, (a, b))| Some((n, differs(a, b)?)));
@@ -819,6 +827,11 @@ fn run_as(m: &Module, seed: u64, by_lanes: bool) -> (Vec<Event>, bool) {
                         ("dx.op.unary.f16", &[6, x]) => x & 0x7FFF,
                         ("dx.op.unary.f32", &[7, x]) => u64::from(f32::from_bits(x as u32).max(0.0).min(1.0).to_bits()),
                         ("dx.op.unary.f16", &[7, x]) => u64::from(rne16(ext16(x).max(0.0).min(1.0))),
+                        // FirstbitLo: index of lowest set bit, or all ones for zero.
+                        ("dx.op.unaryBits.i32", &[32, x]) => match x as u32 {
+                            0 => 0xFFFF_FFFF,
+                            x => u64::from(x.trailing_zeros()),
+                        },
                         _ => hash(seed, &w),
                     };
                     let read = matches!(effects[*f as usize], Effect::Reads | Effect::Lanes);

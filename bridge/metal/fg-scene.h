@@ -96,6 +96,18 @@ static BOOL fg_scene_pass(const u64 *o, const u64 *w, u64 at, u64 count)
     return NO;
 }
 
+static BOOL fg_shadow_checks(void)
+{
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("HAYT_METALFX_FG_SHADOWS");
+        mode = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "all") ? 2 : 0;
+        if (mode) fprintf(stderr, "hayt_metal: FG settle: fixed-shadow checks enabled for %s\n",
+                          mode == 1 ? "HDR10 frames" : "all frames");
+    }
+    return mode == 2 || (mode == 1 && fg_scene_out.pq);
+}
+
 static void fg_scene_next(id<MTLTexture> src, BOOL pq)
 {
     fg_scene_target = NULL;

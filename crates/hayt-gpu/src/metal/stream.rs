@@ -95,6 +95,14 @@ pub(crate) enum Kind {
     /// Explicit subresource discard (`DiscardResource` or Enhanced Barrier discard) for host cross-segment
     /// `MTLStoreActionDontCare` lookahead: `[backing_tex_handle, packed_mip_slice_or_u64_max, aspect_mask]`.
     Discard = 46,
+    /// `HAYT_METAL_OCCLUSION`: begin counting visibility samples into `[heap_buf, index]`.
+    QueryBegin = 47,
+    /// `HAYT_METAL_OCCLUSION`: stop counting visibility samples for `[heap_buf, index]`.
+    QueryEnd = 48,
+    /// `HAYT_METAL_OCCLUSION`: resolve `[heap_buf, kind, first, count, dst_buf, dst_off]`.
+    QueryResolve = 49,
+    /// `HAYT_CHARACTER_GRAPH`: fused main-character network in two compute dispatches ([`Stream::character_graph`]).
+    CharacterGraph = 51,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -874,6 +882,27 @@ impl Stream {
     /// or `u64::MAX` for all subresources; `aspect_mask` is 1=color, 2=depth, 4=stencil.
     pub(crate) fn discard(&mut self, backing_tex: Handle, mip_slice_packed: u64, aspect_mask: u64) {
         self.push(Kind::Discard, &[backing_tex, mip_slice_packed, aspect_mask]);
+    }
+
+    pub(crate) fn query_begin(&mut self, heap_buf: Handle, index: u32) {
+        self.push(Kind::QueryBegin, &[heap_buf, u64::from(index)]);
+    }
+
+    pub(crate) fn query_end(&mut self, heap_buf: Handle, index: u32) {
+        self.push(Kind::QueryEnd, &[heap_buf, u64::from(index)]);
+    }
+
+    pub(crate) fn query_resolve(&mut self, heap_buf: Handle, kind: u32, first: u32, count: u32, dst_buf: Handle, dst_off: u64) {
+        self.push(Kind::QueryResolve, &[heap_buf, u64::from(kind), u64::from(first), u64::from(count), dst_buf, dst_off]);
+    }
+
+    /// `HAYT_CHARACTER_GRAPH`: enqueue 1..=32 character network jobs (6 words each) with title-address fixups.
+    pub(crate) fn character_graph(&mut self, jobs: &[u64], titles: &[(usize, crate::character_graph::Range)]) {
+        debug_assert!(jobs.len() % 6 == 0 && (1..=crate::character_graph::JOBS).contains(&(jobs.len() / 6)));
+        self.push(Kind::CharacterGraph, jobs);
+        for (word, range) in titles {
+            self.fix_gpu(*word, range.address, range.bytes);
+        }
     }
 
     pub(crate) fn end_pass(&mut self) {

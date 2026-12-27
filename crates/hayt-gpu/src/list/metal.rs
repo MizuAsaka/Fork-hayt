@@ -40,6 +40,7 @@ use crate::queue::Written;
 use hayt_shader::emit::root::{ParamKind, Visibility};
 use hayt_shader::native::RootType;
 
+pub(crate) mod character_graph;
 pub(crate) mod plan;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
@@ -243,6 +244,8 @@ pub(crate) struct Segment {
     pub(crate) wire_cover: Option<crate::metal::wire_overlay::Cover>,
     /// `HAYT_WIRE_OVERLAY`: it ends with an upscale; the frame's wire coverage darkens its output.
     pub(crate) wire_resolve: Option<crate::metal::wire_overlay::Target>,
+    /// `HAYT_CHARACTER_GRAPH`: resources and readbacks for fused character network jobs.
+    character_graph: crate::metal::character_graph::Kept,
 }
 
 impl Segment {
@@ -364,6 +367,7 @@ impl Segment {
             }
             crate::watch::notify_written(at, len);
         }
+        self.character_graph.finished();
     }
 }
 
@@ -819,6 +823,8 @@ pub(crate) struct Recording {
     /// Explicitly discarded subresources eligible to upgrade the next `MTLLoadActionLoad`
     /// to `MTLLoadActionDontCare`.
     discarded_subres: Vec<(Handle, SubresRange)>,
+    /// Active native Metal occlusion query (`HAYT_METAL_OCCLUSION=1`).
+    active_occlusion: Option<(Handle, u32)>,
 }
 
 impl Default for Recording {
@@ -882,6 +888,7 @@ impl Default for Recording {
             hold_cache_next: 0,
             live_pass_writes: Vec::new(),
             discarded_subres: Vec::new(),
+            active_occlusion: None,
         }
     }
 }
@@ -1154,6 +1161,9 @@ impl Recording {
     fn end_pass(&mut self) {
         self.pass_kept = false;
         if self.pass.take().is_some() {
+            if let Some((heap_buf, idx)) = self.active_occlusion {
+                self.current.stream.query_end(heap_buf, idx);
+            }
             self.current.stream.end_pass();
             self.reset_pass_state();
             // `HAYT_WIRE_OVERLAY`: the pass's wires, while what their draws read is still theirs.
@@ -2448,6 +2458,9 @@ impl Recording {
             samples,
             layers,
         );
+        if let Some((heap_buf, idx)) = self.active_occlusion {
+            self.current.stream.query_begin(heap_buf, idx);
+        }
         if tbdr_dontcare_on() {
             let op = self.current.stream.last_op_index();
             for (i, track) in color_track.iter().take(8).enumerate() {
@@ -6161,10 +6174,71 @@ extern "system" fn wait64(this: This, address: u64, comparison: u32, reference: 
     wait(this, ValueWait { address, bytes: 8, comparison, reference, mask: u64::MAX });
 }
 
-extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u32, count: u32, buffer: This, offset: u64) {
+extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
+    if kind != 0 {
+        return;
+    }
+    let Some((heap_buf, count)) = crate::query::occlusion_buffer(heap) else {
+        return;
+    };
+    if index >= count {
+        return;
+    }
+    with(this, |r| {
+        if let Some((prev_buf, prev_idx)) = r.active_occlusion.take()
+            && r.pass.is_some()
+        {
+            r.current.stream.query_end(prev_buf, prev_idx);
+        }
+        r.active_occlusion = Some((heap_buf, index));
+        if r.pass.is_some() {
+            r.current.stream.query_begin(heap_buf, index);
+        }
+    });
+}
+
+extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
+    if kind != 0 {
+        return;
+    }
+    let Some((heap_buf, count)) = crate::query::occlusion_buffer(heap) else {
+        return;
+    };
+    if index >= count {
+        return;
+    }
+    with(this, |r| {
+        if r.pass.is_some() {
+            r.current.stream.query_end(heap_buf, index);
+        }
+        if r.active_occlusion == Some((heap_buf, index)) {
+            r.active_occlusion = None;
+        }
+    });
+}
+
+extern "system" fn resolve_queries(this: This, heap: This, kind: u32, first: u32, count: u32, buffer: This, offset: u64) {
     let Some((at, len)) = crate::resource::buffer_bytes(buffer) else { return };
-    // As the D3D12 path: occlusion counts pass (1 << 20), binary ones 1,
-    // timestamps the clock, statistics zero.
+    if (kind == 0 || kind == 1)
+        && count > 0
+        && let Some((heap_buf, heap_count)) = crate::query::occlusion_buffer(heap)
+        && let Some(end_q) = first.checked_add(count)
+        && end_q <= heap_count
+    {
+        let byte_len = u64::from(count) * 8;
+        if let Some(end_off) = offset.checked_add(byte_len)
+            && end_off <= len
+            && let Some(place) = crate::metal::memory::translate(at as u64 + offset, byte_len)
+            && place.left as u64 >= byte_len
+        {
+            with(this, |r| {
+                r.end_pass();
+                r.current.stream.query_resolve(heap_buf, kind, first, count, place.handle, place.offset as u64);
+            });
+            return;
+        }
+    }
+    // Fallback for timestamps, statistics, or when HAYT_METAL_OCCLUSION is off.
     let (what, bytes) = super::query_value(kind);
     for i in 0..u64::from(count) {
         let address = at as u64 + offset + i * bytes;
@@ -6179,7 +6253,7 @@ extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u
 
 /// The Metal method table: [`super::list_table`]'s, with these in their slots.
 pub(super) const fn table(newer: bool) -> [*const (); 160] {
-    const METHODS: [(usize, *const ()); 45] = [
+    const METHODS: [(usize, *const ()); 47] = [
         (9, close as *const ()),
         (10, reset as *const ()),
         (12, draw as *const ()),
@@ -6196,6 +6270,8 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (24, stencil_ref as *const ()),
         (25, set_pipeline as *const ()),
         (26, barrier as *const ()),
+        (28, begin_query as *const ()),
+        (29, end_query as *const ()),
         (30, resolve_queries as *const ()),
         (32, heaps as *const ()),
         (35, compute_table as *const ()),

@@ -38,12 +38,51 @@ pub(super) fn repair(table: &mut [u8]) -> bool {
     true
 }
 
+/// Byte offset of the three per-surface half-resolution reflection switches inside each quality row.
+const HALF_SIZE: usize = 0x20;
+const HALF: [u8; 12] = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+const FULL: [u8; 12] = [0; 12];
+
+/// Clears the half-resolution reflection switches on the three lower quality rows when all four rows match shipped data.
+pub(super) fn full_size(table: &mut [u8]) -> bool {
+    let at = |row: usize| row * ROW + HALF_SIZE..row * ROW + HALF_SIZE + HALF.len();
+    let ranges = |row: usize| {
+        RANGES.iter().all(|r| {
+            SHIPPED[row]
+                .iter()
+                .enumerate()
+                .all(|(w, v)| table[row * ROW + r + 4 * w..][..4] == v.to_le_bytes())
+        })
+    };
+    if table.len() != SIZE
+        || !(0..3).all(|row| table[at(row)] == HALF && ranges(row))
+        || table[at(3)] != FULL
+    {
+        return false;
+    }
+    (0..3).for_each(|row| table[at(row)].copy_from_slice(&FULL));
+    true
+}
+
 /// Repairs the three zero-length Ultra GI ranges in the mapped image at `base`
-/// before any title thread runs.
+/// before any title thread runs, and optionally enables full-resolution reflection
+/// tracing when `full_reflections` is true.
 #[cfg(windows)]
-pub fn install(base: usize, size_of_image: usize) {
+pub fn install(base: usize, size_of_image: usize, full_reflections: bool) {
     if TABLE + SIZE > size_of_image {
         return;
+    }
+    if full_reflections {
+        // SAFETY: verified within the mapped image; read into a scratch copy first.
+        let orig = unsafe { std::slice::from_raw_parts((base + TABLE) as *const u8, SIZE).to_vec() };
+        let mut copy = orig.clone();
+        if !full_size(&mut copy) {
+            tracing::warn!("gi_ultra: reflection quality table did not match expected layout; leaving resolution unchanged");
+        } else if hayt_loader::patch_code(base as u64, TABLE as u32, &orig, &copy) {
+            tracing::info!("gi_ultra: reflections configured for full render resolution (HAYT_FULL_REFLECTIONS=1)");
+        } else {
+            tracing::warn!("gi_ultra: could not patch reflection quality table");
+        }
     }
     let ptr = (base + TABLE) as *const u8;
     // SAFETY: verified within the mapped image; read into a scratch copy first.
@@ -97,6 +136,28 @@ mod tests {
         let repaired = table;
         assert!(!repair(&mut table));
         assert_eq!(table, repaired);
+    }
+
+    #[test]
+    fn full_size_clears_only_lower_row_switches() {
+        let mut table = fixture();
+        assert!(!full_size(&mut table));
+        for row in 0..4 {
+            table[row * ROW + HALF_SIZE..][..12]
+                .copy_from_slice(if row < 3 { &HALF } else { &FULL });
+        }
+        let shipped = table;
+        assert!(full_size(&mut table));
+        for (at, (a, b)) in shipped.iter().zip(&table).enumerate() {
+            let switch =
+                at / ROW < 3 && (HALF_SIZE..HALF_SIZE + 12).contains(&(at % ROW));
+            assert_eq!(*b, if switch { 0 } else { *a }, "{at:#x}");
+        }
+        assert!(!full_size(&mut table));
+        assert!(repair(&mut table));
+        let mut other = shipped;
+        assert!(repair(&mut other) && full_size(&mut other));
+        assert_eq!(other, table);
     }
 
     #[test]

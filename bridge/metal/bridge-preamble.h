@@ -143,9 +143,7 @@ static void residency_totals(u64 *out_bytes, u64 *out_count);
 #include "mtl4-pipeline.h"
 static id<MTLBuffer> ambient_cells, ambient_points;
 static BOOL ambient_unroll_ao;
-static id<MTLBuffer> ambient_depth;
-static id<MTLComputePipelineState> cached_gather, cached_raise;
-static MTLSize cached_raise_threads;
+#include "ambient-cache.h"
 static BOOL ambient_large_groups; // initialized by ambient_pipeline's dispatch_once
 // Serials are taken and committed under this lock, so they rise in the
 // queue's order.

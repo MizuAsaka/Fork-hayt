@@ -482,6 +482,9 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
             }
         }
     }
+    if hayt_gpu::full_reflections::on() {
+        key.update(b"full reflections");
+    }
     key.update(b"air-direct");
     Some(dir.join(format!("warm-{}.done", key.finalize().to_hex())))
 }

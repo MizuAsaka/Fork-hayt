@@ -55,6 +55,8 @@ static NTSTATUS submit(void *p)
         id<MTLComputeCommandEncoder> compute = nil;
         id<MTLBlitCommandEncoder> blit = nil;
         id<MTLRenderCommandEncoder> render = nil;
+        struct occ_state occ = { 0 };
+        NSMutableArray *occ_retain = nil;
         // HAYT_METAL_RT: the encoder of a run of structure builds, ended with the run (END_ACCEL), and their scratch.
         id<MTLAccelerationStructureCommandEncoder> accel = nil;
         id<MTLBuffer> rt_scratch = nil;
@@ -723,6 +725,15 @@ static NTSTATUS submit(void *p)
                 if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
                 if (wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)) compute_dirty = 0;
+                break;
+            }
+            case K_CHARACTER_GRAPH: {
+                const int jobs = character_graph_jobs(len);
+                if (!jobs) { ok = 0; break; }
+                COMPUTE
+                if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                RESET_COMPUTE_CACHE();
+                if (character_graph_run(compute, o, jobs)) compute_dirty = 0;
                 break;
             }
             case K_DISCARD:
@@ -1575,6 +1586,9 @@ static NTSTATUS submit(void *p)
                 pass.renderTargetHeight = o[49];
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
                 if (o[51] > 1) pass.renderTargetArrayLength = o[51];
+                if (occ_pass_has_queries(w, at + len, a->words)) {
+                    occ_attach_scratch(&occ, pass, &occ_retain);
+                }
                 if (gt_sb && gt_n < GT_MAX) {
                     pass.sampleBufferAttachments[0].sampleBuffer = gt_sb;
                     pass.sampleBufferAttachments[0].startOfVertexSampleIndex = 2 * gt_n;
@@ -1604,8 +1618,73 @@ static NTSTATUS submit(void *p)
             }
             case K_END_PASS:
                 if (cur_begin) { prev_begin = cur_begin; adj = 1; }
+                if (render && occ.active) {
+                    [render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+                    occ_record_end(&occ, 0);
+                }
                 END_RENDER
+                if (occ.count > 0 && occ.scratch) {
+                    occ_ensure_pipelines();
+                    if (occ_accum_pso) {
+                        uint32_t occ_n = occ.count;
+                        COMPUTE
+                        if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                        [compute setComputePipelineState:occ_accum_pso];
+                        RESET_COMPUTE_CACHE();
+                        [compute setBuffer:occ.scratch offset:0 atIndex:0];
+                        [compute setBytes:occ.recs length:occ_n * sizeof(struct occ_rec) atIndex:1];
+                        [compute setBytes:&occ_n length:sizeof(uint32_t) atIndex:2];
+                        [compute dispatchThreadgroups:MTLSizeMake((occ_n + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                        [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                        compute_dirty = 0;
+                    }
+                    occ.count = 0;
+                }
                 break;
+            case K_QUERY_BEGIN: {
+                if (len != 3) { ok = 0; break; }
+                uint32_t slot = 0;
+                if (render && o[0] && occ_begin(&occ, OBJ(o[0]), (uint32_t)o[1], 0, &slot)) {
+                    [render setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(NSUInteger)slot * 8];
+                }
+                break;
+            }
+            case K_QUERY_END: {
+                if (len != 3) { ok = 0; break; }
+                if (render && occ.active) {
+                    [render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+                    occ_record_end(&occ, 0);
+                }
+                break;
+            }
+            case K_QUERY_RESOLVE: {
+                if (len != 7) { ok = 0; break; }
+                if (!o[0] || !o[4] || !o[3]) break;
+                id<MTLBuffer> src_h = OBJ(o[0]);
+                id<MTLBuffer> dst_h = OBJ(o[4]);
+                uint32_t kind_q = (uint32_t)o[1], first_q = (uint32_t)o[2], count_q = (uint32_t)o[3];
+                u64 dst_off = o[5];
+                if (kind_q == 0) {
+                    BLIT
+                    [blit copyFromBuffer:src_h sourceOffset:(NSUInteger)first_q * 8 toBuffer:dst_h destinationOffset:(NSUInteger)dst_off size:(NSUInteger)count_q * 8];
+                } else if (kind_q == 1) {
+                    occ_ensure_pipelines();
+                    if (occ_binary_pso) {
+                        uint32_t rng[2] = { first_q, count_q };
+                        COMPUTE
+                        if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                        [compute setComputePipelineState:occ_binary_pso];
+                        RESET_COMPUTE_CACHE();
+                        [compute setBuffer:src_h offset:0 atIndex:0];
+                        [compute setBuffer:dst_h offset:(NSUInteger)dst_off atIndex:1];
+                        [compute setBytes:rng length:sizeof(rng) atIndex:2];
+                        [compute dispatchThreadgroups:MTLSizeMake((count_q + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                        [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                        compute_dirty = 0;
+                    }
+                }
+                break;
+            }
             case K_RENDER_PIPELINE:
                 if (len != 3 || !render) { ok = 0; break; }
                 fp_rp = o[0];
@@ -2083,9 +2162,12 @@ static NTSTATUS submit(void *p)
                 bool use_depth = o[0] == 4 && depth_gather && o == depth_gather + 10 &&
                     o[2] == depth_gather[2] && o[8] && o[8] == depth_gather[8] &&
                     !memcmp((const void *)(uintptr_t)o[7], (const void *)(uintptr_t)depth_gather[7], o[8]);
+                id<MTLComputePipelineState> hold_cached = (o[0] == 6 || o[0] == 7) ? ambient_depth_match_hold(o) : nil;
+                if (o[0] == 3) ambient_depth_note_gather(store_depth, o[2], o);
                 depth_gather = store_depth ? o : NULL;
                 if (store_depth) ap = cached_gather;
                 if (use_depth) ap = cached_raise;
+                if (hold_cached) ap = hold_cached;
                 static const MTLSize tgs[8] = {
                     {8, 4, 1}, {1, 1, 1}, {8, 4, 1}, {8, 2, 1}, {8, 8, 1}, {8, 8, 2}, {8, 8, 1}, {8, 8, 1}
                 };
@@ -2115,7 +2197,7 @@ static NTSTATUS submit(void *p)
                     const float spiral[2] = {2.399963f, 12.0f};
                     [compute setBytes:spiral length:sizeof spiral atIndex:4];
                 }
-                if (store_depth || use_depth) [compute setBuffer:ambient_depth offset:0 atIndex:3];
+                if (store_depth || use_depth || hold_cached) [compute setBuffer:ambient_depth offset:0 atIndex:3];
                 if (o[1]) [compute setTexture:OBJ(o[1]) atIndex:0];
                 if (o[2]) [compute setTexture:OBJ(o[2]) atIndex:1];
                 if (o[3]) [compute setTexture:OBJ(o[3]) atIndex:2];
@@ -2491,6 +2573,10 @@ static NTSTATUS submit(void *p)
             while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
         }];
         atomic_fetch_add(&cb_inflight, 1); atomic_store(&cb_last_commit_ns, now_ns());
+        if (occ_retain) {
+            NSMutableArray *keep_occ = occ_retain;
+            [commands addCompletedHandler:^(id<MTLCommandBuffer> _cb) { (void)_cb; (void)keep_occ; }];
+        }
         commit_timed(commands);
         pthread_mutex_unlock(&submit_lock);
         a->serial = serial;

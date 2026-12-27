@@ -51,15 +51,21 @@ use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 pub(crate) mod check;
+mod counted_loops;
+mod first_lane;
 mod flat;
 #[cfg(test)]
 mod group;
 mod logic;
+mod loop_stop;
 mod meet;
 #[cfg(test)]
 mod meet_tests;
+mod meet_together;
 mod need;
 mod same;
+mod superopt;
+mod typed_fuse;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -88,10 +94,12 @@ pub const MEET: u32 = 128;
 pub const FLAT: u32 = 256;
 /// Ways that join only to part again on the same condition ([`flat`]).
 pub const JOIN: u32 = 512;
+/// Bit-exact peephole superoptimization & constant-folding pass ([`superopt`]).
+pub const SUPEROPT: u32 = 1024;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | FLAT | JOIN;
-/// The passes a program gets when none are named: every pass.
-pub const ALL: u32 = MODULE;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | FLAT | JOIN | SUPEROPT;
+/// The passes a program gets when none are named: every default pass (SUPEROPT stays opt-in).
+pub const ALL: u32 = MODULE & !SUPEROPT;
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -108,7 +116,7 @@ enum Key {
 
 /// The blocks reached from the entry, each after the blocks that dominate
 /// it, and each block's children in the dominator tree.
-struct Tree {
+pub(super) struct Tree {
     order: Vec<usize>,
     children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
@@ -221,7 +229,7 @@ fn signed(bits: u32, x: u64) -> i64 {
 }
 
 /// What `v` stands for after the replacements so far.
-fn resolve(repl: &[Option<V>], mut v: V) -> V {
+pub(super) fn resolve(repl: &[Option<V>], mut v: V) -> V {
     while let V::Inst(i) = v {
         match repl[i as usize] {
             Some(r) => v = r,
@@ -232,7 +240,7 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
 }
 
 /// Replaces every value `op` reads by `f` of it.
-fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
+pub(super) fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
     match op {
         Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             *a = f(*a);
@@ -354,6 +362,14 @@ impl Module {
         if passes & NEED != 0 && passes & DEAD != 0 {
             self.drop_dead();
         }
+        if passes & SUPEROPT != 0 && self.superopt() {
+            if passes & (FOLD | REUSE | FACTS) != 0 {
+                let _ = self.merge(passes);
+            }
+            if passes & DEAD != 0 {
+                self.drop_dead();
+            }
+        }
     }
 
     /// Per function: what a call of it does.
@@ -381,7 +397,7 @@ impl Module {
         seen
     }
 
-    fn dominator_tree(&self) -> Tree {
+    pub(super) fn dominator_tree(&self) -> Tree {
         let n = self.blocks.len();
         let succs = |b: usize| successors(self.blocks[b].term);
         // Reverse postorder, as `write` lays the blocks out.
@@ -505,7 +521,7 @@ impl Module {
         }
     }
 
-    fn int_bits(&self, ty: Ty) -> Option<u32> {
+    pub(super) fn int_bits(&self, ty: Ty) -> Option<u32> {
         match self.types[ty.0 as usize] {
             TypeDef::Int(bits) => Some(bits),
             _ => None,
@@ -937,7 +953,7 @@ impl Module {
     }
 
     /// What kind of instruction `i` is for merging.
-    fn class(&self, effects: &[Effect], i: u32) -> Effect {
+    pub(super) fn class(&self, effects: &[Effect], i: u32) -> Effect {
         match &self.insts[i as usize].op {
             Op::Bin(..)
             | Op::Cast(..)
@@ -1542,7 +1558,7 @@ impl Module {
     }
 
     /// Whether instruction `i` must stay whatever reads it.
-    fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
+    pub(super) fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
         match &self.insts[i as usize].op {
             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
             Op::Call(f, _) => effects[*f as usize] == Effect::Writes,

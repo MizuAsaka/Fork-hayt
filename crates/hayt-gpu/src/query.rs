@@ -30,6 +30,35 @@ pub(crate) struct Desc {
 struct Heap {
     object: Object,
     desc: Desc,
+    #[cfg(windows)]
+    metal_buf: Option<crate::metal::SharedBuffer>,
+}
+
+/// Whether native Metal occlusion queries (`HAYT_METAL_OCCLUSION=1`) are enabled.
+pub(crate) fn metal_occlusion_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("HAYT_METAL_OCCLUSION");
+        if on {
+            tracing::info!("HAYT_METAL_OCCLUSION=1: occlusion queries use Metal visibility counting");
+        }
+        on
+    })
+}
+
+/// Returns `(metal_buffer_handle, query_count)` for an occlusion query heap when
+/// `HAYT_METAL_OCCLUSION=1` allocated a backing Metal buffer.
+#[cfg(windows)]
+pub(crate) fn occlusion_buffer(heap: This) -> Option<(crate::metal::Handle, u32)> {
+    if heap.is_null() {
+        return None;
+    }
+    // SAFETY: valid query heap object created by `create`.
+    let h = unsafe { &*heap.cast::<Heap>() };
+    if h.desc.kind != 0 {
+        return None;
+    }
+    h.metal_buf.as_ref().map(|b| (b.handle, h.desc.count))
 }
 
 /// Device method.
@@ -44,9 +73,17 @@ pub(crate) extern "system" fn create(
         return E_INVALIDARG;
     };
     tracing::debug!(?desc, "query heap");
+    #[cfg(windows)]
+    let metal_buf = if desc.kind == 0 && desc.count > 0 && metal_occlusion_on() {
+        crate::metal::metal().and_then(|m| m.new_buffer(desc.count as usize * 8))
+    } else {
+        None
+    };
     let heap = Box::new(Heap {
         object: Object::new(&FUNCTIONS),
         desc,
+        #[cfg(windows)]
+        metal_buf,
     });
     object::hand_out(QUERY_HEAP, heap, iid, &HEAP_IIDS, out)
 }
@@ -60,6 +97,16 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     )
 }
 extern "system" fn release(this: This) -> u32 {
+    #[cfg(windows)]
+    if !this.is_null() {
+        // SAFETY: valid query heap object created by `create`.
+        let h = unsafe { &mut *this.cast::<Heap>().cast_mut() };
+        if let Some(buf) = h.metal_buf.take()
+            && let Some(m) = crate::metal::metal()
+        {
+            m.release(buf.handle);
+        }
+    }
     object::release_boxed::<Heap>(this)
 }
 

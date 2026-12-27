@@ -11,6 +11,8 @@
 
 use std::sync::OnceLock;
 
+use super::pro_look::To;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// A quality level or a count: a small whole number, 4 bytes.
@@ -167,7 +169,58 @@ unsafe fn held(settings: *const u8, at: usize, kind: Kind) -> Option<String> {
     }
 }
 
-/// Logs the block's fields once (`HAYT_TITLE_DUMP=1`), then writes `HAYT_TITLE_SET`'s.
+fn raised(raw: [u8; 4], kind: Kind, to: To) -> Option<[u8; 4]> {
+    let whole = i32::from_le_bytes(raw);
+    match (kind, to) {
+        (Kind::I32, To::AtLeast(least)) => (whole < least).then(|| least.to_le_bytes()),
+        (Kind::I32, To::AtMost(most)) => (whole > most).then(|| most.to_le_bytes()),
+        (Kind::F32, To::AtLeastF(least)) => {
+            (f32::from_le_bytes(raw) < least).then(|| least.to_le_bytes())
+        }
+        (Kind::Bool, To::On) => (raw[0] == 0).then_some([1, 0, 0, 0]),
+        (Kind::Bool, To::Off) => (raw[0] == 1).then_some([0; 4]),
+        _ => None,
+    }
+}
+
+/// Writes `HAYT_PRO_LOOK` adjustments into `settings` except fields overridden by `asked`.
+///
+/// # Safety
+/// `settings` points to the title's writable settings block of [`BLOCK`] bytes.
+unsafe fn look(
+    settings: *mut u8,
+    entries: impl Iterator<Item = (&'static str, To)>,
+    asked: &[(&'static str, usize, Kind, [u8; 4])],
+) -> (Vec<String>, usize) {
+    let (mut changed, mut kept) = (Vec::new(), 0);
+    for (name, to) in entries {
+        let Some(&(name, at, kind)) = FIELDS.iter().find(|f| f.0 == name) else {
+            continue;
+        };
+        if asked.iter().any(|a| a.0 == name) {
+            continue;
+        }
+        // SAFETY: the caller's block.
+        let Some(was) = (unsafe { held(settings, at, kind) }) else {
+            continue;
+        };
+        // SAFETY: `held` checked that `at + 4` is inside the block.
+        let raw = unsafe { settings.add(at).cast::<[u8; 4]>().read_unaligned() };
+        let Some(bytes) = raised(raw, kind, to) else {
+            kept += 1;
+            continue;
+        };
+        let n = if kind == Kind::Bool { 1 } else { 4 };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), settings.add(at), n) };
+        // SAFETY: as above.
+        let now = unsafe { held(settings, at, kind) }.unwrap_or_default();
+        changed.push(format!("{name} {was} to {now}"));
+    }
+    (changed, kept)
+}
+
+/// Logs the block's fields once (`HAYT_TITLE_DUMP=1`), applies `HAYT_PRO_LOOK`, then writes `HAYT_TITLE_SET`'s.
 ///
 /// # Safety
 /// `settings` points to the title's writable settings block of [`BLOCK`] bytes, on the applying thread.
@@ -182,6 +235,20 @@ pub(crate) unsafe fn applying(settings: *mut u8) {
             }
         }
     });
+    if hayt_gpu::pro_look::on() {
+        let list = super::pro_look::settings(true, hayt_gpu::pro_look::rays());
+        // SAFETY: the caller's block.
+        let (changed, kept) = unsafe { look(settings, list, asked()) };
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                turned_up = changed.len(),
+                as_high_already = kept,
+                changed = %changed.join(", "),
+                "HAYT_PRO_LOOK=1"
+            );
+        });
+    }
     for &(name, at, kind, bytes) in asked() {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { held(settings, at, kind) }) else {
@@ -221,6 +288,49 @@ mod tests {
         assert_eq!(got[0].3, 1i32.to_le_bytes());
         assert_eq!(got[1].3, 0.75f32.to_le_bytes());
         assert_eq!(got[2].3, [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn pro_look_entries_match_field_kinds_and_only_raise() {
+        let list = || super::super::pro_look::settings(true, true);
+        for (name, to) in list() {
+            let &(_, _, kind) = FIELDS
+                .iter()
+                .find(|f| f.0 == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            let far = match to {
+                To::AtLeast(_) | To::AtLeastF(_) | To::On => [0; 4],
+                To::AtMost(_) => 9i32.to_le_bytes(),
+                To::Off => [1, 0, 0, 0],
+            };
+            assert!(raised(far, kind, to).is_some(), "{name}");
+        }
+        let get = |block: &[u8], name: &str| {
+            let &(_, at, kind) = FIELDS.iter().find(|f| f.0 == name).unwrap();
+            unsafe { held(block.as_ptr(), at, kind) }.unwrap()
+        };
+        let set = |block: &mut [u8], name: &str, value: [u8; 4]| {
+            let &(_, at, kind) = FIELDS.iter().find(|f| f.0 == name).unwrap();
+            let n = if kind == Kind::Bool { 1 } else { 4 };
+            block[at..at + n].copy_from_slice(&value[..n]);
+        };
+        let mut block = vec![0u8; BLOCK];
+        set(&mut block, "vrs_enabled", [1, 0, 0, 0]);
+        set(&mut block, "decoration_resolution_shift", 1i32.to_le_bytes());
+        set(&mut block, "vehicle_hd_count", 6i32.to_le_bytes());
+        set(&mut block, "timecycle_quality", 3i32.to_le_bytes());
+        set(&mut block, "local_shadow_quality", 0xDEAD_BEEFu32.to_le_bytes());
+        let before = block.clone();
+        let asked = parse("water_quality=1,lod_scale=2");
+        let (changed, kept) = unsafe { look(block.as_mut_ptr(), list(), &asked) };
+        assert_eq!(get(&block, "reflection_quality"), "3");
+        assert_eq!(get(&block, "vrs_enabled"), "0");
+        assert_eq!(get(&block, "vehicle_hd_count"), "6");
+        assert_eq!(get(&block, "water_quality"), "0");
+        assert_eq!((changed.len(), kept), (43 - 4, 2));
+        let mut off = before.clone();
+        assert!(unsafe { look(off.as_mut_ptr(), super::super::pro_look::settings(false, true), &[]) }.0.is_empty());
+        assert_eq!(off, before);
     }
 
     #[test]

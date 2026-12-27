@@ -265,6 +265,7 @@ static uint64_t mtl4_pres_push(id<MTLBuffer> b, size_t *used, const void *p, siz
 }
 #include "tools/metal/fg-projection/projected.h"
 #include "bridge/metal/fg-settle.h"
+static BOOL fg_shadow_checks(void) { return NO; }
 static void mtl4_fg_project_sync_residency(void)
 {
     static id last;

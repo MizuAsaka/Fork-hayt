@@ -1358,16 +1358,17 @@ pub(crate) fn shader_clean() -> u32 {
     *PASSES.get_or_init(|| {
         let on = std::env::var("HAYT_SHADER_CLEAN").ok();
         let passes = std::env::var("HAYT_SHADER_CLEAN_PASSES").ok();
-        let passes = shader_clean_passes(on.as_deref(), passes.as_deref());
+        let superopt = std::env::var("HAYT_SUPEROPT").ok();
+        let passes = shader_clean_passes_with_superopt(on.as_deref(), passes.as_deref(), superopt.as_deref());
         if passes != 0 {
-            tracing::info!(passes, "HAYT_SHADER_CLEAN=1: translated modules get the clean-up passes");
+            tracing::info!(passes, "HAYT_SHADER_CLEAN/HAYT_SUPEROPT: translated modules get the clean-up passes");
         }
         passes
     })
 }
 
 /// [`shader_clean`]'s passes from the two variables; 0 (off) unless the
-/// first is `1`, every pass unless the second is a number.
+/// first is `1`, every default pass unless the second is a number.
 fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
     if on.map(str::trim) != Some("1") {
         return 0;
@@ -1380,9 +1381,63 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
     mask.map_or(all, |m: u32| m & hayt_shader::emit::clean::MODULE)
 }
 
+fn shader_clean_passes_with_superopt(
+    on: Option<&str>,
+    passes: Option<&str>,
+    superopt: Option<&str>,
+) -> u32 {
+    let mut mask = shader_clean_passes(on, passes);
+    if setting(superopt, false) {
+        mask |= hayt_shader::emit::clean::SUPEROPT;
+    }
+    mask
+}
+
+/// `HAYT_LDS_WAITS=1`: remove redundant group barriers around commutative no-return LDS atomics.
+pub(crate) fn lds_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("HAYT_LDS_WAITS").ok().as_deref(), false);
+        if on {
+            tracing::info!("HAYT_LDS_WAITS=1: dropping redundant group barriers around commutative LDS atomics");
+        }
+        on
+    })
+}
+
+/// `HAYT_COUNTED_LOOPS=1`: drop safety loop-limit checks for loops proven to terminate below the limit.
+pub(crate) fn counted_loops() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("HAYT_COUNTED_LOOPS").ok().as_deref(), false))
+}
+
+/// `HAYT_NO_LOOP_DISCARD=1`: replace loop-limit abort discards in color-only pixel shaders with zero output stores.
+pub(crate) fn no_loop_discard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("HAYT_NO_LOOP_DISCARD").ok().as_deref(), false))
+}
+
+/// `HAYT_MEET_TOGETHER=1`: coalesce consecutive independent wave-half hand-overs onto one barrier.
+pub(crate) fn meet_together() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("HAYT_MEET_TOGETHER").ok().as_deref(), false))
+}
+
+/// `HAYT_FIRST_LANE=1`: remove redundant wave first-lane reads and narrow <=32-thread group indices.
+pub(crate) fn first_lane() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("HAYT_FIRST_LANE").ok().as_deref(), false))
+}
+
+/// `HAYT_TYPED_FUSE=1`: fuse consecutive diamond branches sharing the same condition.
+pub(crate) fn typed_fuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("HAYT_TYPED_FUSE").ok().as_deref(), false))
+}
+
 #[cfg(test)]
 mod shader_clean_tests {
-    use super::shader_clean_passes;
+    use super::{shader_clean_passes, shader_clean_passes_with_superopt};
 
     #[test]
     fn the_clean_up_switch_is_off_or_names_its_passes() {
@@ -1394,12 +1449,20 @@ mod shader_clean_tests {
         assert_eq!(shader_clean_passes(Some("1"), Some("lots")), all);
         assert_eq!(shader_clean_passes(Some("1"), Some("6")), 6);
         assert_eq!(shader_clean_passes(Some("1"), Some("0x1")), 1);
-        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all);
+        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), hayt_shader::emit::clean::MODULE);
         // Every pass can be asked for individually, including those left out of defaults.
-        for n in 0..10 {
+        for n in 0..11 {
             assert_eq!(shader_clean_passes(Some("1"), Some(&(1u32 << n).to_string())), 1 << n);
         }
         assert_eq!(shader_clean_passes(Some("1"), Some("0")), 0);
+        assert_eq!(
+            shader_clean_passes_with_superopt(None, None, Some("1")),
+            hayt_shader::emit::clean::SUPEROPT
+        );
+        assert_eq!(
+            shader_clean_passes_with_superopt(Some("1"), None, Some("1")),
+            all | hayt_shader::emit::clean::SUPEROPT
+        );
     }
 }
 

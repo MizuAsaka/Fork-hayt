@@ -765,6 +765,54 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
     } else {
         key
     };
+    let key = if options.lds_waits {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lds waits 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.counted_loops {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"counted loops 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.no_loop_discard {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"no loop discard 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.meet_together {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"meet together 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.first_lane {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first lane 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.typed_fuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"typed fuse 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     let key = if options.agx_fast_valu {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -907,6 +955,12 @@ pub(crate) fn runtime_options() -> hayt_shader::emit::Options {
         ray_own_lanes: crate::mac_switches::ray_own_lanes(),
         bvh_branch: crate::mac_switches::bvh_branch(),
         lds_rounds: crate::mac_switches::lds_rounds(),
+        lds_waits: crate::mac_switches::lds_waits(),
+        counted_loops: crate::mac_switches::counted_loops(),
+        no_loop_discard: crate::mac_switches::no_loop_discard(),
+        meet_together: crate::mac_switches::meet_together(),
+        first_lane: crate::mac_switches::first_lane(),
+        typed_fuse: crate::mac_switches::typed_fuse(),
         descriptor_as_data: descriptor_as_data(),
         halves_whole_wave: crate::mac_switches::whole_wave(),
         // Per program (`host_shader_with`, `HAYT_HALVES_WHOLE_WAVE_LDS`).
@@ -1075,16 +1129,31 @@ pub(crate) fn host_shader_with(
         && hayt_shader::emit::water_fixes_for(&blake3::hash(container).to_hex()[..16]);
     // The fog classifier's fix, through the same mechanism, under its own key.
     let fog = fog_fix_on() && hayt_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
+    let full = crate::full_reflections::on()
+        && hayt_shader::emit::full_reflections_for(&blake3::hash(container).to_hex()[..16]);
     let bounded = makeup_fix_on() && hayt_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
     let translate = |c: &[u8]| {
         // The water's and the fog classifier's fixes wrap every translation of this program (below).
         let translate = |opts: hayt_shader::emit::Options| {
             hayt_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
-            let made = hayt_shader::emit::with_postfx_strips(strips, || {
-                hayt_shader::emit::with_water_fixes(water || fog, || {
-                    hayt_shader::emit::with_view_ends(bounded, || hayt_shader::emit::translate_with(c, opts))
+            let make = |full| {
+                hayt_shader::emit::with_postfx_strips(strips, || {
+                    hayt_shader::emit::with_water_fixes(water || fog, || {
+                        hayt_shader::emit::with_view_ends(bounded, || {
+                            hayt_shader::emit::with_full_reflections(full, || {
+                                hayt_shader::emit::translate_with(c, opts)
+                            })
+                        })
+                    })
                 })
-            });
+            };
+            let made = match make(full) {
+                Err(why) if full => {
+                    tracing::warn!(hash = %&blake3::hash(c).to_hex()[..16], %why, "HAYT_FULL_REFLECTIONS: translating without full-size patch");
+                    make(false)
+                }
+                made => made,
+            };
             hayt_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
                 tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = hayt_shader::native::CODE_EDITED.take(), "a program changed for HAYT_RAIN_LAYER or HAYT_GLASS_SMOOTH translated");
@@ -1190,6 +1259,14 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = ended.as_ref().unwrap_or(build);
+    let filled = full.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "full-size reflections in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"full reflections 1");
+        *h.finalize().as_bytes()
+    });
+    let build = filled.as_ref().unwrap_or(build);
     match CACHE.get() {
         Some(cache) => cached(cache, build, container, translate),
         None => (translate(container), false),
@@ -1834,6 +1911,22 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(all));
         assert_ne!(translation_build(all), translation_build(dead));
         assert_eq!(translation_build(off), translation_build(hayt_shader::emit::Options { shader_clean: 0, ..all }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_batch2_opt_in_passes() {
+        let off = hayt_shader::emit::Options::default();
+        for on in [
+            hayt_shader::emit::Options { lds_waits: true, ..off },
+            hayt_shader::emit::Options { counted_loops: true, ..off },
+            hayt_shader::emit::Options { no_loop_discard: true, ..off },
+            hayt_shader::emit::Options { meet_together: true, ..off },
+            hayt_shader::emit::Options { first_lane: true, ..off },
+            hayt_shader::emit::Options { typed_fuse: true, ..off },
+            hayt_shader::emit::Options { shader_clean: hayt_shader::emit::clean::SUPEROPT, ..off },
+        ] {
+            assert_ne!(translation_build(off), translation_build(on));
+        }
     }
 
     /// The whole-wave switch without its LDS part is another translation,

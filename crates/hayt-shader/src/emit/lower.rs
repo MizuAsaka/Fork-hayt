@@ -23,7 +23,7 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source, USER_DATA};
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
-mod barriers;
+pub(super) mod barriers;
 mod class_range;
 mod atomics;
 mod buffer;
@@ -43,6 +43,7 @@ mod native16;
 mod known;
 pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
+pub(crate) mod lds_waits;
 mod loops;
 mod mac;
 mod mesh;
@@ -1066,6 +1067,7 @@ impl<'a> Lower<'a> {
             if !synced && let Some(b) = lds_rounds::wanted_with(x, group, s.lds_dwords, lockstep) {
                 (split_barriers, synced, unordered) = (b, true, None);
             }
+            split_barriers = lds_waits::fewer(x, lockstep, split_barriers);
             if let Some(plan) = lockstep {
                 split_barriers.extend(plan.barriers.iter().copied());
             }

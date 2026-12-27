@@ -22,6 +22,7 @@ pub mod modules;
 pub mod population;
 mod registry;
 pub mod runtime;
+mod pro_look;
 pub mod settings;
 pub mod speeddrop;
 mod title_fields;

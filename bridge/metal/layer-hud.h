@@ -257,6 +257,7 @@ static NSString *const PRESENT_SOURCE = @
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
     "    uint2 at = min(uint2(v.uv * float2(size)), size - 1);\n"
     "    float4 c = plane.read(at);\n"
+    "    if (c.a <= 0.0f) discard_fragment();\n"
     "    return float4(out_colour(c.rgb), c.a);\n"
     "}\n"
     "struct FpsHud {\n"
