@@ -8,11 +8,11 @@ struct HaytApp: App {
         Window("Hayt", id: "main") {
             Launcher(s: session, updater: updater)
                 .onAppear { if !session.profile.isolated { updater.check() } }
-                .frame(minWidth: 870, minHeight: 640)
-                .preferredColorScheme(.dark).tint(mint)
+                .frame(minWidth: 890, minHeight: 650)
+                .preferredColorScheme(.dark).tint(spice)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.cleanUp() }
         }
-        .defaultSize(width: 980, height: 750)
+        .defaultSize(width: 1000, height: 760)
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {
@@ -43,6 +43,21 @@ enum Page: String, CaseIterable {
         case .support: "questionmark.circle"
         }
     }
+    var subtitle: String {
+        switch self {
+        case .play: "Launch with hardware-tuned defaults for your Mac"
+        case .graphics: "Resolution, upscaling, prewarming, and visual polish"
+        case .controls: "Controllers, DualSense features, and button prompts"
+        case .performance: "Runtime selection, memory budgets, and frame pacing"
+        case .presets: "Saved configurations, community sets, and JSON import/export"
+        case .system: "Runtimes, executable paths, and shared saves folder"
+        case .session: "Live process output and reproducible launch command"
+        case .advanced: "Curated optional switches and expert overrides"
+        case .support: "First-run notes, troubleshooting guides, and issues"
+        }
+    }
+    static let primaryPages: [Page] = [.play, .graphics, .controls, .performance, .presets]
+    static let toolPages: [Page] = [.system, .session, .advanced]
 }
 
 struct Launcher: View {
@@ -54,6 +69,7 @@ struct Launcher: View {
     @ViewState private var search = ""
     @ViewState private var showRawOverrides = false
     @ViewState private var copied = false
+    @ViewState private var copiedManifest = false
     @ViewState private var firstVisit = true
     static let switches = Bundle.main.url(forResource: "switches", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
@@ -61,60 +77,18 @@ struct Launcher: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Image(systemName: "mountain.2.fill").foregroundStyle(mint)
-                    Text("Hayt").bold()
-                }.font(.title).padding(.leading, 12).padding(.bottom, 26)
-                ForEach(Page.allCases, id: \.self) { item in
-                    if item == .support { Spacer() }
-                    if item == .system { Divider().padding(.vertical, 12) }
-                    Button { page = item } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.icon).frame(width: 22)
-                            Text(item.rawValue)
-                            Spacer()
-                        }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
-                            .background(item == page ? mint.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain).foregroundStyle(item == page ? mint : .white.opacity(0.78))
-                }
-                Divider().padding(.vertical, 8)
-                Link(destination: URL(string: "https://github.com/dartersfloss/hayt")!) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right").frame(width: 22)
-                        Text("Source")
-                        Spacer()
-                        Image(systemName: "arrow.up.right").font(.caption)
-                    }.padding(12).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.78))
-                Divider().padding(.vertical, 12)
-                HStack {
-                    Label(s.status, systemImage: "circle.fill").foregroundStyle(s.running ? mint : .secondary)
-                    Spacer()
-                    if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
-                        Text("v" + version).foregroundStyle(.secondary)
-                    }
-                }.font(.caption).padding(.horizontal, 12)
-            }.padding(.horizontal, 14).padding(.top, 42).padding(.bottom, 24).frame(width: 195).background(slate.opacity(0.6))
+            sidebar
             VStack(spacing: 0) {
-                HStack {
-                    Text(page.rawValue).font(.system(size: 28, weight: .bold))
-                    if s.profile.isolated { Label("Separate profile", systemImage: "person.crop.circle").foregroundStyle(mint) }
-                    Spacer()
-                    if page == .play {
-                        Text("\(ProcessInfo.processInfo.physicalMemory >> 30) GB   /   macOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)")
-                            .foregroundStyle(.secondary)
-                    } else if page != .support && page != .session && page != .presets {
-                        Button("Reset launch options") { reset = true }.buttonStyle(.link)
-                    }
-                }.padding(.top, 36).padding(.horizontal, 32).padding(.bottom, 18)
+                header
+                Divider().overlay(Color.white.opacity(0.06))
                 if let release = updater.available {
-                    HStack {
+                    HStack(spacing: 10) {
                         if updater.installing {
                             ProgressView().controlSize(.small)
                             Text(release.mirror == nil ? "Installing \(release.tag_name)… Keep Hayt open."
                                  : "Building \(release.tag_name) from the mirror (a few minutes)… Keep Hayt open.")
                         } else {
+                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(spiceGlow)
                             Text("Hayt \(release.tag_name) is available.").bold()
                             if release.mirror != nil {
                                 Text("From the mirror, as GitHub didn’t answer.").foregroundStyle(.secondary)
@@ -130,8 +104,11 @@ struct Launcher: View {
                                 .disabled(s.profile.isolated || s.running || updater.checking)
                                 .help("Finish setup or stop the game before updating.")
                         }
-                    }.padding(12).background(mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal, 32).padding(.bottom, 12)
+                    }
+                    .padding(12)
+                    .background(spice.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(spice.opacity(0.28), lineWidth: 1))
+                    .padding(.horizontal, 32).padding(.top, 14)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -173,10 +150,13 @@ struct Launcher: View {
                         case .advanced: advanced
                         case .support: support
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 32).padding(.bottom, 28)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 28)
                 }.id(page)
             }
-        }.background(ink).ignoresSafeArea()
+        }
+        .background(obsidian).ignoresSafeArea()
         .onAppear {
             if firstVisit && s.needsSetup { page = .system }
             firstVisit = false
@@ -199,8 +179,120 @@ struct Launcher: View {
         } message: { Text("Restore launch defaults on the next start. Paths and saved F10 choices stay unchanged.") }
     }
 
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 11) {
+                HaytMark(size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("HAYT").font(.system(size: 18, weight: .bold)).tracking(2.0).foregroundStyle(.white)
+                    Text("METAL · ARM64").font(.system(size: 9.5, weight: .semibold, design: .monospaced)).foregroundStyle(spice.opacity(0.88))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 22)
+
+            navLabel("PLAY")
+            ForEach(Page.primaryPages, id: \.self) { navButton($0) }
+
+            navLabel("TOOLS").padding(.top, 14)
+            ForEach(Page.toolPages, id: \.self) { navButton($0) }
+
+            Spacer()
+            navButton(.support)
+
+            HStack(spacing: 8) {
+                let statusColor: Color = s.running ? spice : s.needsSetup ? .orange : ibad
+                Circle().fill(statusColor).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(s.status).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88)).lineLimit(1)
+                    if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                        Text("v" + version).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Link(destination: URL(string: "https://github.com/dartersfloss/hayt")!) {
+                    Image(systemName: "arrow.up.right.square").font(.callout).foregroundStyle(.white.opacity(0.65))
+                }
+                .help("View source on GitHub")
+            }
+            .padding(10)
+            .background(basaltRaised, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.06), lineWidth: 1))
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 12).padding(.top, 42).padding(.bottom, 18)
+        .frame(width: 212)
+        .background(basalt)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(.white.opacity(0.06)).frame(width: 1)
+        }
+    }
+
+    func navLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(1.5)
+            .foregroundStyle(.white.opacity(0.36))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 2)
+    }
+
+    func navButton(_ item: Page) -> some View {
+        let selected = item == page
+        return Button { page = item } label: {
+            HStack(spacing: 10) {
+                Capsule()
+                    .fill(selected ? spice : .clear)
+                    .frame(width: 3, height: 18)
+                Image(systemName: item.icon)
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? spiceGlow : .white.opacity(0.62))
+                Text(item.rawValue)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(selected ? .white : .white.opacity(0.76))
+                Spacer()
+            }
+            .padding(.trailing, 10).padding(.leading, 4).padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .background(selected ? spice.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 10) {
+                    Text(page.rawValue).font(.system(size: 26, weight: .bold))
+                    if s.profile.isolated {
+                        TelemetryChip(text: "Separate profile", icon: "person.crop.circle", tint: ibad)
+                    }
+                }
+                Text(page.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if page == .play {
+                HStack(spacing: 8) {
+                    TelemetryChip(text: "\(ProcessInfo.processInfo.physicalMemory >> 30) GB", icon: "memorychip")
+                    TelemetryChip(text: "macOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)", icon: "apple.logo")
+                    if let cfg = s.effectiveConfig {
+                        let rt = cfg.host.runtime.replacingOccurrences(of: "arm64-", with: "").uppercased()
+                        TelemetryChip(text: rt, icon: "bolt.fill", tint: ibad)
+                    }
+                }
+            } else if page != .support && page != .session && page != .presets {
+                Button("Reset launch options") { reset = true }.buttonStyle(.link)
+            }
+        }
+        .padding(.top, 34).padding(.horizontal, 32).padding(.bottom, 16)
+    }
+
     func heading(_ text: String) -> some View {
-        Text(text.uppercased()).font(.caption.bold()).tracking(1.6).foregroundStyle(.secondary).padding(.top, 5)
+        HStack(spacing: 7) {
+            Circle().fill(spice).frame(width: 5, height: 5)
+            Text(text.uppercased()).font(.caption.bold()).tracking(1.6).foregroundStyle(.secondary)
+        }
+        .padding(.top, 6)
     }
 
     func options(_ list: [Option]) -> some View {
@@ -257,11 +349,37 @@ struct Launcher: View {
 
     var play: some View {
         Group {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("LOCAL GAME").tracking(1.8).font(.caption.bold()).foregroundStyle(mint)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("ARM64 · DIRECT-AIR 2.7")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.6)
+                        .foregroundStyle(spiceGlow)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(obsidian.opacity(0.65), in: Capsule())
+                        .overlay(Capsule().stroke(spice.opacity(0.40), lineWidth: 1))
+                    if let cfg = s.effectiveConfig {
+                        let rt = cfg.host.runtime.replacingOccurrences(of: "arm64-", with: "").uppercased()
+                        Text(rt)
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(1.2)
+                            .foregroundStyle(ibad)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(ibad.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().stroke(ibad.opacity(0.35), lineWidth: 1))
+                    }
+                }
                 Text(s.settings.exe.isEmpty ? "Choose your game" : URL(fileURLWithPath: s.settings.exe).deletingPathExtension().lastPathComponent)
-                    .font(.system(size: 27, weight: .bold)).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 16) {
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1).truncationMode(.middle)
+                if !s.settings.exe.isEmpty {
+                    Text(URL(fileURLWithPath: s.settings.exe).deletingLastPathComponent().lastPathComponent + " / " + URL(fileURLWithPath: s.settings.exe).lastPathComponent)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.58))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                HStack(spacing: 12) {
                     Button {
                         if s.running { page = .session }
                         else if s.needsSetup { page = .system }
@@ -272,15 +390,24 @@ struct Launcher: View {
                         Label(s.running ? "View session" : s.needsSetup ? "Set up Hayt" : s.settings.exe.isEmpty ? "Choose .exe" : "Play game",
                               systemImage: s.running ? "waveform" : s.settings.exe.isEmpty ? "folder.fill" : "play.fill")
                     }.buttonStyle(Primary())
-                    if !s.settings.exe.isEmpty { Button("Change game") { s.choose("exe") }.buttonStyle(.plain) }
-                }.padding(.top, 6)
-            }.padding(26).frame(maxWidth: .infinity, alignment: .leading).background(Skyline()).clipShape(RoundedRectangle(cornerRadius: 18))
+                    if !s.settings.exe.isEmpty {
+                        Button("Change game…") { s.choose("exe") }.buttonStyle(SecondaryCapsule())
+                    }
+                }.padding(.top, 8)
+            }
+            .padding(26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DunesHorizon())
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(spice.opacity(0.24), lineWidth: 1))
+            .shadow(color: .black.opacity(0.32), radius: 14, x: 0, y: 6)
+
             if let cfg = s.effectiveConfig {
                 if !cfg.fallbacks.isEmpty || !cfg.diagnostics.isEmpty {
                     Panel {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("Pre-flight hardware notes", systemImage: "exclamationmark.triangle.fill")
-                                .font(.headline)
+                                .font(.headline).foregroundStyle(spiceGlow)
                             ForEach(cfg.fallbacks) { fb in
                                 Text("Fallback: \(fb.key)=\(fb.value) (\(fb.rule))").font(.callout).foregroundStyle(.secondary)
                             }
@@ -290,26 +417,42 @@ struct Launcher: View {
                         }
                     }
                 }
-                HStack(spacing: 12) {
+                Panel {
                     let idle = cfg.env["HAYT_IDLE_TEXTURE_MEMORY"].flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
-                    let idleText = idle.map { "idle reclaim \($0)s" } ?? "idle reclaim off"
-                    let poolsText = cfg.env["HAYT_SERIES_S_POOLS"] == "fit" ? " · Series S pools: fit" : ""
-                    Label("Configured for your Mac: Apple family \(cfg.host.gpu_family) · \(cfg.host.ram_gb) GB · \(cfg.host.runtime) · \(idleText)\(poolsText)",
-                          systemImage: "checkmark.seal.fill")
-                        .font(.callout).foregroundStyle(mint).lineLimit(1).truncationMode(.tail)
-                }
-                HStack(spacing: 12) {
-                    Text(cfg.manifest).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button("Copy Run Manifest") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(cfg.manifest, forType: .string)
-                    }.buttonStyle(.bordered)
+                    let idleText = idle.map { "Reclaim \($0)s" } ?? "Reclaim off"
+                    HStack(spacing: 10) {
+                        Label("Tuned for this Mac", systemImage: "cpu")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(ibad)
+                        Spacer()
+                        TelemetryChip(text: "Apple \(cfg.host.gpu_family)", tint: ibad)
+                        TelemetryChip(text: "\(cfg.host.ram_gb) GB")
+                        TelemetryChip(text: idleText)
+                        if cfg.env["HAYT_SERIES_S_POOLS"] == "fit" {
+                            TelemetryChip(text: "Series S: fit", tint: spiceGlow)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        Text(cfg.manifest)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(copiedManifest ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(cfg.manifest, forType: .string)
+                            copiedManifest = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedManifest = false }
+                        }.buttonStyle(.bordered).controlSize(.small)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(obsidian.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.05), lineWidth: 1))
                 }
             }
             if s.settings.values["HAYT_SETTINGS_MENU"] != "0" {
                 Label("Press F10 (or fn + F10) in game to change quick settings.", systemImage: "keyboard")
-                    .foregroundStyle(mint)
+                    .font(.callout).foregroundStyle(spiceGlow)
             }
             heading("Launch options")
             options(quick)
@@ -317,7 +460,7 @@ struct Launcher: View {
             case "compute": options(compute)
             case "1":
                 Label("The game's own ray programs, translated to Metal ray queries", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(mint)
+                    .foregroundStyle(ibad)
                 if s.settings.ignoredOverrides.contains(where: { s.settings.extra[$0] != nil }) {
                     Text("Hardware rays ignores conflicting Advanced overrides for tracing and replacement shaders.").foregroundStyle(.secondary)
                 }
@@ -420,7 +563,7 @@ struct Launcher: View {
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             options(advancedExperimental)
             if s.settings.hardwareRays {
-                Text("Hardware rays controls the replacement pack and tracing settings. Conflicting switches are dimmed.").foregroundStyle(mint)
+                Text("Hardware rays controls the replacement pack and tracing settings. Conflicting switches are dimmed.").foregroundStyle(ibad)
             }
             DisclosureGroup(isExpanded: $showRawOverrides) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -453,7 +596,7 @@ struct Launcher: View {
                 HStack(spacing: 8) {
                     Text("EXPERT ENVIRONMENT OVERRIDES").font(.caption.bold()).tracking(1.6).foregroundStyle(.secondary)
                     if !s.settings.extra.isEmpty {
-                        Text("\(s.settings.extra.count) active").font(.caption).foregroundStyle(mint)
+                        Text("\(s.settings.extra.count) active").font(.caption).foregroundStyle(spiceGlow)
                     }
                 }
             }.padding(.top, 8)

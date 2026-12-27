@@ -499,7 +499,7 @@ struct SetupGuide: View {
 
     func row(_ label: String, _ ready: Bool) -> some View {
         Label(label, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.triangle")
-            .foregroundStyle(ready ? mint : .orange)
+            .foregroundStyle(ready ? ibad : .orange)
     }
 
     func command(_ text: String) -> some View {

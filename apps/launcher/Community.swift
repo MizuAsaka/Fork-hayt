@@ -131,7 +131,7 @@ struct CommunityPresets: View {
                     Text(message)
                     Spacer()
                     Button("OK") { store.message = nil }.buttonStyle(.link)
-                }.padding(12).background(mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }.padding(12).background(spice.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
             if tab == "community" { community } else { mine }
         }
@@ -229,7 +229,7 @@ struct CommunityPresets: View {
                     HStack(spacing: 8) {
                         Text(c.name).font(.title3.bold())
                         if c.verified { pill("Maintainer tested", color: .blue) }
-                        if c.isNew() { pill("New", color: mint) }
+                        if c.isNew() { pill("New", color: spice) }
                         if c.mine { pill("Yours", color: .purple) }
                     }
                     Text(byline(c)).font(.callout).foregroundStyle(.secondary)
@@ -237,14 +237,14 @@ struct CommunityPresets: View {
                 Spacer()
                 Button { Task { await store.prefer(c) } } label: {
                     Label("\(c.prefers)", systemImage: c.preferred ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        .foregroundStyle(c.preferred ? mint : .primary)
+                        .foregroundStyle(c.preferred ? spice : .primary)
                 }
                 .disabled(!store.online || c.mine)
                 .help(c.mine ? "Your own config" : c.preferred ? "You prefer this config. Click to take it back."
                       : "Prefer: tell others this config works well for you. Once per Mac.")
             }
             HStack(spacing: 6) {
-                pill(c.chipTag, color: mint)
+                pill(c.chipTag, color: ibad)
                 pill(c.ramTag, color: .orange)
                 if let macos = c.hardware.macos { pill("macOS " + macos, color: .secondary) }
                 if let fps = c.fps { pill(String(format: "%g fps", fps), color: .orange) }
@@ -334,7 +334,7 @@ struct CommunityPresets: View {
             HStack(spacing: 8) {
                 Text(c.name).font(.title3.bold())
                 if c.backup { pill("Backup", color: .orange) }
-                if c.sharedID != nil { pill("Shared", color: mint) }
+                if c.sharedID != nil { pill("Shared", color: spice) }
                 Spacer()
                 Text(c.created.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }
@@ -364,7 +364,7 @@ struct CommunityPresets: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(ink.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+            .background(obsidian.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func copyButton(id: String, text: String) -> some View {
@@ -410,7 +410,7 @@ private struct ConfigFiles: View {
                     Label(configText("Import Configuration…", "导入配置…"), systemImage: "square.and.arrow.down")
                 }.disabled(s.running)
                 if exported {
-                    Label(configText("Exported", "已导出"), systemImage: "checkmark").foregroundStyle(mint)
+                    Label(configText("Exported", "已导出"), systemImage: "checkmark").foregroundStyle(ibad)
                 }
             }
         }
@@ -431,7 +431,7 @@ private struct ConfigFiles: View {
                                 HStack {
                                     Text(label(option, s.settings)).foregroundStyle(.secondary)
                                     Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                    Text(label(option, preview.settings)).foregroundStyle(mint)
+                                    Text(label(option, preview.settings)).foregroundStyle(spiceGlow)
                                 }.fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -446,7 +446,7 @@ private struct ConfigFiles: View {
                         do { try s.apply(preview) } catch { self.error = error.localizedDescription }
                     }.buttonStyle(Primary()).disabled(s.running || preview.changes.isEmpty)
                 }
-            }.padding(24).frame(width: 500).background(slate)
+            }.padding(24).frame(width: 500).background(basalt)
         }
         .alert(configText("Configuration error", "配置错误"), isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -549,7 +549,7 @@ struct ShareConfigSheet: View {
             Text(SwitchLine.format(config.switches))
                 .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                .background(ink.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                .background(obsidian.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
             Text("Shared publicly with macOS \(MacHardware.macOS). Controls, folders and paths are never shared. Do not add links, file hashes or build numbers: the server refuses them.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(error).foregroundStyle(.red) }

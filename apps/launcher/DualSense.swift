@@ -105,7 +105,7 @@ struct PadPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Label(status.title, systemImage: status.count == 0 ? "gamecontroller" : "gamecontroller.fill")
-                    .font(.headline).foregroundStyle(status.count == 0 ? Color.secondary : mint)
+                    .font(.headline).foregroundStyle(status.count == 0 ? Color.secondary : ibad)
                 Text(status.detail).foregroundStyle(.secondary)
                 if settings.padValue("HAYT_HOST_PADS") == "0" {
                     Label("Return to Controls and turn on Game controllers.", systemImage: "exclamationmark.triangle")
@@ -127,7 +127,7 @@ struct PadPanel: View {
                     Text("Driving, USB audio, radio and more").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            .tint(mint)
+            .tint(spice)
             Text("Saved F10 choices take priority. Choose Default in F10 to use the launcher setting.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -135,7 +135,7 @@ struct PadPanel: View {
 
     private var advanced: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Experimental · supported Series build").font(.headline).foregroundStyle(mint)
+            Text("Experimental · supported Series build").font(.headline).foregroundStyle(spiceGlow)
             Text("Driving, game effects, map gestures, USB audio and prompt replacement need a supported build. Default follows the launch environment.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(PadOptions.advanced, id: \.title) { section in
@@ -175,7 +175,7 @@ struct PadPanel: View {
                 Text(title.uppercased()).tracking(1.4).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !live || options.contains(where: { settings.padDisabledReason($0.id) == nil }) {
-                    Text(live ? "Live in F10" : "Next launch").foregroundStyle(live ? mint : .secondary)
+                    Text(live ? "Live in F10" : "Next launch").foregroundStyle(live ? ibad : .secondary)
                 }
             }.font(.caption.bold()).foregroundStyle(.secondary)
             Panel {
