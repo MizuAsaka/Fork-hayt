@@ -21,18 +21,17 @@ Hayt for Apple Silicon • First launch
    folder you extracted), and open Hayt.app again:
        xattr -dr com.apple.quarantine ~/Desktop/Hayt
 
-4. Follow the System page to install prerequisites and choose your own
-   Apple Game Porting Toolkit .dmg. The first build takes about an hour
-   and needs about 15 GB free. Keep Hayt open while setup runs.
+4. Follow the System page (or run ./setup.sh) to set up the native ARM64
+   runtime and Metal bridge. Shaders compile natively with Direct-AIR 2.7
+   (no Apple Metal Shader Converter or GPTK .dmg required). Adding an
+   Apple Game Porting Toolkit 4.0 beta 4+ .dmg is optional if you want
+   Apple CrossArchitecture.framework instead of FEX-darwin or Mast.
 
-5. On Play, choose your own game’s .exe outside the Hayt folder.
-   Start with Series S. Use No rays for the highest expected frame rate,
-   or Hardware rays for fast ray tracing on supported Macs. This mode
-   automatically enables the replacement shaders.
+5. On Play, choose your own title executable outside the Hayt folder.
+   Hayt automatically applies hardware-aware defaults for your Mac’s
+   Apple Silicon GPU family and memory tier.
 
-The first launch may show a black screen for a minute, then run at
-1–15 fps for 10 minutes or more. Water, effects and objects may be missing
-while shaders compile. When the shader counter reaches zero, quit and
-start again. Changing lighting can trigger another shader warm-up.
+The first launch compiles and caches native Metal shader libraries via
+Direct-AIR; subsequent launches reuse the warm cache.
 
-Project: https://github.com/sahib453/Hayt
+Project: https://github.com/dartersfloss/hayt

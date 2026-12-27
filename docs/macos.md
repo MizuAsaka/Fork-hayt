@@ -667,9 +667,8 @@ An explicit choice takes priority. Xbox layout and other builds keep their origi
 Check for `PlayStation symbols enabled` during a load-only run and compare the pause menu
 and HUD in play. No controller, icon movie or game file is distributed with the code.
 
-The icon renderer, format readers and loader helpers are from
-[prex-xo's Hayt port](https://github.com/sahib453/Hayt/pull/21) of
-earlier GPL-3.0-or-later projects (see [NOTICE](../NOTICE)) (commit `a16f0bf` of the Hayt port).
+The icon renderer, format readers and loader helpers are derived from
+earlier GPL-3.0-or-later projects (see [NOTICE](../NOTICE)).
 Automatic prompts follow the active input and use the PC key bindings.
 
 #### Wine controllers
