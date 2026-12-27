@@ -450,6 +450,9 @@ fn codesign_field(path: &Path, field: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn verify_or_resign_mast_bridges(mast_fw: &Path, bridge_dir: &Path) -> Result<()> {
+    if hayt_core::run_config::mast_framework_allows_external_bridges(mast_fw) {
+        return Ok(());
+    }
     let mast_bin = [
         mast_fw.join("mast"),
         mast_fw.join("Versions/Current/mast"),

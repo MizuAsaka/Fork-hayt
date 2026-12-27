@@ -24,6 +24,9 @@ trap 'rm -f "$tmp"' EXIT
 cp -f "$built" "$tmp"
 install_name_tool -id @rpath/libhayt_native_mast.dylib "$tmp" 2>/dev/null || true
 
+has_local_sign_id() {
+    [ -n "$1" ] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$1\""
+}
 sign_id="${WINE_SIGNING_IDENTITY:-}"
 if [ -z "$sign_id" ]; then
     for mast_cand in \
@@ -31,13 +34,19 @@ if [ -z "$sign_id" ]; then
         "$root/target/mast/mast.framework/mast" \
         "$root/target/mast/mast.framework/Versions/Current/mast"; do
         [ -n "$mast_cand" ] && [ -f "$mast_cand" ] || continue
-        sign_id="$(codesign -dvv "$mast_cand" 2>&1 | awk -F= '/^Authority=/{print $2; exit}')"
-        [ -n "$sign_id" ] && break
+        cand_id="$(codesign -dvv "$mast_cand" 2>&1 | awk -F= '/^Authority=/{print $2; exit}')"
+        if has_local_sign_id "$cand_id"; then
+            sign_id="$cand_id"
+            break
+        fi
     done
 fi
 if [ -z "$sign_id" ] && [ -f "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" ]; then
-    sign_id="$(codesign -dvv "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" 2>&1 \
+    cand_id="$(codesign -dvv "$out/mast-bridges/hayt-metal/libhayt_metal_mast.dylib" 2>&1 \
         | awk -F= '/^Authority=/{print $2; exit}')"
+    if has_local_sign_id "$cand_id"; then
+        sign_id="$cand_id"
+    fi
 fi
 if [ -n "$sign_id" ] && [ "$sign_id" != "-" ]; then
     codesign --force --options runtime --timestamp=none --identifier hayt_native_mast --sign "$sign_id" "$tmp"
