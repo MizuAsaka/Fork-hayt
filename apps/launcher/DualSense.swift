@@ -35,7 +35,7 @@ struct PadStatus: Equatable {
 struct DualSenseControls: View {
     @Binding var settings: Settings
     let seed: Settings
-    @State private var showing = false
+    @ViewState private var showing = false
 
     var body: some View {
         HStack {
@@ -56,9 +56,9 @@ private struct DualSenseSettings: View {
     @Binding var settings: Settings
     let seed: Settings
     @Environment(\.dismiss) private var dismiss
-    @State private var status = PadStatus()
-    @State private var expanded = false
-    @State private var reset = false
+    @ViewState private var status = PadStatus()
+    @ViewState private var expanded = false
+    @ViewState private var reset = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

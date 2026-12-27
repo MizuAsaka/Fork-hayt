@@ -1,5 +1,10 @@
 import SwiftUI
 
+// macOS 27's SwiftUI SDK declares an attached @State macro backed by SwiftUIMacros,
+// which Xcode ships but Command Line Tools omit. Aliasing SwiftUI.State resolves to
+// the underlying @propertyWrapper directly so Hayt.app builds with CLT alone (no Xcode).
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 let mint = Color(red: 0.38, green: 0.95, blue: 0.77)
 let ink = Color(red: 0.046, green: 0.057, blue: 0.083)
 let slate = Color(red: 0.085, green: 0.102, blue: 0.14)

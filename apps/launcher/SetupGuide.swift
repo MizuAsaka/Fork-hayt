@@ -177,14 +177,14 @@ private struct LoaderCheck: Equatable, Sendable {
 struct SetupGuide: View {
     @ObservedObject var s: Session
     let showSession: () -> Void
-    @State private var prerequisites: Prerequisites?
-    @State private var revision = 0
-    @State private var confirm = false
-    @State private var expand = false
-    @State private var confirmFSR = false
-    @State private var confirmMast = false
-    @State private var confirmARM64 = false
-    @State private var loaderCheck: LoaderCheck?
+    @ViewState private var prerequisites: Prerequisites?
+    @ViewState private var revision = 0
+    @ViewState private var confirm = false
+    @ViewState private var expand = false
+    @ViewState private var confirmFSR = false
+    @ViewState private var confirmMast = false
+    @ViewState private var confirmARM64 = false
+    @ViewState private var loaderCheck: LoaderCheck?
     // The optional FSR 4 step was put off. It stays on this page as one line and can be installed any time.
     @AppStorage("fsrSkipped") private var fsrSkipped = false
     @AppStorage("arm64Skipped") private var arm64Skipped = false

@@ -51,25 +51,26 @@ swiftc apps/launcher/Bindings.swift apps/launcher/Launch.swift apps/launcher/Run
     tools/tests/Launcher.swift -o "$TMP/launcher-tests"
 "$TMP/launcher-tests"
 
+step "Full 12-file SwiftUI launcher type-check"
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-    step "Full 12-file SwiftUI launcher type-check (Xcode)"
-    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc \
-        -target arm64-apple-macosx15.0 -typecheck \
-        apps/launcher/RunConfig.swift \
-        apps/launcher/Launch.swift \
-        apps/launcher/Bindings.swift \
-        apps/launcher/Controls.swift \
-        apps/launcher/Update.swift \
-        apps/launcher/Session.swift \
-        apps/launcher/Style.swift \
-        apps/launcher/SetupGuide.swift \
-        apps/launcher/DualSense.swift \
-        apps/launcher/App.swift \
-        apps/launcher/CommunityModel.swift \
-        apps/launcher/Community.swift
+    SWIFTC_CHECK="env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc"
 else
-    printf '==> [tier3] Xcode.app not installed; skipping full SwiftUI macro type-check\n'
+    SWIFTC_CHECK="swiftc"
 fi
+$SWIFTC_CHECK \
+    -target arm64-apple-macosx15.0 -typecheck \
+    apps/launcher/RunConfig.swift \
+    apps/launcher/Launch.swift \
+    apps/launcher/Bindings.swift \
+    apps/launcher/Controls.swift \
+    apps/launcher/Update.swift \
+    apps/launcher/Session.swift \
+    apps/launcher/Style.swift \
+    apps/launcher/SetupGuide.swift \
+    apps/launcher/DualSense.swift \
+    apps/launcher/App.swift \
+    apps/launcher/CommunityModel.swift \
+    apps/launcher/Community.swift
 
 for test_script in \
     tools/tests/bridge-config-apply.sh \

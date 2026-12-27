@@ -422,10 +422,13 @@ say "building native Hayt host CLI (hayt)"
 [[ -f hayt.toml ]] || cp hayt.example.toml hayt.toml
 cargo build --release -p hayt-cli || die "failed to build hayt CLI"
 
+say "building Hayt.app launcher"
+bash "$ROOT/Build Launcher.command" || warn "Hayt.app build failed; you can still launch titles with ./target/release/hayt run --runtime mast"
+
 "$ROOT/target/release/hayt" doctor || true
 
 print
 print -P "%F{green}Hayt Mast setup finished.%f"
 print "Runtime: Mast Framework ($mast_fw) — no Apple Developer account or Wine loader signing required."
-print "Start a title with:"
+print "Open Hayt.app next to setup.sh, or start a title from Terminal with:"
 print "  ./target/release/hayt run --runtime mast \"/path/to/<title>.exe\""

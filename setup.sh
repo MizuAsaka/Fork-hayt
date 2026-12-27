@@ -542,6 +542,8 @@ fi
 say "building native Hayt host CLI (hayt)"
 [[ -f hayt.toml ]] || cp hayt.example.toml hayt.toml
 cargo build --release -p hayt-cli || die "failed to build hayt CLI"
+say "building Hayt.app launcher"
+bash "$ROOT/Build Launcher.command" || warn "Hayt.app build failed; you can still launch titles with ./target/release/hayt run"
 "$ROOT/target/release/hayt" doctor || true
 
 print
@@ -551,5 +553,5 @@ if (( has_crossarch )); then
 else
   print "Translator: FEX-darwin (drop GPTK 4.0 beta 4+ .dmg in ~/Downloads and re-run ./setup.sh for CrossArchitecture)."
 fi
-print "Start a title on Native ARM64 Wine + Native Metal with:"
+print "Open Hayt.app next to setup.sh, or start a title from Terminal with:"
 print "  ./target/release/hayt run \"/path/to/<title>.exe\""

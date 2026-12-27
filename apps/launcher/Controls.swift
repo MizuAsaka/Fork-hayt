@@ -2,10 +2,10 @@ import SwiftUI
 
 struct Controls: View {
     let settings: Settings
-    @State private var editing = false
-    @State private var custom: [String] = []
-    @State private var confirmReset = false
-    @State private var resetError = ""
+    @ViewState private var editing = false
+    @ViewState private var custom: [String] = []
+    @ViewState private var confirmReset = false
+    @ViewState private var resetError = ""
 
     private func reload() {
         custom = (try? Bindings(root: root, environment: settings.process(root: root).environment ?? [:]))?.customized ?? []
@@ -64,10 +64,10 @@ struct Controls: View {
 private struct BindingEditor: View {
     let settings: Settings
     @Environment(\.dismiss) var dismiss
-    @State private var model: Bindings?
-    @State private var error = ""
-    @State private var controller = false
-    @State private var search = ""
+    @ViewState private var model: Bindings?
+    @ViewState private var error = ""
+    @ViewState private var controller = false
+    @ViewState private var search = ""
 
     private static let labels = [
         "sprint": "Jump (A)", "jump": "Melee / climb (X)", "crouch": "Sprint (L3)",

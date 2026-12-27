@@ -93,16 +93,16 @@ struct CommunityPresets: View {
     @AppStorage("communityTab") private var tab = "community"
     @AppStorage("communitySort") private var sort = CommunitySort.match
     @AppStorage("communityOnlyThisMac") private var onlyThisMac = false
-    @State private var copiedID: String?
-    @State private var applying: CommunityConfig?
-    @State private var restoring: SavedConfig?
-    @State private var sharing: SavedConfig?
-    @State private var reporting: CommunityConfig?
-    @State private var reportReason = ""
-    @State private var renaming: SavedConfig?
-    @State private var newName = ""
-    @State private var saveName = ""
-    @State private var importText = ""
+    @ViewState private var copiedID: String?
+    @ViewState private var applying: CommunityConfig?
+    @ViewState private var restoring: SavedConfig?
+    @ViewState private var sharing: SavedConfig?
+    @ViewState private var reporting: CommunityConfig?
+    @ViewState private var reportReason = ""
+    @ViewState private var renaming: SavedConfig?
+    @ViewState private var newName = ""
+    @ViewState private var saveName = ""
+    @ViewState private var importText = ""
 
     private var hw: CommunityConfig.Hardware { MacHardware.hardware }
 
@@ -392,9 +392,9 @@ struct CommunityPresets: View {
 // File imports never go through the community switch parser or restore a whole saved config.
 private struct ConfigFiles: View {
     @ObservedObject var s: Session
-    @State private var pending: ConfigFile.Preview?
-    @State private var error: String?
-    @State private var exported = false
+    @ViewState private var pending: ConfigFile.Preview?
+    @ViewState private var error: String?
+    @ViewState private var exported = false
 
     var body: some View {
         Panel {
@@ -517,12 +517,12 @@ struct ShareConfigSheet: View {
     let onShared: (String, [String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("communityAuthor") private var author = ""
-    @State private var name = ""
-    @State private var note = ""
-    @State private var fps = ""
-    @State private var scope = 0
-    @State private var sending = false
-    @State private var error: String?
+    @ViewState private var name = ""
+    @ViewState private var note = ""
+    @ViewState private var fps = ""
+    @ViewState private var scope = 0
+    @ViewState private var sending = false
+    @ViewState private var error: String?
 
     private var hardware: CommunityConfig.Hardware {
         var hw = MacHardware.hardware

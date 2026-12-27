@@ -48,12 +48,12 @@ enum Page: String, CaseIterable {
 struct Launcher: View {
     @ObservedObject var s: Session
     @ObservedObject var updater: Updater
-    @State private var page = Page.play
-    @State private var warn = false
-    @State private var reset = false
-    @State private var search = ""
-    @State private var copied = false
-    @State private var firstVisit = true
+    @ViewState private var page = Page.play
+    @ViewState private var warn = false
+    @ViewState private var reset = false
+    @ViewState private var search = ""
+    @ViewState private var copied = false
+    @ViewState private var firstVisit = true
     static let switches = Bundle.main.url(forResource: "switches", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
         .split(separator: "\n").map(String.init) ?? []
