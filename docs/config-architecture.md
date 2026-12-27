@@ -1,30 +1,33 @@
 # Configuration & HardwarePolicy Architecture
 
-Hayt replaces scattered shell defaults and implicit environment sentinel flags with a single typed resolver in `crates/hayt-core/src/run_config.rs` shared by the host CLI (`hayt`), the SwiftUI launcher (`Hayt.app`), and the ARM64EC runtime (`hayt-rt.exe`).
+Hayt replaces scattered shell defaults and implicit environment sentinel flags with a single typed resolver in `crates/hayt-core/src/run_config.rs` shared by the host CLI (`hayt`), the SwiftUI launcher (`Hayt.app`), and the guest runtime (`hayt-rt.exe`).
 
-## 5-Layer Linear Precedence
+## 6-Layer Linear Precedence
 
-Every run resolves settings in deterministic order (later layers win, while safety clamps emit explicit fallback diagnostics):
+Every run resolves settings in deterministic order (later layers override earlier ones, while coded safety fallbacks always emit diagnostics):
 
-1. **Built-in Defaults:** Registry defaults in `crates/hayt-core/src/run_config.rs`.
-2. **Declarative Profile (`profiles/*.toml`):** Intent-oriented profiles (`default`, `16gb-safe`, `series-s-1080p-rt`, `seriesx-1440p-rt`, `seriesx-1440p-high-rt`, `seriesx-4k-rt`, `bench-seriesx-1440p-nofg`).
-3. **Hardware Policy (`HardwarePolicy`):** Deterministic rules keyed by detected or simulated `HostCaps` (`gpu_family` 7–10, `ram_gb`, `macos_major`, `runtime`, `fsr4_installed`).
-4. **F10 `settings.ini`:** Title-local user preferences when present.
-5. **Explicit CLI / Environment Overrides:** `--output`, `--rays`, `--fg`, `--hdr`, `--runtime`, `--set KEY=VAL`, and `HAYT_*` environment variables.
+1. **`CompiledDefault`:** Compiled baseline and verified `EngineBaseline` defaults (Direct-AIR 2.7, Metal 4 command/FX/pass merge/compute lookahead, TBDR `MTLStoreActionDontCare`, MetalFX direct output, occlusion queries, AGX shader optimizations, etc.).
+2. **`HardwarePolicy`:** Deterministic rules derived from detected or simulated `HostCaps` (`gpu_family` 7–10, `ram_gb`, `macos_major`, `runtime`: `arm64-crossarch` / `arm64-fex` / `arm64-mast`, `fsr4_installed`).
+3. **`Profile`:** Declarative `profiles/*.toml` (`default`, `16gb-safe`, `series-s-1080p-rt`, `seriesx-1440p-rt`, `seriesx-1440p-high-rt`, `seriesx-4k-rt`, `bench-seriesx-1440p-nofg`) covering `[intent]` plus optional `[title_set]` and `[experimental_overrides]`.
+4. **`SettingsIni`:** Title-local F10 in-game `settings.ini` preferences when present.
+5. **`ExplicitEnv`:** Explicit CLI flags (`--output`, `--rays`, `--fg`, `--hdr`, `--runtime`, `--set KEY=VAL`) and `HAYT_*` environment variables.
+6. **`Fallback`:** Coded safety and capability fallbacks (always logged, never silent).
 
 ## Apple Silicon HardwarePolicy Matrix (Families 7–10)
 
 | Host Dimension | Policy Effect |
 |---|---|
-| **Apple 7–8 (M1 / M2)** | Disables Apple 9+/10-only paths (`HAYT_AGX_FAST_VALU=0`, `HAYT_METALFX_FG_PROJECT=0`), uses port FSR 4 kernels. |
-| **Apple 9 (M3 / M4)** | Enables M3/M4 simdgroup FSR 4 kernels (`HAYT_FSR4_KERNELS=hayt`), async FG queue on macOS 26+, and Series X RT headroom on 24 GB+ Macs. |
-| **Apple 10 (M5+)** | Enables Apple 10 hardware projection (`HAYT_METALFX_FG_PROJECT=1`) and native ML/tensor paths where configured. |
-| **16 GB RAM** | Clamps DirectStorage memcache (`HAYT_DSTORAGE_MEMCACHE_MB=256`) and conservative Metal heap budgets. |
-| **24–36 GB RAM** | Mid-tier memcache (`HAYT_DSTORAGE_MEMCACHE_MB=512`). |
-| **48–64 GB+ RAM** | High-headroom memcache (`HAYT_DSTORAGE_MEMCACHE_MB=1024+`) and generous RT/heap budgets. |
-| **macOS 15** | Clamps Metal 4 (`HAYT_METAL4_CMD=0`) and Frame Generation (`HAYT_METALFX_FG=0`) off with fallback diagnostics. |
-| **macOS 26** | Applies `HAYT_METAL_MTL4_COMPILER=0` fallback (`fallback:macos26-mtl4-compiler-crash`) while keeping Metal 4 command queues active. |
-| **macOS 27+** | Full Native ARM64 Wine 12 + Metal 4 compiler + CrossArchitecture.framework support. |
+| **Apple 7–8 (M1 / M2)** | `HAYT_METAL_BOUNDS=1`, `HAYT_METAL_IR_YIELD=1`, `HAYT_NATIVE_ATOMICS=0`, `HAYT_NATIVE_F16=0`, `HAYT_AGX_FAST_VALU=0`, `HAYT_METAL_RT_TOP_REFIT=0`, `HAYT_FSR4_KERNELS=port`. |
+| **Apple 9 (M3 / M4)** | `HAYT_NATIVE_ATOMICS=1`, `HAYT_NATIVE_F16=1`, `HAYT_AGX_FAST_VALU=1`, `HAYT_FSR4_KERNELS=hayt`, `HAYT_METALFX_FG_SETTLE=1`, `HAYT_METALFX_FG_FLOW_DIV=4`, `HAYT_MTL4_CLAMP_BARRIER=1`, `HAYT_METAL_TARGET_EVICT_ANY=0`, `HAYT_WIRE_OVERLAY=0`. |
+| **Apple 10 (M5+)** | `HAYT_NATIVE_ATOMICS=1`, `HAYT_NATIVE_F16=1`, `HAYT_AGX_FAST_VALU=1`, `HAYT_METALFX_FG_SPACING=1`, `HAYT_METAL_PRESENT_FILTER=metalfx`, `HAYT_METALFX_FG_SETTLE=1`, `HAYT_METAL_TARGET_EVICT_ANY=1`, `HAYT_WIRE_OVERLAY=1`. |
+| **<= 16 GB RAM** | `HAYT_METAL_GOVERNOR=1`, `HAYT_METAL_BUF_HEAP_MB=64`, `HAYT_METAL_TEX_HEAP_MB=32`, `HAYT_METAL_KEPT_MIPS_MB=320`, `HAYT_DSTORAGE_MEMCACHE_MB=256`, `HAYT_DSTORAGE_MEMCACHE_ZLIB_MB=128`, `HAYT_METAL_RT_POSITIONS_MB=256`, `HAYT_IDLE_TEXTURE_MEMORY=30`. |
+| **24 GB RAM** | `HAYT_DSTORAGE_MEMCACHE_MB=1024`, `HAYT_DSTORAGE_MEMCACHE_ZLIB_MB=256`, `HAYT_METAL_RT_POSITIONS_MB=512`, `HAYT_IDLE_TEXTURE_MEMORY=30`. |
+| **36 GB RAM** | `HAYT_METAL_TEX_HEAP_MB=64`, `HAYT_DSTORAGE_MEMCACHE_MB=1024`, `HAYT_DSTORAGE_MEMCACHE_ZLIB_MB=512`, `HAYT_METAL_RT_POSITIONS_MB=512`, `HAYT_IDLE_TEXTURE_MEMORY=60`. |
+| **>= 48 GB RAM** | `HAYT_METAL_TEX_HEAP_MB=64`, `HAYT_DSTORAGE_MEMCACHE_MB=4096`, `HAYT_DSTORAGE_MEMCACHE_ZLIB_MB=1024`, `HAYT_METAL_RT_POSITIONS_MB=512`, `HAYT_IDLE_TEXTURE_MEMORY=60`. |
+| **Series S console profile** | Automatically sets `HAYT_SERIES_S_POOLS=fit` unless explicitly or profile-overridden. |
+| **macOS 15 (< 26)** | Coded fallback disables `HAYT_METAL4_CMD=0`, `HAYT_MTL4_FX=0`, and `HAYT_METALFX_FG=0` (`macos-pre26-no-mtl4`). |
+| **macOS 26** | Coded fallback forces `HAYT_METAL_MTL4_COMPILER=0` (`macos26-mtl4-compiler-crash`) while keeping Metal 4 command queues active. |
+| **macOS 27+** | Full Metal 4 command queues and compiler, Native ARM64 Wine 12 (`arm64-crossarch` / `arm64-fex`), and external Mast Framework (`arm64-mast`). |
 
 ## Startup Manifest & Reproducibility Hashes
 
@@ -39,7 +42,7 @@ hayt-run: profile=seriesx-1440p-rt intent=31f108ec effective=692a9da9 | console=
 
 ## Validation & Typos (`--strict` / `--allow-var`)
 
-Inspect or validate any configuration without launching Wine:
+Inspect or validate any configuration without launching a runtime:
 
 ```bash
 hayt config profiles
@@ -53,4 +56,4 @@ Unknown `HAYT_*` variables produce a Levenshtein typo suggestion and fail under 
 ## Shader Cache Decoupling & BridgeConfig ABI 41
 
 - `crates/hayt-gpu/src/shader_cache.rs` keys cache buckets on explicit `SHADER_CACHE_FORMAT_VERSION` and `shader_option_bitmask()` rather than `include_bytes!("shader_cache.rs")`, avoiding spurious cache invalidations on unrelated edits.
-- `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`) defines 38 explicit `u64` fields (ABI 41) sent to the Metal bridge via `Call::Configure = 31` right after `Call::Init`. Exact struct size and field offsets are verified by `tools/tests/bridge-abi-parity.sh`.
+- `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`) defines 34 explicit `u64` fields plus `reserved: [u64; 4]` (38 `u64` slots / 304 bytes total, ABI 41) sent to the Metal bridge via `Call::Configure = 31` right before `Call::Init`. Exact struct size and field offsets are verified by `tools/tests/bridge-abi-parity.sh`.

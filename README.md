@@ -2,54 +2,65 @@
 
 **Hayt** is a clean-room, GPL-3.0-or-later **ARM64/Metal** compatibility layer for Apple Silicon (M1–M5, Apple GPU families 7–10, 16 GB+ unified memory).
 
-Hayt runs natively on Apple Silicon via **ARM64 Wine 12 + ARM64EC** (Apple `CrossArchitecture.framework` default, FEX-darwin optional) with a modular native Metal 3 / Metal 4 bridge, typed hardware-aware configuration, a single native macOS host CLI (`hayt`), a SwiftUI launcher (`Hayt.app`), and a clean-room benchmarking and 4-tier regression testing suite.
+Hayt runs natively on Apple Silicon via **Native ARM64 Wine 12 + ARM64EC** (`CrossArchitecture.framework` or `FEX-darwin`) or an externally installed **Mast Framework** (`--runtime mast` on macOS 27+, bypassing Wine and `wineserver`), with zero Rosetta 2 and zero external Apple Metal Shader Converter (`libmetalirconverter`) or GPTK `.dmg` requirement.
+
+## Requirements
+
+- Apple Silicon Mac (M1–M5, Apple GPU families 7–10)
+- macOS 15+ (macOS 26+ for Metal 4 and MetalFX Frame Generation; macOS 27+ for Mast Framework)
+- 16 GB+ unified memory
+- Xcode Command Line Tools (no full `Xcode.app` required)
+- Your own legally obtained title files (see [Asset Policy](docs/asset-policy.md))
+- *Optional:* Apple Game Porting Toolkit 4.0 beta 4+ `.dmg` only if selecting Apple `CrossArchitecture.framework` under ARM64 Wine (`FEX-darwin` and Mast work without it)
 
 ## Key Architecture Highlights
 
-- **ARM64-Only Native Pipeline:** No Rosetta 2, x86_64 Wine shim layers, or external Apple Metal Shader Converter (`libmetalirconverter.dylib`) dependency. Built-in Direct-AIR 2.7 (`MTLB`) compilation, native `arm64` Metal bridge (`bridge/metal/`), native ARM64 Wine 12 host, and `arm64ec-pc-windows-msvc` runtime (`hayt-rt.exe`).
-- **Unified Typed Configuration (`crates/hayt-core/src/run_config.rs`):**
-  - 5-layer linear precedence (`Built-in Defaults → Declarative Profile → Hardware Policy → F10 settings.ini → Explicit CLI / Env Overrides`).
-  - Deterministic `HardwarePolicy` covering Apple GPU families 7–10, 16 GB–64 GB+ unified memory tiers, and macOS 15/26/27+ safety clamps.
-  - Declarative profiles under `profiles/*.toml` (`default`, `16gb-safe`, `series-s-1080p-rt`, `seriesx-1440p-rt`, `seriesx-1440p-high-rt`, `seriesx-4k-rt`, `bench-seriesx-1440p-nofg`).
-  - Single-line `hayt-run:` startup manifest with `blake3` `intent=` and `effective=` hashes for reproducible bug reports and A/B runs.
-  - Strict unknown-variable validation with Levenshtein typo suggestions (`--strict`, `--allow-var`).
-- **Typed Rust ↔ Obj-C Bridge ABI (`BridgeConfig`, ABI 41):**
-  - Shared `#[repr(C)]` configuration block (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`) transmitted via `Call::Configure` and verified in CI by `tools/tests/bridge-abi-parity.sh`.
-  - Modular Metal bridge headers (`bridge-{preamble,init,present,pipelines,submit,resources}.h`) with Settle Frame Generation, partitioned `MTLResidencySet`s, M3/M4 simdgroup FSR 4 kernels, opt-in Metal 4 present/stall controls, and native opt-in `visual-shot.h` frame capture.
-- **Single Native Host CLI (`hayt`) & SwiftUI Launcher (`Hayt.app`):**
-  - `hayt run`, `hayt config`, `hayt prewarm`, `hayt doctor`, `hayt bench`, `hayt test`.
-  - `Hayt.app` resolves effective settings and diagnostics live via `hayt config --effective --format json`.
-- **Clean-Room Standardized Benchmarking (`tools/bench/`):**
-  - Speaks the generic `scenario.jsonl` benchmark protocol so user-supplied benchmark mod packs plug in externally via `--bench-dir` / `HAYT_BENCH_DIR` without committing third-party binaries or tracks.
+- **Direct-AIR 2.7 (`MTLB` v2.8) & AGX Shader Pipeline:** Built-in SSA → Apple AIR 2.7 compiler (`crates/hayt-shader/src/emit/air/`) with zero MSC/GPTK dependency, native 64-bit atomics, native `f16` / AGX `superopt`, counted loops, typed fusion, first-lane optimization, and hardware ray queries.
+- **Dual Native ARM64 Runtimes:** Native ARM64 Wine 12 (`arm64-crossarch` / `arm64-fex`) and optional external **Mast Framework** (`arm64-mast`) with a dual-entry Metal bridge (`hayt_metal_mast.dll`), `hayt-mast-bridge` native ARM64 helper (`libhayt_native_mast.dylib`), automatic Team ID bridge signing, and automatic zero-signing detection for Mast 1.0.2+ external-bridge helpers.
+- **Modular Metal 3 / Metal 4 Bridge (`BridgeConfig` ABI 41):** `bridge/metal/` with Settle Frame Generation, TBDR `MTLStoreActionDontCare` lookahead, Metal 4 pass merge and compute lookahead, MetalFX direct output, occlusion queries, partitioned `MTLResidencySet`s, M3/M4 simdgroup FSR 4 kernels, RAM-tiered idle texture reclamation (`30s` on `<=24 GB`, `60s` on `>=36 GB`), Series S pool fitting, ultrawide support (`hayt-ultrawide`), modern 1:1 Retina `F9` HUD + `F10` live overlay, and opt-in native `visual-shot.h` capture.
+- **Unified Typed Configuration (`crates/hayt-core/src/run_config.rs`):** 6-layer linear precedence (`Compiled Defaults → Hardware Policy → Declarative Profile → F10 settings.ini → Explicit CLI / Env Overrides → Coded Safety Fallbacks`), deterministic `HardwarePolicy` across Apple GPU families 7–10 / 16–64 GB+ RAM / macOS 15–27+, 7 declarative `profiles/*.toml`, single-line `hayt-run:` manifest with `blake3` `intent=` / `effective=` hashes, and `--strict` / `--allow-var` typo validation.
+- **Single Native Host CLI (`hayt`) & SwiftUI Launcher (`Hayt.app`):** `hayt run`, `hayt config`, `hayt prewarm`, `hayt doctor`, `hayt bench`, and `hayt test`. `Hayt.app` resolves effective settings and per-Mac summaries live via `hayt config --effective --format json` with curated, explained options.
+- **Clean-Room Benchmarking & 4-Tier Regression Testing (`tools/bench/`, `tools/tests/`):** Generic `scenario.jsonl` benchmark protocol (`--bench-dir` / `HAYT_BENCH_DIR`), interleaved A/B harness with APFS CoW cache isolation, and visual SSIM/PSNR/tile diff + burst flicker checks.
 
 ## Quickstart (Apple Silicon macOS)
 
 ```bash
-# 1. Guided ARM64 Wine 12 + ARM64EC + Metal bridge + CLI setup
+# 1. Guided setup (--auto default; or --mast, --wine, --all)
+#    Builds Hayt.app automatically using Command Line Tools alone
 ./setup.sh
 
-# 2. Verify host environment, ARM64 Wine, SDK, bridge, and contention checks
+# 2. Verify host environment, runtime, signing, bridge, and contention checks
 ./target/release/hayt doctor
 
 # 3. Inspect effective configuration for your Mac or simulate another Apple GPU family
 ./target/release/hayt config --effective --profile seriesx-1440p-rt --explain
 ./target/release/hayt config --effective --profile default --host gpu=apple7,ram=16,macos=26
 
-# 4. Launch a title with a declarative profile
-./target/release/hayt run --profile seriesx-1440p-rt "/path/to/title.exe"
+# 4. Prewarm native Direct-AIR shader/pipeline caches (optional)
+./target/release/hayt prewarm --profile seriesx-1440p-rt "/path/to/title.exe"
 
-# 5. Build and open the SwiftUI launcher (optional)
-bash "./Build Launcher.command"
+# 5. Launch a title with a declarative profile (ARM64 Wine or Mast Framework)
+./target/release/hayt run --profile seriesx-1440p-rt "/path/to/title.exe"
+./target/release/hayt run --runtime mast --profile seriesx-1440p-rt "/path/to/title.exe"
+
+# 6. Open the SwiftUI launcher (or rebuild it manually)
 open Hayt.app
+# bash "./Build Launcher.command"
 ```
 
 ## Documentation
 
-- [Configuration & HardwarePolicy Architecture](docs/config-architecture.md)
-- [Clean-Room Benchmarking & Visual A/B Guide](docs/BENCHMARKING.md)
-- [Contributing, Clean-Room Policy & 4-Tier Testing](CONTRIBUTING.md)
-- [Roadmap & Deferred Work](docs/ROADMAP.md)
-- [Asset Policy](docs/asset-policy.md)
+| Document | Contents |
+|---|---|
+| [Architecture](docs/architecture.md) | Pipeline diagram, modular crate map, import resolution, and shader lowering |
+| [Native ARM64 Wine 12](docs/macos-arm64.md) | ARM64 Wine 12 + ARM64EC (`CrossArchitecture` / `FEX-darwin`) setup and notes |
+| [Mast Framework](docs/macos-mast.md) | External Mast Framework runtime (`--runtime mast`), bridge signing, and drive layout |
+| [Shader Pipeline](docs/metal/SHADER_PIPELINE.md) | Direct-AIR 2.7 (`MTLB` v2.8) pipeline and historical MSC measurements |
+| [Configuration & HardwarePolicy](docs/config-architecture.md) | 6-layer precedence, Apple 7–10 / RAM / macOS policy matrix, and `BridgeConfig` ABI 41 |
+| [Benchmarking & Visual A/B](docs/BENCHMARKING.md) | Clean-room `scenario.jsonl` protocol, `hayt bench ab`, and `visual-shot.h` capture |
+| [Contributing](CONTRIBUTING.md) | Clean-room policy, 4-tier regression test pyramid, and PR triage rules |
+| [Roadmap](docs/ROADMAP.md) | Completed milestones and planned work |
+| [Asset Policy](docs/asset-policy.md) | Strict asset exclusions and `cargo xtask policy` enforcement |
 
 ## License & Attribution
 

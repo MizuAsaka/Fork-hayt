@@ -9,16 +9,20 @@
                                                     ▼
                                          cache_dir: converted data
                                                     │
- game executable ─► hayt-loader ────► title code (native x86-64)
+ game executable ─► hayt-loader ────► title code (native x86-64 / ARM64EC)
                     prepare, map, bind      │ imports
                                             ▼
                                          hayt-hle ── host Windows (shared APIs)
                                             │ D3D12.X
                                             ▼
-                                         hayt-gpu ─► host D3D12
-                                            │ shaders at pipeline creation
+                                         hayt-gpu ─► hayt-metal-bridge / hayt-mast-bridge
+                                            │             │ (BridgeConfig ABI 41)
+                                            ▼             ▼
+                                         hayt-shader  bridge/metal/ (Metal 3 / Metal 4)
+                                         (Direct-AIR 2.7: MTLB / HAIR)
+                                            │
                                             ▼
-                                         hayt-shader ◄─► cache_dir
+                                         cache_dir
 ```
 
 Shaders are translated when the title creates a pipeline, from the bytes it
@@ -34,16 +38,26 @@ title's), so a run finds them under the names it gives them itself.
 
 | Crate | Role |
 |-------|------|
-| `hayt-core` | config, asset-policy guard, logging |
+| `hayt-core` | typed `run_config` resolver, `HardwarePolicy`, asset-policy guard, logging, platform helpers |
 | `hayt-pe` | read-only PE32+ and import-library analysis |
 | `hayt-loader` | prepare, map, bind and start the title image |
 | `hayt-hle` | console API implementations, host pass-through policy |
-| `hayt-gpu` | D3D12.X objects, command lists and GPU memory → host D3D12 |
-| `hayt-shader` | Xbox shader containers → host shaders |
-| `hayt-formats` | the GPU's texture layouts (sizes, tiling, detiling), BCPack, audio codecs |
+| `hayt-audio` | audio mixing, spatial audio pacing, and DSP helpers |
+| `hayt-input` | controller, keyboard/mouse, and DualSense input handling |
+| `hayt-gpu` | D3D12.X objects, command lists, shader cache, and GPU memory → Metal bridge |
+| `hayt-metal-proto` | shared `#[repr(C)]` bridge protocol & `BridgeConfig` ABI 41 |
+| `hayt-metal-bridge` | guest-side bridge transport (Wine Unix call / Mast in-process direct call) |
+| `hayt-mast-bridge` | native ARM64 MBI helper bridge (`libhayt_native_mast.dylib`) for Mast Framework |
+| `hayt-shader` | Xbox shader containers → SSA → Direct-AIR 2.7 (`MTLB` / `HAIR`) compiler |
+| `hayt-formats` | GPU texture layouts (sizes, tiling, detiling), BCPack, audio codecs |
+| `hayt-deflate` | fast zlib/deflate decompression helpers |
 | `hayt-pipeline` | converter trait, content-addressed cache |
-| `hayt-game` | Build identities, hooks and formats |
-| `apps/hayt` | command-line front end |
+| `hayt-game` | build identities, hooks and formats |
+| `hayt-replay` | frame capture/replay tooling |
+| `hayt-ultrawide` | ultrawide aspect-ratio and UI layout patching |
+| `apps/hayt` | guest runtime (`hayt-rt.exe`) |
+| `apps/hayt-cli` | native macOS host CLI (`hayt`: `run`, `config`, `prewarm`, `doctor`, `bench`, `test`) |
+| `apps/launcher` | SwiftUI launcher (`Hayt.app`) |
 | `xtask` | asset-policy check, git hooks |
 | `tests/fixtures/hle-probe` | a stand-in "title" (our own code) for loader tests |
 

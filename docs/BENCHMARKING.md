@@ -4,7 +4,7 @@ Hayt includes a pure-stdlib Python 3.11+ benchmarking and visual analysis suite 
 
 ## Clean-Room Design (`scenario.jsonl` Protocol)
 
-Hayt ships **zero** third-party benchmark binaries, mod DLLs, track coordinates, or captured screenshots. Instead, `tools/bench/` implements the generic `scenario.jsonl` phase-marker protocol so users can plug in any compatible external benchmark pack (such as Virage) at runtime:
+Hayt ships **zero** third-party benchmark binaries, mod DLLs, track coordinates, or captured screenshots. Instead, `tools/bench/` implements the generic `scenario.jsonl` phase-marker protocol so users can plug in compatible external benchmark packs at runtime:
 
 - Pass `--bench-dir /path/to/pack` or set `HAYT_BENCH_DIR=/path/to/pack`.
 - Pass `--game /path/to/title.exe` or set `HAYT_GAME=/path/to/title.exe`.
@@ -12,8 +12,9 @@ Hayt ships **zero** third-party benchmark binaries, mod DLLs, track coordinates,
 ## Subcommands
 
 ```bash
-# Run a benchmark track under Hayt (default: arm64-crossarch, bench-seriesx-1440p-nofg)
+# Run a benchmark track under Hayt (`--runtime`: arm64-crossarch, arm64-fex, or arm64-mast)
 hayt bench run --repo . --game /path/to/title.exe --bench-dir /path/to/pack --track <track.toml>
+hayt bench run --runtime arm64-mast --repo . --game /path/to/title.exe --bench-dir /path/to/pack --track <track.toml>
 
 # Run with opt-in native Metal visual checkpoint capture (built into bridge/metal/visual-shot.h)
 hayt bench run --repo . --game /path/to/title.exe --bench-dir /path/to/pack \
@@ -30,7 +31,7 @@ hayt bench compare /path/to/run-a /path/to/run-b --out /tmp/visual-diff
 hayt bench flicker /path/to/run-dir --out /tmp/flicker-report
 
 # Interleaved A/B PR harness (A -> B -> A -> B, APFS CoW cache clones, manifest & threshold gates)
-hayt bench ab --arm-a-ref main --arm-b-ref HEAD --profile bench-seriesx-1440p-nofg --pairs 2
+hayt bench ab --runtime arm64-crossarch --arm-a-ref main --arm-b-ref HEAD --profile bench-seriesx-1440p-nofg --pairs 2
 ```
 
 ## Native Metal Visual Capture (`visual-shot.h`)

@@ -1,25 +1,24 @@
 # Hayt Roadmap
 
-## Completed in Initial Bootstrap (`v0.1.0`)
+## Completed
 
-- Clean-room ARM64-only Apple Silicon foundation (Rosetta 2 / CrossOver paths removed; Native ARM64 Wine 12 + ARM64EC CrossArch/FEX).
-- Modular ARM64 Metal 3 / Metal 4 bridge (`bridge/metal/`) with Settle FG, `#633` one-way refusal latch fix, M3/M4 simdgroup FSR 4 kernels (`#607`), opt-in Metal 4 present/stall controls (`#617`), and native opt-in `visual-shot.h` capture.
-- Full `#604` configuration overhaul: typed `run_config.rs`, Apple 7–10 / RAM / macOS `HardwarePolicy`, 7 declarative `profiles/*.toml`, `hayt-run:` startup manifest with `blake3` hashes, `shader_cache.rs` decoupling, and `BridgeConfig` ABI 41 with Rust ↔ Obj-C layout parity checks.
-- Native host CLI (`hayt`) and ARM64-only SwiftUI launcher (`Hayt.app`) with live JSON config resolution, pre-flight fallback banner, and safe offline config import/export (`#506` + `#640`).
-- Clean-room `tools/bench/` (`scenario.jsonl` protocol + interleaved A/B harness + visual/flicker tools) and `#488` CI + PR triage governance.
+- **ARM64-only Apple Silicon foundation & modular workspace:** Rosetta 2 and CrossOver paths removed; workspace split cleanly across `hayt-audio`, `hayt-input`, `hayt-metal-proto`, `hayt-metal-bridge`, `hayt-mast-bridge`, `hayt-deflate`, `hayt-replay`, `hayt-ultrawide`, `apps/hayt`, `apps/hayt-cli`, and `apps/launcher` (`Hayt.app`).
+- **Direct-AIR 2.7 (`MTLB` v2.8) shader compiler:** Built-in SSA → Apple AIR 2.7 lowering in `crates/hayt-shader/src/emit/air/` reaching full coverage and retiring Apple's `libmetalirconverter` (MSC), the GPTK `.dmg` shader requirement, and the legacy DXIL emitter.
+- **Post-MSC AGX & Metal 4 GPU optimizations:** Native 64-bit atomics, native `f16` / `superopt`, counted loops, typed fusion, first-lane optimization, TBDR `MTLStoreActionDontCare` lookahead, Metal 4 pass merge and compute lookahead, MetalFX direct output, occlusion queries, Settle Frame Generation, and M3/M4 simdgroup FSR 4 kernels.
+- **External Mast Framework runtime (`arm64-mast`):** Dual-entry Metal bridge (`hayt_metal_mast.dll`), native ARM64 MBI helper (`hayt-mast-bridge`), automatic Team ID bridge signing, zero-signing detection for Mast 1.0.2+ external-bridge helpers, and `PTHREAD_YIELD_TO_ZERO=0` launch default.
+- **Memory, configuration & UX polish:** RAM-tiered idle texture reclamation (`30s` on `<=24 GB`, `60s` on `>=36 GB`), Series S pool fitting, container deduplication, typed 6-layer `run_config.rs` with 7 `profiles/*.toml` and `BridgeConfig` ABI 41, decluttered SwiftUI `Hayt.app` with 1:1 Retina `F9` HUD, clean-room `tools/bench/` suite, and 4-tier CI + PR triage governance.
 
-## Deferred / Post-Bootstrap Items
+## Planned / In Progress
 
-### 1. Exclusive Fullscreen / Display Mode Rewrite (Upstream PR `#615`)
-- **Status:** Intentionally deferred from the initial bootstrap.
-- **Reason:** Upstream `#615` touches +2,691 lines across 23 files, modifies Metal bridge ABI structs, and was explicitly marked *"No gameplay was run for this update"*.
-- **Plan:** Rebase onto Hayt's `BridgeConfig` ABI 41 in an isolated feature branch, run Tier 1–3 tests, and require live interleaved Tier 4 A/B gameplay + visual verification (windowed, borderless, fullscreen, HDR10, and Settle FG) before merging.
+### 1. Exclusive Fullscreen & Display Mode Rewrite
+- **Plan:** Implement on top of Hayt's `BridgeConfig` ABI 41 in an isolated feature branch, pass Tier 1–3 tests, and require live interleaved Tier 4 A/B gameplay and visual verification across windowed, borderless, fullscreen, HDR10, and Settle FG modes before merging.
 
 ### 2. Self-Hosted Apple Silicon GPU Runner (Tier 3 Live Metal + Tier 4 Nightly)
 - GitHub-hosted `macos-latest` runners are virtualized and lack an AGX Metal GPU device; Tier 3 scripts compile and validate everything possible and cleanly skip GPU-dispatch assertions when `MTLCreateSystemDefaultDevice()` is nil.
-- Adding an optional self-hosted Apple Silicon runner (M1/M2 + M4/M5) will run full Metal GPU dispatch tests (`fg-settle`, `fg-settle-hud`, `mtl4-cmd`, `residency-partition`, `residency-teardown`, `visual-shot-roundtrip`) on every PR.
+- Adding an optional self-hosted Apple Silicon runner (M1/M2 + M4/M5) will execute full Metal GPU dispatch tests (`fg-settle`, `fg-settle-hud`, `mtl4-cmd`, `residency-partition`, `residency-teardown`, `visual-shot-roundtrip`) on every PR and nightly Tier 4 benchmarks.
 
-### 3. Further Metal 4 & ARM64EC Optimizations
-- Investigate direct-indirect compute stability on Apple 9/10 with reproducible `hayt bench ab` passes.
-- Extend `BridgeConfig` coverage to migrate remaining read-only bridge tuning knobs off runtime `getenv()` calls.
-- Package signed `hayt` CLI + `Hayt.app` release artifacts via GitHub Actions release workflows.
+### 3. Further Metal 4, Mast & ARM64 Optimizations
+- Evaluate direct-indirect compute stability on Apple 9/10 with reproducible `hayt bench ab` passes.
+- Migrate remaining read-only bridge tuning knobs off runtime `getenv()` calls into `BridgeConfig`.
+- Track upstream Mast scheduler backoff for `Sleep(0)` / `SwitchToThread()` spin-polling (`metalsharp/mast#68`) to cut idle polling CPU burn under `PTHREAD_YIELD_TO_ZERO=0`.
+- Publish signed and notarized `hayt` CLI + `Hayt.app` release artifacts via GitHub Actions release workflows.

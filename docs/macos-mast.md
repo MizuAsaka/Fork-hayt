@@ -2,7 +2,7 @@
 
 Hayt supports running its guest runtime (`hayt-rt.exe`, built as `x86_64-pc-windows-gnullvm`) under an externally installed **Mast Framework** (`mast.framework`) on Apple Silicon Macs running macOS 27+, bypassing Wine, `wineserver`, Rosetta 2, CrossArchitecture.framework, and FEX.
 
-> **Status:** `feat/mast-runtime` Stage 2.18 reaches parity with Native ARM64 Wine + CrossArchitecture.framework using both the dual-entry Metal bridge (`hayt_metal_mast.dll`) and the native ARM64 MBI helper bridge (`hayt_native_mast.dll` from `crates/hayt-mast-bridge`).
+> **Status:** Mast Framework support is integrated on `main` at parity with Native ARM64 Wine + CrossArchitecture.framework using both the dual-entry Metal bridge (`hayt_metal_mast.dll`) and the native ARM64 MBI helper bridge (`hayt_native_mast.dll` from `crates/hayt-mast-bridge`).
 
 ## Architecture & Clean-Room Licensing
 
@@ -24,6 +24,7 @@ Hayt handles this automatically with zero manual configuration:
 
 - **`setup.sh` (default `--auto`):** Chooses Mast automatically if `target/mast/mast.framework` exists, if installed `Mast.app` already includes `com.apple.security.cs.disable-library-validation`, or if a local paid Apple Developer cert plus `com.apple.developer.cross-architecture-support` provisioning profile is found. Otherwise it runs the zero-signing Native ARM64 Wine setup. Both `setup.sh` and `tools/macos/install-mast.sh` automatically build `Hayt.app` using Command Line Tools alone (no `Xcode.app` required), and FEX-only ARM64 Wine installs auto-default to `arm64-fex` until CrossArchitecture.framework or Mast becomes usable.
 - **Zero future update needed:** The moment upstream Mast adds `com.apple.security.cs.disable-library-validation`, `setup.sh`, `hayt-core::run_config`, `hayt doctor`, and `Hayt.app` detect it automatically and make stock `Mast.app` the default runtime with zero signing required.
+- **Automatic Team ID bridge signing & yield default:** When running against a Team-ID-signed local `target/mast/mast.framework`, `tools/macos/build-metal-bridge.sh`, `tools/macos/build-mast-native.sh`, and `hayt-cli` automatically sign Mast bridge libraries to match the installed framework's `TeamIdentifier` (and re-sign stale ad-hoc binaries automatically on launch). `hayt-cli` also defaults `PTHREAD_YIELD_TO_ZERO=0` on launch to avoid macOS `sched_yield()` `DEPRESSPRI` stalls.
 - **Manual installer:** Run `./tools/macos/install-mast.sh` directly to install/verify `Mast.app`, install minimal Homebrew dependencies (`rustup`, `llvm`, `lld`, `mingw-w64`), build the Mast bridges (no `llvm-mingw` required), build `x86_64` `hayt-rt.exe`, and compile `hayt`.
 
 ## Verify & Launch
