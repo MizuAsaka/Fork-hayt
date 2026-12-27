@@ -119,6 +119,62 @@ impl HostPolicy {
                         }
                         "floorf" => return Some(imp::mast_title_floorf as *const () as usize),
                         "ceilf" => return Some(imp::mast_title_ceilf as *const () as usize),
+                        "sin" => {
+                            let _ = imp::REAL_TITLE_SIN.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_sin as *const () as usize);
+                        }
+                        "cos" => {
+                            let _ = imp::REAL_TITLE_COS.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_cos as *const () as usize);
+                        }
+                        "sinf" => {
+                            let _ = imp::REAL_TITLE_SINF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_sinf as *const () as usize);
+                        }
+                        "cosf" => {
+                            let _ = imp::REAL_TITLE_COSF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_cosf as *const () as usize);
+                        }
+                        "tanf" => {
+                            let _ = imp::REAL_TITLE_TANF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_tanf as *const () as usize);
+                        }
+                        "expf" => {
+                            let _ = imp::REAL_TITLE_EXPF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_expf as *const () as usize);
+                        }
+                        "logf" => {
+                            let _ = imp::REAL_TITLE_LOGF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_logf as *const () as usize);
+                        }
+                        "log2f" => {
+                            let _ = imp::REAL_TITLE_LOG2F.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_log2f as *const () as usize);
+                        }
+                        "atanf" => {
+                            let _ = imp::REAL_TITLE_ATANF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_atanf as *const () as usize);
+                        }
+                        "atan2f" => {
+                            let _ = imp::REAL_TITLE_ATAN2F.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_atan2f as *const () as usize);
+                        }
+                        "asinf" => {
+                            let _ = imp::REAL_TITLE_ASINF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_asinf as *const () as usize);
+                        }
+                        "acosf" => {
+                            let _ = imp::REAL_TITLE_ACOSF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_acosf as *const () as usize);
+                        }
+                        "lroundf" => {
+                            let _ = imp::REAL_TITLE_LROUNDF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_lroundf as *const () as usize);
+                        }
+                        "fmod" => {
+                            let _ = imp::REAL_TITLE_FMOD.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_fmod as *const () as usize);
+                        }
                         _ => {}
                     }
                 }
@@ -150,6 +206,34 @@ mod imp {
     pub(super) static REAL_TITLE_FMODF: AtomicUsize = AtomicUsize::new(0);
     #[cfg(target_arch = "x86_64")]
     pub(super) static REAL_TITLE_EXP2F: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_SIN: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_COS: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_SINF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_COSF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_TANF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_EXPF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_LOGF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_LOG2F: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_ATANF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_ATAN2F: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_ASINF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_ACOSF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_LROUNDF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_FMOD: AtomicUsize = AtomicUsize::new(0);
 
     #[cfg(target_arch = "x86_64")]
     pub(super) unsafe extern "C" fn mast_title_fmodf(x: f32, y: f32) -> f32 {
@@ -185,6 +269,189 @@ mod imp {
     #[cfg(target_arch = "x86_64")]
     pub(super) unsafe extern "C" fn mast_title_ceilf(x: f32) -> f32 {
         hayt_metal_bridge::mast_native::fast_ceilf_core(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_sin(x: f64) -> f64 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_sin_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_SIN.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.sin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_cos(x: f64) -> f64 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_cos_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_COS.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.cos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_sinf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_sinf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_SINF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.sin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_cosf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_cosf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_COSF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.cos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_tanf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_tanf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_TANF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.tan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_expf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_expf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_EXPF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.exp()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_logf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_logf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_LOGF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.ln()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_log2f(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_log2f_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_LOG2F.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.log2()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_atanf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_atanf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_ATANF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.atan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_atan2f(y: f32, x: f32) -> f32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_atan2f_core(y, x) {
+            return r;
+        }
+        let raw = REAL_TITLE_ATAN2F.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(y, x) };
+        }
+        y.atan2(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_asinf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_asinf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_ASINF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.asin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_acosf(x: f32) -> f32 {
+        if let Some(y) = hayt_metal_bridge::mast_native::fast_acosf_core(x) {
+            return y;
+        }
+        let raw = REAL_TITLE_ACOSF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.acos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_lroundf(x: f32) -> i32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_lroundf_core(x) {
+            return r;
+        }
+        let raw = REAL_TITLE_LROUNDF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> i32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        let d = f64::from(x);
+        (if d >= 0.0 { d + 0.5 } else { d - 0.5 }) as i32
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_fmod(x: f64, y: f64) -> f64 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_fmod_core(x, y) {
+            return r;
+        }
+        let raw = REAL_TITLE_FMOD.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64, f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x % y
     }
 
     use hayt_pe::ImportSymbol;

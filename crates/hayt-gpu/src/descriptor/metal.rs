@@ -1021,6 +1021,10 @@ pub(crate) struct MetalHeap {
     texback_slots: RwLock<HashMap<u32, usize>>,
     /// Lock-free bitset mirroring keys in `texback_slots`.
     texback_bits: Box<[AtomicU64]>,
+    /// Unified lock-free bitset mirroring `depth_bits | texback_bits` so hot loops load one word.
+    attached_bits: Box<[AtomicU64]>,
+    /// Number of set bits in `attached_bits` (fast-skip when zero).
+    attached_count: AtomicU32,
     /// Lock-free bitset mirroring keys in `StripeState::typed_slots` so non-typed slots skip map access.
     typed_bits: Box<[AtomicU64]>,
     /// Slots holding a dimension-11 ray-tracing acceleration structure SRV (`slot -> (title_va, last_gpu)`).
@@ -1182,6 +1186,8 @@ impl MetalHeap {
             depth_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             texback_slots: RwLock::new(HashMap::new()),
             texback_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            attached_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            attached_count: AtomicU32::new(0),
             typed_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             structure_slots: RwLock::new(HashMap::new()),
             structure_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
@@ -1467,27 +1473,47 @@ impl MetalHeap {
     }
 
     #[inline]
-    pub(crate) fn depth_bits_slice(&self) -> &[AtomicU64] {
-        &self.depth_bits
-    }
-
-    #[inline]
-    pub(crate) fn texback_bits_slice(&self) -> &[AtomicU64] {
-        &self.texback_bits
-    }
-
-    #[inline]
     pub(crate) fn is_sampler(&self) -> bool {
         self.sampler
+    }
+
+    #[inline]
+    pub(crate) fn has_attached(&self) -> bool {
+        self.attached_count.load(Ordering::Acquire) != 0
+    }
+
+    #[inline]
+    pub(crate) fn attached_bits_slice(&self) -> &[AtomicU64] {
+        &self.attached_bits
+    }
+
+    #[inline]
+    fn update_attached_bit(&self, idx_u: usize) {
+        let w = idx_u >> 6;
+        let bit = 1u64 << (idx_u & 63);
+        let want = ((self.depth_bits[w].load(Ordering::Relaxed)
+            | self.texback_bits[w].load(Ordering::Relaxed))
+            & bit)
+            != 0;
+        if want {
+            if (self.attached_bits[w].fetch_or(bit, Ordering::Release) & bit) == 0 {
+                self.attached_count.fetch_add(1, Ordering::Release);
+            }
+        } else if (self.attached_bits[w].fetch_and(!bit, Ordering::Release) & bit) != 0 {
+            self.attached_count.fetch_sub(1, Ordering::Release);
+        }
     }
 
     /// Whether slot `index` may have a [`MetalHeap::depth_at`] or a [`MetalHeap::texback_at`]: few do, and a draw asks for
     /// every slot it reads.
     #[inline]
     pub(crate) fn attached(&self, index: u32) -> bool {
+        if !self.has_attached() {
+            return false;
+        }
         let group = index as usize >> 6;
-        let Some(depth) = self.depth_bits.get(group) else { return false };
-        (depth.load(Ordering::Relaxed) | self.texback_bits[group].load(Ordering::Relaxed)) >> (index & 63) & 1 != 0
+        let Some(word) = self.attached_bits.get(group) else { return false };
+        (word.load(Ordering::Relaxed) >> (index & 63)) & 1 != 0
     }
 
     pub(crate) fn depth_at(&self, index: u32) -> Option<(Arc<crate::metal::texture::MetalTexture>, bool)> {
@@ -2167,15 +2193,21 @@ impl MetalHeap {
                 crate::metal::texture::remove_slot(old);
             }
         }
+        let mut attached_changed = false;
         if (self.depth_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index) {
                 drops.textures.push(t);
             }
             self.depth_bits[idx_u >> 6].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
         }
         if (self.texback_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[idx_u >> 6].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
+        }
+        if attached_changed {
+            self.update_attached_bit(idx_u);
         }
         if (self.typed_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             self.set_typed_slot_in_stripe(stripe, index, None, drops);
@@ -2397,25 +2429,33 @@ impl MetalHeap {
                 }
             }
         }
+        let mut attached_changed = false;
         if let Some(dt) = new_depth {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).insert(index, dt) {
                 drops.textures.push(t);
             }
             self.mark_special(idx_u);
             self.depth_bits[idx_u >> 6].fetch_or(bit, Ordering::Release);
+            attached_changed = true;
         } else if (self.depth_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index) {
                 drops.textures.push(t);
             }
             self.depth_bits[idx_u >> 6].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
         }
         if let Some(tb) = new_texback {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).insert(index, tb);
             self.mark_special(idx_u);
             self.texback_bits[idx_u >> 6].fetch_or(bit, Ordering::Release);
+            attached_changed = true;
         } else if (self.texback_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[idx_u >> 6].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
+        }
+        if attached_changed {
+            self.update_attached_bit(idx_u);
         }
         let typed_new = meta.typed_view.take();
         if typed_new.is_some() || (self.typed_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
@@ -2505,7 +2545,8 @@ impl MetalHeap {
         let idx_u = index as usize;
         let bit = 1u64 << (idx_u & 63);
         let word_idx = idx_u >> 6;
-        let can_same_tex = (self.tex_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
+        let can_same_tex = !self.sampler
+            && (self.tex_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
             && (self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) == 0
             && (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) == 0
             && (self.typed_bits[word_idx].load(Ordering::Relaxed) & bit) == 0
@@ -2550,6 +2591,11 @@ impl MetalHeap {
             if !placed && cached.generation != generation {
                 return None;
             }
+            if self.sampler && cached.sampler {
+                self.set_slot_clean(index, cached.entry, (cached.words, cached.stride_val), None);
+                self.keys[idx_u].store(key, Ordering::Release);
+                return Some(true);
+            }
             if try_same_tex(cached) {
                 return Some(true);
             }
@@ -2566,7 +2612,11 @@ impl MetalHeap {
         let global_res: Option<(bool, CachedMetalView)> = if !placed {
             let shard = VIEW_CACHE[(i as usize) & (VIEW_CACHE_SHARDS - 1)].0.read().unwrap_or_else(|e| e.into_inner());
             shard.get((i as usize) >> 6).and_then(|o| o.as_ref()).filter(|c| c.generation == generation).and_then(|cached| {
-                if try_same_tex(cached) {
+                if self.sampler && cached.sampler {
+                    self.set_slot_clean(index, cached.entry, (cached.words, cached.stride_val), None);
+                    self.keys[idx_u].store(key, Ordering::Release);
+                    Some((true, cached.clone()))
+                } else if try_same_tex(cached) {
                     Some((true, cached.clone()))
                 } else if resolve_cached_entry_into(cached, self.sampler, frame, cache_hit) {
                     Some((false, cached.clone()))
@@ -2696,15 +2746,21 @@ impl MetalHeap {
             }
         }
         self.show_shadow(idx_u, None);
+        let mut attached_changed = false;
         if (self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index) {
                 drops.textures.push(t);
             }
             self.depth_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
         }
         if (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
+        }
+        if attached_changed {
+            self.update_attached_bit(idx_u);
         }
         if self.structure_bits.get(word_idx).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0) {
             self.set_structure_slot(index, None);
@@ -2742,15 +2798,21 @@ impl MetalHeap {
             }
         }
         self.show_shadow(idx_u, None);
+        let mut attached_changed = false;
         if (self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index) {
                 drops.textures.push(t);
             }
             self.depth_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
         }
         if (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
+        }
+        if attached_changed {
+            self.update_attached_bit(idx_u);
         }
         if self.structure_bits.get(word_idx).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0) {
             self.set_structure_slot(index, None);
@@ -3017,21 +3079,28 @@ impl MetalHeap {
         let idx_u = index as usize;
         let bit = 1u64 << (idx_u & 63);
         let word_idx = idx_u >> 6;
+        let mut attached_changed = false;
         if let Some(dt) = new_depth {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).insert(index, dt) {
                 drops.textures.push(t);
             }
             self.mark_special(idx_u);
             self.depth_bits[word_idx].fetch_or(bit, Ordering::Release);
+            attached_changed = true;
         } else if (self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             if let Some((t, _)) = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index) {
                 drops.textures.push(t);
             }
             self.depth_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
         }
         if (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[word_idx].fetch_and(!bit, Ordering::Release);
+            attached_changed = true;
+        }
+        if attached_changed {
+            self.update_attached_bit(idx_u);
         }
         if (self.typed_bits[word_idx].load(Ordering::Relaxed) & bit) != 0 {
             self.set_typed_slot_in_stripe(stripe, index, None, drops);
@@ -3058,7 +3127,8 @@ impl MetalHeap {
         let idx_u = index as usize;
         let bit = 1u64 << (idx_u & 63);
         let word_idx = idx_u >> 6;
-        let had_tex = (self.tex_bits[word_idx].load(Ordering::Relaxed) & bit) != 0;
+        let was_special = (self.special_bits[word_idx].load(Ordering::Acquire) & bit) != 0;
+        let had_tex = was_special && (self.tex_bits[word_idx].load(Ordering::Relaxed) & bit) != 0;
         let new_tex = hit.texture.take();
         let new_depth = hit.depth.take();
         let existing_tex = if had_tex { stripe.textures.get(&index) } else { None };
@@ -3075,7 +3145,9 @@ impl MetalHeap {
         }
         self.slot_wrap_nulls[idx_u].1.store(hit.null_view, Ordering::Relaxed);
         self.slot_wrap_nulls[idx_u].0.store(0, Ordering::Relaxed);
-        self.show_shadow(idx_u, None);
+        if was_special {
+            self.show_shadow(idx_u, None);
+        }
         if let Some(new) = new_tex.as_ref()
             && !(same_tex && old_lvl == hit.level)
         {
@@ -3113,10 +3185,11 @@ impl MetalHeap {
             }
         }
         let has_rare = new_depth.is_some()
-            || (self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
-            || (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
-            || (self.typed_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
-            || self.structure_bits.get(word_idx).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0);
+            || (was_special
+                && ((self.depth_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
+                    || (self.texback_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
+                    || (self.typed_bits[word_idx].load(Ordering::Relaxed) & bit) != 0
+                    || self.structure_bits.get(word_idx).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0)));
         if has_rare {
             self.clear_rare_for_cached_tex(stripe, index, new_depth, drops);
         }
@@ -3354,6 +3427,34 @@ impl MetalHeap {
                 timed,
             ) {
                 // Written from cache.
+            } else if !self.sampler && {
+                let mut stand_cache = [0u64; 3];
+                let mut wrap_ring = SyncWrapRing::default();
+                let mut last_pinned: ([Handle; 4], usize) = ([0; 4], 0);
+                let mut last_named: ([(u64, u64); 4], usize) = ([(0, 0); 4], 0);
+                let mut last_chunk_wrap: ([(u32, u64); 4], usize) = ([(u32::MAX, 0); 4], 0);
+                self.try_write_inline_plain_buffer_in_stripe(
+                    &mut stripe,
+                    index,
+                    key,
+                    i,
+                    generation,
+                    buf_cache,
+                    move_epoch,
+                    crate::shader_cache::descriptor_as_data(),
+                    crate::metal::memory::is_collecting(),
+                    &mut stand_cache,
+                    &mut wrap_ring,
+                    &mut last_pinned,
+                    &mut last_named,
+                    &mut last_chunk_wrap,
+                    &mut drops,
+                    &mut noted,
+                    &mut buf_inserts,
+                    timed,
+                )
+            } {
+                // Written directly from inline plain-buffer fast path.
             } else {
                 forgot_before = super::views_forgot();
                 let mut view = view_at(i, generation);
@@ -8200,5 +8301,37 @@ mod tests {
             assert_eq!(heap.pending_slot_barriers.load(Ordering::Acquire), 0);
         }
         forget_late(Arc::as_ptr(&heap) as usize);
+    }
+
+    #[test]
+    fn attached_bits_track_depth_and_texback_transitions() {
+        let Some(heap) = MetalHeap::new(false, 128) else { return };
+        let idx = 42usize;
+        let w = idx >> 6;
+        let bit = 1u64 << (idx & 63);
+        assert!(!heap.has_attached());
+        assert!(!heap.attached(idx as u32));
+
+        heap.depth_bits[w].fetch_or(bit, Ordering::Release);
+        heap.update_attached_bit(idx);
+        assert!(heap.has_attached());
+        assert!(heap.attached(idx as u32));
+
+        // Setting texback while depth is already set keeps count at 1.
+        heap.texback_bits[w].fetch_or(bit, Ordering::Release);
+        heap.update_attached_bit(idx);
+        assert_eq!(heap.attached_count.load(Ordering::Acquire), 1);
+
+        // Clearing only depth keeps attached set because texback is still set.
+        heap.depth_bits[w].fetch_and(!bit, Ordering::Release);
+        heap.update_attached_bit(idx);
+        assert!(heap.attached(idx as u32));
+        assert_eq!(heap.attached_count.load(Ordering::Acquire), 1);
+
+        // Clearing texback drops count back to 0.
+        heap.texback_bits[w].fetch_and(!bit, Ordering::Release);
+        heap.update_attached_bit(idx);
+        assert!(!heap.attached(idx as u32));
+        assert!(!heap.has_attached());
     }
 }

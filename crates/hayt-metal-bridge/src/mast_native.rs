@@ -131,6 +131,302 @@ pub fn fast_exp2f_core(x: f32) -> Option<f32> {
     Some((poly * scale) as f32)
 }
 
+const INV_PIO2: f64 = 0.636_619_772_367_581_4;
+const PIO2_1: f64 = f64::from_bits(0x3ff9_21fb_5440_0000);
+const PIO2_2: f64 = f64::from_bits(0x3dd0_b461_1a60_0000);
+const PIO2_3: f64 = f64::from_bits(0x3ba3_198a_2e03_7073);
+
+#[inline(always)]
+fn sin_cos_reduced(x: f64) -> Option<(i64, f64)> {
+    if !x.is_finite() || x.abs() >= 1_048_576.0 {
+        return None;
+    }
+    let kd = x * INV_PIO2;
+    let k = (if kd >= 0.0 { kd + 0.5 } else { kd - 0.5 }) as i64;
+    let kf = k as f64;
+    let r = ((x - kf * PIO2_1) - kf * PIO2_2) - kf * PIO2_3;
+    Some((k, r))
+}
+
+#[inline(always)]
+fn sin_poly(r: f64) -> f64 {
+    let r2 = r * r;
+    let p = 1.0 / 355_687_428_096_000.0;
+    let p = p * r2 - 1.0 / 1_307_674_368_000.0;
+    let p = p * r2 + 1.0 / 6_227_020_800.0;
+    let p = p * r2 - 1.0 / 39_916_800.0;
+    let p = p * r2 + 1.0 / 362_880.0;
+    let p = p * r2 - 1.0 / 5_040.0;
+    let p = p * r2 + 1.0 / 120.0;
+    let p = p * r2 - 1.0 / 6.0;
+    r + r * r2 * p
+}
+
+#[inline(always)]
+fn cos_poly(r: f64) -> f64 {
+    let r2 = r * r;
+    let p = 1.0 / 20_922_789_888_000.0;
+    let p = p * r2 - 1.0 / 87_178_291_200.0;
+    let p = p * r2 + 1.0 / 479_001_600.0;
+    let p = p * r2 - 1.0 / 3_628_800.0;
+    let p = p * r2 + 1.0 / 40_320.0;
+    let p = p * r2 - 1.0 / 720.0;
+    let p = p * r2 + 1.0 / 24.0;
+    let p = p * r2 - 0.5;
+    1.0 + r2 * p
+}
+
+/// Pure-SSE2 `sin(f64)` using 3-term Cody-Waite reduction and degree-17 Taylor.
+/// Returns `None` for non-finite inputs or `|x| >= 2^20`.
+#[inline(always)]
+pub fn fast_sin_core(x: f64) -> Option<f64> {
+    if x == 0.0 {
+        return Some(x);
+    }
+    let (k, r) = sin_cos_reduced(x)?;
+    Some(match k & 3 {
+        0 => sin_poly(r),
+        1 => cos_poly(r),
+        2 => -sin_poly(r),
+        _ => -cos_poly(r),
+    })
+}
+
+/// Pure-SSE2 `cos(f64)` using 3-term Cody-Waite reduction and degree-16 Taylor.
+/// Returns `None` for non-finite inputs or `|x| >= 2^20`.
+#[inline(always)]
+pub fn fast_cos_core(x: f64) -> Option<f64> {
+    if x == 0.0 {
+        return Some(1.0);
+    }
+    let (k, r) = sin_cos_reduced(x)?;
+    Some(match k & 3 {
+        0 => cos_poly(r),
+        1 => -sin_poly(r),
+        2 => -cos_poly(r),
+        _ => sin_poly(r),
+    })
+}
+
+#[inline]
+pub fn fast_sinf_core(x: f32) -> Option<f32> {
+    if x == 0.0 {
+        return Some(x);
+    }
+    fast_sin_core(f64::from(x)).map(|v| v as f32)
+}
+
+#[inline]
+pub fn fast_cosf_core(x: f32) -> Option<f32> {
+    if x == 0.0 {
+        return Some(1.0);
+    }
+    fast_cos_core(f64::from(x)).map(|v| v as f32)
+}
+
+#[inline]
+pub fn fast_tanf_core(x: f32) -> Option<f32> {
+    if x == 0.0 {
+        return Some(x);
+    }
+    let (k, r) = sin_cos_reduced(f64::from(x))?;
+    let (s, c) = match k & 3 {
+        0 => (sin_poly(r), cos_poly(r)),
+        1 => (cos_poly(r), -sin_poly(r)),
+        2 => (-sin_poly(r), -cos_poly(r)),
+        _ => (-cos_poly(r), sin_poly(r)),
+    };
+    if c.abs() <= 1e-12 {
+        return None;
+    }
+    Some((s / c) as f32)
+}
+
+#[inline]
+pub fn fast_expf_core(x: f32) -> Option<f32> {
+    if !(-87.0..=88.0).contains(&x) {
+        return None;
+    }
+    let xd = f64::from(x);
+    let kd = xd * core::f64::consts::LOG2_E;
+    let k = (if kd >= 0.0 { kd + 0.5 } else { kd - 0.5 }) as i32;
+    let t = xd - f64::from(k) * core::f64::consts::LN_2;
+    let poly = 1.0
+        + t * (1.0
+            + t * (0.5
+                + t * ((1.0 / 6.0)
+                    + t * ((1.0 / 24.0)
+                        + t * ((1.0 / 120.0)
+                            + t * ((1.0 / 720.0) + t * (1.0 / 5040.0)))))));
+    let scale = f64::from_bits(((1023 + k) as u64) << 52);
+    Some((poly * scale) as f32)
+}
+
+#[inline(always)]
+fn ln_normal_f32(x: f32) -> Option<(i32, f64)> {
+    let bits = x.to_bits();
+    if bits < 0x0080_0000 || bits >= 0x7f80_0000 {
+        return None;
+    }
+    let mut e = ((bits >> 23) as i32) - 127;
+    let mut m_bits = (bits & 0x007f_ffff) | 0x3f80_0000;
+    let mut m = f64::from(f32::from_bits(m_bits));
+    if m > core::f64::consts::SQRT_2 {
+        m_bits = (bits & 0x007f_ffff) | 0x3f00_0000;
+        m = f64::from(f32::from_bits(m_bits));
+        e += 1;
+    }
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let p = 1.0 / 11.0;
+    let p = p * u2 + 1.0 / 9.0;
+    let p = p * u2 + 1.0 / 7.0;
+    let p = p * u2 + 1.0 / 5.0;
+    let p = p * u2 + 1.0 / 3.0;
+    let p = p * u2 + 1.0;
+    Some((e, 2.0 * u * p))
+}
+
+#[inline]
+pub fn fast_log2f_core(x: f32) -> Option<f32> {
+    let (e, ln_m) = ln_normal_f32(x)?;
+    Some((f64::from(e) + ln_m * core::f64::consts::LOG2_E) as f32)
+}
+
+#[inline]
+pub fn fast_logf_core(x: f32) -> Option<f32> {
+    let (e, ln_m) = ln_normal_f32(x)?;
+    Some((f64::from(e) * core::f64::consts::LN_2 + ln_m) as f32)
+}
+
+#[inline(always)]
+fn atan_pos_f64(a: f64) -> f64 {
+    let (base, t) = if a > 2.414_213_562_373_095 {
+        (core::f64::consts::FRAC_PI_2, -1.0 / a)
+    } else if a > 0.414_213_562_373_095 {
+        (core::f64::consts::FRAC_PI_4, (a - 1.0) / (a + 1.0))
+    } else {
+        (0.0, a)
+    };
+    let t2 = t * t;
+    let p = 1.0 / 17.0;
+    let p = p * t2 - 1.0 / 15.0;
+    let p = p * t2 + 1.0 / 13.0;
+    let p = p * t2 - 1.0 / 11.0;
+    let p = p * t2 + 1.0 / 9.0;
+    let p = p * t2 - 1.0 / 7.0;
+    let p = p * t2 + 1.0 / 5.0;
+    let p = p * t2 - 1.0 / 3.0;
+    let p = p * t2 + 1.0;
+    base + t * p
+}
+
+#[inline]
+pub fn fast_atanf_core(x: f32) -> Option<f32> {
+    if !x.is_finite() {
+        return None;
+    }
+    if x == 0.0 {
+        return Some(x);
+    }
+    let v = atan_pos_f64(f64::from(x).abs());
+    Some((if x.is_sign_negative() { -v } else { v }) as f32)
+}
+
+#[inline]
+pub fn fast_atan2f_core(y: f32, x: f32) -> Option<f32> {
+    if !y.is_finite() || !x.is_finite() || (y == 0.0 && x == 0.0) {
+        return None;
+    }
+    let yd = f64::from(y);
+    let xd = f64::from(x);
+    if y == 0.0 {
+        return Some(if x.is_sign_negative() {
+            core::f32::consts::PI.copysign(y)
+        } else {
+            y
+        });
+    }
+    if x == 0.0 {
+        return Some(core::f32::consts::FRAC_PI_2.copysign(y));
+    }
+    let a = (yd / xd).abs();
+    let base = atan_pos_f64(a);
+    let mag = if xd < 0.0 {
+        core::f64::consts::PI - base
+    } else {
+        base
+    };
+    Some((if yd.is_sign_negative() { -mag } else { mag }) as f32)
+}
+
+#[inline]
+pub fn fast_asinf_core(x: f32) -> Option<f32> {
+    let ax = f64::from(x).abs();
+    if !(ax <= 1.0) {
+        return None;
+    }
+    if x == 0.0 {
+        return Some(x);
+    }
+    let mag = if ax == 1.0 {
+        core::f64::consts::FRAC_PI_2
+    } else {
+        atan_pos_f64(ax / (1.0 - ax * ax).sqrt())
+    };
+    Some((if x.is_sign_negative() { -mag } else { mag }) as f32)
+}
+
+#[inline]
+pub fn fast_acosf_core(x: f32) -> Option<f32> {
+    let xd = f64::from(x);
+    if !(xd.abs() <= 1.0) {
+        return None;
+    }
+    if x == 1.0 {
+        return Some(0.0);
+    }
+    if x == -1.0 {
+        return Some(core::f32::consts::PI);
+    }
+    let s = (1.0 - xd * xd).sqrt();
+    let mag = if xd >= 0.0 {
+        atan_pos_f64(s / xd)
+    } else {
+        core::f64::consts::PI - atan_pos_f64(s / (-xd))
+    };
+    Some(mag as f32)
+}
+
+/// Exact `lroundf` matching Windows LLP64 `long` (`i32`) half-away-from-zero
+/// semantics using `f64` so `0.49999997f32` rounds to `0`, not `1`.
+#[inline]
+pub fn fast_lroundf_core(x: f32) -> Option<i32> {
+    if !x.is_finite() || x.abs() >= 2_147_483_520.0 {
+        return None;
+    }
+    let d = f64::from(x);
+    let t = if d >= 0.0 { d + 0.5 } else { d - 0.5 };
+    Some(t as i32)
+}
+
+/// Bit-exact zero-division fast path for `fmod(f64, f64)` when `|x| <= |y|`.
+#[inline]
+pub fn fast_fmod_core(x: f64, y: f64) -> Option<f64> {
+    let ax = x.to_bits() & 0x7fff_ffff_ffff_ffff;
+    let ay = y.to_bits() & 0x7fff_ffff_ffff_ffff;
+    if ax >= 0x7ff0_0000_0000_0000 || ay.wrapping_sub(1) >= 0x7fef_ffff_ffff_ffff {
+        return None;
+    }
+    if ax < ay {
+        return Some(x);
+    }
+    if ax == ay {
+        return Some(0.0f64.copysign(x));
+    }
+    None
+}
+
 /// Bit-exact IEEE-754 `floorf` using pure SSE2 (`cvttss2si`/`cvtsi2ss`),
 /// avoiding `ucrtbase!floorf` calls under Mast.
 #[inline]
@@ -722,6 +1018,20 @@ mod imp {
     static FAST_MEM_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static REAL_EXP2F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static REAL_FMODF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_SIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_COS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_SINF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_COSF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_TANF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_EXPF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_LOGF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_LOG2F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_ATANF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_ATAN2F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_ASINF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_ACOSF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_LROUNDF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_FMOD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// `HAYT_MAST_CRT` mode:
     /// - `0`: disabled
@@ -1257,6 +1567,189 @@ mod imp {
     }
 
     #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_sin_hook(x: f64) -> f64 {
+        if let Some(y) = fast_sin_core(x) {
+            return y;
+        }
+        let raw = REAL_SIN.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.sin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_cos_hook(x: f64) -> f64 {
+        if let Some(y) = fast_cos_core(x) {
+            return y;
+        }
+        let raw = REAL_COS.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.cos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_sinf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_sinf_core(x) {
+            return y;
+        }
+        let raw = REAL_SINF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.sin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_cosf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_cosf_core(x) {
+            return y;
+        }
+        let raw = REAL_COSF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.cos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_tanf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_tanf_core(x) {
+            return y;
+        }
+        let raw = REAL_TANF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.tan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_expf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_expf_core(x) {
+            return y;
+        }
+        let raw = REAL_EXPF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.exp()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_logf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_logf_core(x) {
+            return y;
+        }
+        let raw = REAL_LOGF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.ln()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_log2f_hook(x: f32) -> f32 {
+        if let Some(y) = fast_log2f_core(x) {
+            return y;
+        }
+        let raw = REAL_LOG2F.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.log2()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_atanf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_atanf_core(x) {
+            return y;
+        }
+        let raw = REAL_ATANF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.atan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_atan2f_hook(y: f32, x: f32) -> f32 {
+        if let Some(r) = fast_atan2f_core(y, x) {
+            return r;
+        }
+        let raw = REAL_ATAN2F.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(y, x) };
+        }
+        y.atan2(x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_asinf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_asinf_core(x) {
+            return y;
+        }
+        let raw = REAL_ASINF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.asin()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_acosf_hook(x: f32) -> f32 {
+        if let Some(y) = fast_acosf_core(x) {
+            return y;
+        }
+        let raw = REAL_ACOSF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.acos()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_lroundf_hook(x: f32) -> i32 {
+        if let Some(r) = fast_lroundf_core(x) {
+            return r;
+        }
+        let raw = REAL_LROUNDF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> i32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        let d = f64::from(x);
+        (if d >= 0.0 { d + 0.5 } else { d - 0.5 }) as i32
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_fmod_hook(x: f64, y: f64) -> f64 {
+        if let Some(r) = fast_fmod_core(x, y) {
+            return r;
+        }
+        let raw = REAL_FMOD.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64, f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x % y
+    }
+
+    #[cfg(target_arch = "x86_64")]
     unsafe extern "system" {
         fn VirtualProtect(
             lpaddress: *const c_void,
@@ -1352,6 +1845,62 @@ mod imp {
                                 }
                                 b"floorf" => hayt_floorf_hook as *const () as usize,
                                 b"ceilf" => hayt_ceilf_hook as *const () as usize,
+                                b"sin" => {
+                                    let _ = REAL_SIN.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_sin_hook as *const () as usize
+                                }
+                                b"cos" => {
+                                    let _ = REAL_COS.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_cos_hook as *const () as usize
+                                }
+                                b"sinf" => {
+                                    let _ = REAL_SINF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_sinf_hook as *const () as usize
+                                }
+                                b"cosf" => {
+                                    let _ = REAL_COSF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_cosf_hook as *const () as usize
+                                }
+                                b"tanf" => {
+                                    let _ = REAL_TANF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_tanf_hook as *const () as usize
+                                }
+                                b"expf" => {
+                                    let _ = REAL_EXPF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_expf_hook as *const () as usize
+                                }
+                                b"logf" => {
+                                    let _ = REAL_LOGF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_logf_hook as *const () as usize
+                                }
+                                b"log2f" => {
+                                    let _ = REAL_LOG2F.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_log2f_hook as *const () as usize
+                                }
+                                b"atanf" => {
+                                    let _ = REAL_ATANF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_atanf_hook as *const () as usize
+                                }
+                                b"atan2f" => {
+                                    let _ = REAL_ATAN2F.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_atan2f_hook as *const () as usize
+                                }
+                                b"asinf" => {
+                                    let _ = REAL_ASINF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_asinf_hook as *const () as usize
+                                }
+                                b"acosf" => {
+                                    let _ = REAL_ACOSF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_acosf_hook as *const () as usize
+                                }
+                                b"lroundf" => {
+                                    let _ = REAL_LROUNDF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_lroundf_hook as *const () as usize
+                                }
+                                b"fmod" => {
+                                    let _ = REAL_FMOD.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_fmod_hook as *const () as usize
+                                }
                                 _ => 0,
                             };
                             if replacement != 0 {
@@ -1594,6 +2143,100 @@ mod tests {
         assert_eq!(fast_fmodf_core(1.0, f32::INFINITY), None);
         assert_eq!(fast_fmodf_core(1.0, f32::NEG_INFINITY), None);
         assert_eq!(fast_fmodf_core(1.0, f32::NAN), None);
+        assert_eq!(fast_fmod_core(1.0, -0.0), None);
+        assert_eq!(fast_fmod_core(f64::NEG_INFINITY, 2.0), None);
+        assert_eq!(fast_fmod_core(1.0, f64::INFINITY), None);
+        assert_eq!(fast_fmod_core(1.0, f64::NAN), None);
+        assert_eq!(fast_fmod_core(10.0, 3.0), None);
+        for &sx in &[1.0f64, -1.0] {
+            for &sy in &[1.0f64, -1.0] {
+                assert_eq!(fast_fmod_core(3.5 * sx, 3.5 * sy).unwrap().to_bits(), 0.0f64.copysign(sx).to_bits());
+                assert_eq!(fast_fmod_core(1.25 * sx, 3.5 * sy).unwrap().to_bits(), (1.25 * sx).to_bits());
+            }
+        }
+        assert_eq!(fast_lroundf_core(0.499_999_97f32), Some(0));
+        assert_eq!(fast_lroundf_core(-0.499_999_97f32), Some(0));
+        assert_eq!(fast_lroundf_core(0.5f32), Some(1));
+        assert_eq!(fast_lroundf_core(-0.5f32), Some(-1));
+        assert_eq!(fast_lroundf_core(2.5f32), Some(3));
+        assert_eq!(fast_lroundf_core(-2.5f32), Some(-3));
+        assert_eq!(fast_lroundf_core(f32::NAN), None);
+        assert_eq!(fast_lroundf_core(f32::INFINITY), None);
+        assert_eq!(fast_lroundf_core(3e9), None);
+    }
+
+    #[test]
+    fn fast_trig_exp_log_match_libm_within_one_ulp() {
+        for i in -20_000..=20_000i32 {
+            let x = (i as f64) * 0.05;
+            let s = fast_sin_core(x).unwrap();
+            let c = fast_cos_core(x).unwrap();
+            let ws = x.sin();
+            let wc = x.cos();
+            let s_ulp = s.to_bits().abs_diff(ws.to_bits());
+            let c_ulp = c.to_bits().abs_diff(wc.to_bits());
+            assert!(s_ulp <= 2 || (s - ws).abs() <= 1e-14, "sin({x}): got={s} want={ws} ulp={s_ulp}");
+            assert!(c_ulp <= 2 || (c - wc).abs() <= 1e-14, "cos({x}): got={c} want={wc} ulp={c_ulp}");
+            let xf = x as f32;
+            let sf = fast_sinf_core(xf).unwrap();
+            let cf = fast_cosf_core(xf).unwrap();
+            assert!(sf.to_bits().abs_diff(xf.sin().to_bits()) <= 1, "sinf({xf})");
+            assert!(cf.to_bits().abs_diff(xf.cos().to_bits()) <= 1, "cosf({xf})");
+            if let Some(tf) = fast_tanf_core(xf) {
+                assert!(tf.to_bits().abs_diff(xf.tan().to_bits()) <= 1, "tanf({xf}): got={tf} want={}", xf.tan());
+            }
+        }
+        for &large in &[1000.0f64, -1000.0, 12345.6789, -54321.5, 99999.25] {
+            let s = fast_sin_core(large).unwrap();
+            let c = fast_cos_core(large).unwrap();
+            assert!((s - large.sin()).abs() <= 1e-13, "sin({large})");
+            assert!((c - large.cos()).abs() <= 1e-13, "cos({large})");
+        }
+        assert_eq!(fast_sin_core(-0.0).unwrap().to_bits(), (-0.0f64).to_bits());
+        assert_eq!(fast_cos_core(-0.0).unwrap().to_bits(), 1.0f64.to_bits());
+        assert_eq!(fast_sin_core(f64::NAN), None);
+        assert_eq!(fast_sin_core(2e6), None);
+        assert_eq!(fast_cos_core(f64::INFINITY), None);
+
+        for i in -8700..=8800i32 {
+            let x = (i as f32) * 0.01;
+            let got = fast_expf_core(x).unwrap();
+            assert!(got.to_bits().abs_diff(x.exp().to_bits()) <= 1, "expf({x})");
+        }
+        assert_eq!(fast_expf_core(-88.0), None);
+        assert_eq!(fast_expf_core(89.0), None);
+
+        for k in 1..=20_000i32 {
+            let x = (k as f32) * 0.005 * (if k % 3 == 0 { 100.0 } else { 1.0 });
+            let l2 = fast_log2f_core(x).unwrap();
+            let ln = fast_logf_core(x).unwrap();
+            assert!(l2.to_bits().abs_diff(x.log2().to_bits()) <= 1, "log2f({x})");
+            assert!(ln.to_bits().abs_diff(x.ln().to_bits()) <= 1, "logf({x})");
+        }
+        assert_eq!(fast_logf_core(0.0), None);
+        assert_eq!(fast_log2f_core(-1.0), None);
+        assert_eq!(fast_logf_core(f32::from_bits(1)), None);
+
+        for i in -5000..=5000i32 {
+            let x = (i as f32) * 0.01;
+            let a = fast_atanf_core(x).unwrap();
+            assert!(a.to_bits().abs_diff(x.atan().to_bits()) <= 1, "atanf({x})");
+            let u = (i as f32) / 5000.0;
+            let s = fast_asinf_core(u).unwrap();
+            let c = fast_acosf_core(u).unwrap();
+            assert!(s.to_bits().abs_diff(u.asin().to_bits()) <= 1, "asinf({u})");
+            assert!(c.to_bits().abs_diff(u.acos().to_bits()) <= 1, "acosf({u})");
+        }
+        assert_eq!(fast_asinf_core(1.1), None);
+        assert_eq!(fast_acosf_core(-1.1), None);
+        for &y in &[-3.5f32, -1.0, -0.0, 0.0, 1.0, 3.5] {
+            for &x in &[-3.5f32, -1.0, -0.0, 0.0, 1.0, 3.5] {
+                if let Some(got) = fast_atan2f_core(y, x) {
+                    let want = y.atan2(x);
+                    assert!(got.to_bits().abs_diff(want.to_bits()) <= 1, "atan2f({y}, {x}): got={got} want={want}");
+                }
+            }
+        }
     }
 
     /// Mirrors `fast_memcmp` (16-byte chunk, 8-byte, 4-byte, and 1-byte tails

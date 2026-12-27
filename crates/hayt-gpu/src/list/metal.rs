@@ -1885,8 +1885,8 @@ impl Recording {
             }
             let Some((kind, start, end, step, twin)) = found else { continue };
             let keys = twin.keys_slice();
-            let depth_bits = twin.depth_bits_slice();
-            let texback_bits = twin.texback_bits_slice();
+            let check_attached = kind == 0 && twin.has_attached();
+            let attached_bits = twin.attached_bits_slice();
             let is_sampler = twin.is_sampler();
             let slice = &offsets[off_start as usize..off_end as usize];
             let base_off = handle - start;
@@ -1906,15 +1906,11 @@ impl Recording {
                     if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
                         || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
                     {
-                        if kind == 0 {
+                        if check_attached {
                             let w = idx_u >> 6;
                             let bit = 1u64 << (idx_u & 63);
-                            // SAFETY: `idx_u < keys.len()` and bit slices cover `count`.
-                            let flags = unsafe {
-                                depth_bits.get_unchecked(w).load(Ordering::Relaxed)
-                                    | texback_bits.get_unchecked(w).load(Ordering::Relaxed)
-                            };
-                            if (flags & bit) != 0 {
+                            // SAFETY: `idx_u < keys.len()` and `attached_bits` covers `count`.
+                            if (unsafe { attached_bits.get_unchecked(w) }.load(Ordering::Relaxed) & bit) != 0 {
                                 self.note_attached_slow(twin, idx);
                             }
                         }
@@ -1947,14 +1943,11 @@ impl Recording {
                     if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
                         || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
                     {
-                        if kind == 0 {
+                        if check_attached {
                             let w = idx_u >> 6;
                             let bit = 1u64 << (idx_u & 63);
-                            let flags = unsafe {
-                                depth_bits.get_unchecked(w).load(Ordering::Relaxed)
-                                    | texback_bits.get_unchecked(w).load(Ordering::Relaxed)
-                            };
-                            if (flags & bit) != 0 {
+                            // SAFETY: `idx_u < keys.len()` and `attached_bits` covers `count`.
+                            if (unsafe { attached_bits.get_unchecked(w) }.load(Ordering::Relaxed) & bit) != 0 {
                                 self.note_attached_slow(twin, idx);
                             }
                         }
