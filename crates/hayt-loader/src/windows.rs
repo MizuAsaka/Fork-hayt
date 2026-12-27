@@ -105,6 +105,7 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         "image mapped"
     );
     crate::threads::mapped(&loaded);
+    crate::tls::sync_current_thread();
     Ok(loaded)
 }
 
@@ -500,6 +501,7 @@ impl LoadedImage {
             .name("title-main".into())
             .stack_size(stack)
             .spawn(move || {
+                crate::tls::sync_current_thread();
                 for (name, dll) in &dlls {
                     // SAFETY: forwarded from the caller of `spawn_main`.
                     unsafe { dll.attach() }.with_context(|| format!("attaching {name}"))?;

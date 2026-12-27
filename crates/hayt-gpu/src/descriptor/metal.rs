@@ -850,8 +850,8 @@ pub(crate) struct MetalHeap {
     keys: Box<[AtomicU64]>,
     /// The wrap instance id currently referenced by each slot (0 if none),
     /// and the stand-in texture buffer id used if that wrap is forgotten.
-    slot_wraps: Box<[AtomicU64]>,
-    slot_nulls: Box<[AtomicU64]>,
+    /// Packed `(wrap_id, null_view)` per slot so both live in one 16-byte cache line.
+    slot_wrap_nulls: Box<[(AtomicU64, AtomicU64)]>,
     /// Diagnostics: [`SlotMeta::level`] of each slot that shows a texture.
     slot_levels: Box<[std::sync::atomic::AtomicU8]>,
     /// Per-chunk 8-entry lock-free cache of `wrap_id`s already registered in
@@ -906,9 +906,13 @@ pub(crate) struct MetalHeap {
     /// shadows' uses are counted ([`shadow_uses_on`]). Written under the slot's stripe lock, by [`forget_uses`]
     /// and when the heap goes.
     slot_shadows: Box<[std::sync::atomic::AtomicUsize]>,
+    /// Dense L2-resident bitset guarding `slot_shadows` so clears skip touching the large array.
+    shadow_bits: Box<[AtomicU64]>,
     /// mac: the [`SlotMeta::mip_ident`] of the mip handle texture each slot shows (0: none or another view);
     /// empty for samplers. Written under the slot's stripe lock.
     slot_mip_idents: Box<[AtomicU64]>,
+    /// Dense L2-resident bitset guarding `slot_mip_idents` so buffer/non-mip writes skip touching the large array.
+    mip_ident_bits: Box<[AtomicU64]>,
 }
 
 // SAFETY: the entries are plain memory written slot by slot; the handle is a
@@ -934,6 +938,19 @@ fn zeroed_bytes(len: usize) -> Box<[std::sync::atomic::AtomicU8]> {
     // SAFETY: ours alone, and an `AtomicU8` has the size, bit validity and
     // (checked above) alignment of a `u8`.
     unsafe { Box::from_raw(bytes as *mut [std::sync::atomic::AtomicU8]) }
+}
+
+fn zeroed_slot_pairs(len: usize) -> Box<[(AtomicU64, AtomicU64)]> {
+    let words = Box::into_raw(vec![[0u64; 2]; len].into_boxed_slice());
+    const {
+        assert!(
+            size_of::<(AtomicU64, AtomicU64)>() == size_of::<[u64; 2]>()
+                && align_of::<(AtomicU64, AtomicU64)>() == align_of::<[u64; 2]>()
+        );
+    };
+    // SAFETY: ours alone, and `(AtomicU64, AtomicU64)` has the exact size, bit
+    // validity, and alignment of `[u64; 2]`.
+    unsafe { Box::from_raw(words as *mut [(AtomicU64, AtomicU64)]) }
 }
 
 fn zeroed_usizes(len: usize) -> Box<[std::sync::atomic::AtomicUsize]> {
@@ -988,8 +1005,7 @@ impl MetalHeap {
             return None;
         };
         let keys = zeroed_slots(count as usize);
-        let slot_wraps = zeroed_slots(count as usize);
-        let slot_nulls = zeroed_slots(count as usize);
+        let slot_wrap_nulls = zeroed_slot_pairs(count as usize);
         let slot_levels = zeroed_bytes(count as usize);
         let chunks = (count as usize).div_ceil(1 << WRAP_CHUNK_SHIFT);
         let chunk_seen = (0..chunks).map(|_| [const { AtomicU64::new(0) }; 8]).collect();
@@ -1016,8 +1032,7 @@ impl MetalHeap {
             bytes,
             handle: w.handle,
             keys,
-            slot_wraps,
-            slot_nulls,
+            slot_wrap_nulls,
             slot_levels,
             chunk_seen,
             slot_locks: (0..SLOT_LOCKS).map(|_| Mutex::new(StripeState::default())).collect(),
@@ -1042,8 +1057,18 @@ impl MetalHeap {
             null_structure_gpu: AtomicU64::new(0),
             late_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             slot_mip_idents: if sampler { Box::default() } else { zeroed_slots(count as usize) },
+            mip_ident_bits: if sampler {
+                Box::default()
+            } else {
+                (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect()
+            },
             slot_shadows: if !sampler && (cfg!(test) || shadow_uses_on()) {
                 zeroed_usizes(count as usize)
+            } else {
+                Box::default()
+            },
+            shadow_bits: if !sampler && (cfg!(test) || shadow_uses_on()) {
+                (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect()
             } else {
                 Box::default()
             },
@@ -1302,6 +1327,27 @@ impl MetalHeap {
         }
     }
 
+    /// Read-only slice getters for grouped `list::metal::collect_tables`.
+    #[inline]
+    pub(crate) fn keys_slice(&self) -> &[AtomicU64] {
+        &self.keys
+    }
+
+    #[inline]
+    pub(crate) fn depth_bits_slice(&self) -> &[AtomicU64] {
+        &self.depth_bits
+    }
+
+    #[inline]
+    pub(crate) fn texback_bits_slice(&self) -> &[AtomicU64] {
+        &self.texback_bits
+    }
+
+    #[inline]
+    pub(crate) fn is_sampler(&self) -> bool {
+        self.sampler
+    }
+
     /// Whether slot `index` may have a [`MetalHeap::depth_at`] or a [`MetalHeap::texback_at`]: few do, and a draw asks for
     /// every slot it reads.
     #[inline]
@@ -1328,6 +1374,39 @@ impl MetalHeap {
         self.texback_slots.read().unwrap_or_else(|e| e.into_inner()).get(&index).map(|&r| r as This)
     }
 
+    #[inline]
+    fn get_mip_ident(&self, i: usize) -> u64 {
+        let Some(word) = self.mip_ident_bits.get(i >> 6) else { return 0 };
+        if (word.load(Ordering::Relaxed) & (1u64 << (i & 63))) == 0 {
+            return 0;
+        }
+        self.slot_mip_idents[i].load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn clear_mip_ident(&self, i: usize) {
+        let Some(word) = self.mip_ident_bits.get(i >> 6) else { return };
+        let bit = 1u64 << (i & 63);
+        if (word.load(Ordering::Relaxed) & bit) == 0 {
+            return;
+        }
+        self.slot_mip_idents[i].store(0, Ordering::Relaxed);
+        word.fetch_and(!bit, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn set_mip_ident(&self, i: usize, ident: u64) {
+        if ident == 0 {
+            self.clear_mip_ident(i);
+            return;
+        }
+        if let Some(word) = self.mip_ident_bits.get(i >> 6) {
+            self.slot_mip_idents[i].store(ident, Ordering::Relaxed);
+            word.fetch_or(1u64 << (i & 63), Ordering::Relaxed);
+            self.mark_special(i);
+        }
+    }
+
     /// mac: slot `index` shows shadow typed view `hold` from here (none: no shadow), and no longer the one it
     /// showed: that one is released, after the new one was taken, so a slot written again with a view of the same
     /// shadow never leaves it unshown in between.
@@ -1336,11 +1415,16 @@ impl MetalHeap {
         let Some(slot) = self.slot_shadows.get(index) else {
             return;
         };
-        if hold.is_none() && slot.load(Ordering::Relaxed) == 0 {
+        let w = index >> 6;
+        let bit = 1u64 << (index & 63);
+        if hold.is_none() && (self.shadow_bits[w].load(Ordering::Relaxed) & bit) == 0 {
             return;
         }
         if hold.is_some() {
+            self.shadow_bits[w].fetch_or(bit, Ordering::Relaxed);
             self.mark_special(index);
+        } else {
+            self.shadow_bits[w].fetch_and(!bit, Ordering::Relaxed);
         }
         let old = slot.swap(hold.map_or(0, ShadowHold::into_raw), Ordering::AcqRel);
         if old != 0 {
@@ -1442,31 +1526,6 @@ impl MetalHeap {
         let key = u64::from(generation) << 32 | u64::from(i);
         let cur = unsafe { self.keys.get_unchecked(index as usize) }.load(Ordering::Acquire);
         !((tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0))
-    }
-
-    /// Classifies an in-bounds slot at `handle`:
-    /// - `0`: already up to date (check `note_attached` if view heap)
-    /// - `1`: stale AND guaranteed plain buffer / CBV / null / sampler (safe to batch until command-list close)
-    /// - `2`: stale and may be a texture, table entry, mip handle, or RTAS (must sync immediately for `note_attached` / `refresh_heap_structures`)
-    #[inline]
-    pub(crate) fn classify_slot_in_bounds(&self, index: u32, handle: u64) -> u8 {
-        debug_assert!(index < self.count);
-        // SAFETY: caller verified `index < self.count` and `handle` is mapped.
-        let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-        let key = u64::from(generation) << 32 | u64::from(i);
-        let cur = unsafe { self.keys.get_unchecked(index as usize) }.load(Ordering::Acquire);
-        if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
-            return 0;
-        }
-        if self.sampler
-            || tag != VIEW_TAG
-            || key == 0
-            || super::inline::is_plain_buffer_record(i, generation)
-        {
-            1
-        } else {
-            2
-        }
     }
 
     /// Mirrors a batch of changed `(index, handle)` slots, sorting by slot index
@@ -1908,8 +1967,8 @@ impl MetalHeap {
         if self.structure_bits.get(idx_u >> 6).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0) {
             self.set_structure_slot(index, None);
         }
-        self.slot_wraps[idx_u].store(0, Ordering::Relaxed);
-        self.slot_nulls[idx_u].store(0, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].0.store(0, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].1.store(0, Ordering::Relaxed);
         self.show_shadow(idx_u, None);
         self.set_slot(index, unwritten(self.sampler), Some(([0; 4], 0)), false, old_tex.as_ref());
         self.clear_special(idx_u);
@@ -1981,7 +2040,7 @@ impl MetalHeap {
                 meta.mip_null,
                 meta.mip_ident,
                 had_tex,
-                self.slot_mip_idents.get(idx_u).map_or(0, |s| s.load(Ordering::Relaxed)),
+                self.get_mip_ident(idx_u),
                 self.late_bits[idx_u >> 6].load(Ordering::Acquire) & bit != 0,
             )
             && match stripe.textures.get(&index) {
@@ -2078,8 +2137,8 @@ impl MetalHeap {
             *local_view_misses += 1;
         }
         let defer_view = view.as_ref().is_some_and(|v| v.has_held());
-        self.slot_nulls[idx_u].store(null_view, Ordering::Relaxed);
-        self.slot_wraps[idx_u].store(wrap_id, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].1.store(null_view, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].0.store(wrap_id, Ordering::Relaxed);
         let chunk = index >> WRAP_CHUNK_SHIFT;
         if wrap_id != 0 && !self.chunk_has_wrap(chunk, wrap_id) {
             noted.push((wrap_id, chunk));
@@ -2156,12 +2215,7 @@ impl MetalHeap {
         } else {
             self.write_aux(index, words, stride_val);
         }
-        if let Some(s) = self.slot_mip_idents.get(idx_u) {
-            if mip_ident != 0 {
-                self.mark_special(idx_u);
-            }
-            s.store(mip_ident, Ordering::Relaxed);
-        }
+        self.set_mip_ident(idx_u, mip_ident);
         self.publish_key(index, if has_view { key } else { 0 }, meta.missed_va, || {
             crate::metal::memory::wrap_epoch() != epoch_before
                 && crate::metal::memory::translate(meta.missed_va, 1).is_some()
@@ -2261,8 +2315,8 @@ impl MetalHeap {
                 crate::metal::texture::note_slot_level(existing, cached.level, true);
                 self.slot_levels[idx_u].store(cached.level, Ordering::Relaxed);
             }
-            self.slot_nulls[idx_u].store(cached.null_view, Ordering::Relaxed);
-            self.slot_wraps[idx_u].store(0, Ordering::Relaxed);
+            self.slot_wrap_nulls[idx_u].1.store(cached.null_view, Ordering::Relaxed);
+            self.slot_wrap_nulls[idx_u].0.store(0, Ordering::Relaxed);
             self.show_shadow(idx_u, None);
             if crate::metal::texture::mip_hygiene_on()
                 && let Some(l) = cached.viewed_mip
@@ -2434,11 +2488,7 @@ impl MetalHeap {
         if self.structure_bits.get(word_idx).is_some_and(|w| (w.load(Ordering::Relaxed) & bit) != 0) {
             self.set_structure_slot(index, None);
         }
-        if let Some(s) = self.slot_mip_idents.get(idx_u)
-            && s.load(Ordering::Relaxed) != 0
-        {
-            s.store(0, Ordering::Relaxed);
-        }
+        self.clear_mip_ident(idx_u);
         if cached.typed_view.is_none() {
             self.clear_special(idx_u);
         }
@@ -2476,7 +2526,7 @@ impl MetalHeap {
         } else {
             None
         };
-        self.slot_nulls[idx_u].store(cached.null_view, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].1.store(cached.null_view, Ordering::Relaxed);
         if cached.handle != *last_pinned {
             *last_pinned = cached.handle;
             crate::metal::memory::pin(cached.handle);
@@ -2492,7 +2542,7 @@ impl MetalHeap {
             }
             *last_chunk_wrap = (chunk, cached.wrap_id);
         }
-        self.slot_wraps[idx_u].store(cached.wrap_id, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].0.store(cached.wrap_id, Ordering::Relaxed);
         self.set_slot_clean(index, cached.entry, (cached.words, cached.stride_val), old_tex.as_ref());
         self.keys[idx_u].store(key, Ordering::Release);
         if let Some(t) = old_tex {
@@ -2588,8 +2638,8 @@ impl MetalHeap {
         {
             crate::metal::texture::note_slot_level(old, old_lvl, false);
         }
-        self.slot_nulls[idx_u].store(hit.null_view, Ordering::Relaxed);
-        self.slot_wraps[idx_u].store(0, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].1.store(hit.null_view, Ordering::Relaxed);
+        self.slot_wrap_nulls[idx_u].0.store(0, Ordering::Relaxed);
         self.show_shadow(idx_u, None);
         if let Some(new) = new_tex.as_ref()
             && !(same_tex && old_lvl == hit.level)
@@ -2671,11 +2721,7 @@ impl MetalHeap {
         old: Option<&Arc<crate::metal::texture::MetalTexture>>,
     ) {
         let i = index as usize;
-        if let Some(s) = self.slot_mip_idents.get(i)
-            && s.load(Ordering::Relaxed) != 0
-        {
-            s.store(0, Ordering::Relaxed);
-        }
+        self.clear_mip_ident(i);
         let bit = 1u64 << (i & 63);
         let no_barriers = self.pending_slot_barriers.load(Ordering::Acquire) == 0;
         let (is_late, deferred_forget) = if no_barriers {
@@ -2791,13 +2837,7 @@ impl MetalHeap {
                     (e, meta.texture, meta.level, meta.mip_ident, meta.mip_null, shadow)
                 }
             };
-            if let Some(s) = self.slot_mip_idents.get(i) {
-                let ident = if mip_null { 0 } else { mip_ident };
-                if ident != 0 {
-                    self.mark_special(i);
-                }
-                s.store(ident, Ordering::Relaxed);
-            }
+            self.set_mip_ident(i, if mip_null { 0 } else { mip_ident });
             self.show_shadow(i, shadow);
             let old = match texture {
                 Some(t) => {
@@ -3044,35 +3084,35 @@ pub(crate) fn forgotten() -> u64 {
 /// 2-register 128-bit Bloom filter for larger sets to reject non-matching
 /// slots before probing `wids`.
 #[inline]
-fn scan_chunk_for_wids(slot_wraps: &[AtomicU64], first: usize, last: usize, wids: &[u64], out: &mut Vec<usize>) {
+fn scan_chunk_for_wids(slot_wrap_nulls: &[(AtomicU64, AtomicU64)], first: usize, last: usize, wids: &[u64], out: &mut Vec<usize>) {
     match wids {
         [] => {}
         &[w0] => {
-            for (offset, cell) in slot_wraps[first..last].iter().enumerate() {
-                if cell.load(Ordering::Relaxed) == w0 {
+            for (offset, cell) in slot_wrap_nulls[first..last].iter().enumerate() {
+                if cell.0.load(Ordering::Relaxed) == w0 {
                     out.push(first + offset);
                 }
             }
         }
         &[w0, w1] => {
-            for (offset, cell) in slot_wraps[first..last].iter().enumerate() {
-                let cur = cell.load(Ordering::Relaxed);
+            for (offset, cell) in slot_wrap_nulls[first..last].iter().enumerate() {
+                let cur = cell.0.load(Ordering::Relaxed);
                 if cur == w0 || cur == w1 {
                     out.push(first + offset);
                 }
             }
         }
         &[w0, w1, w2] => {
-            for (offset, cell) in slot_wraps[first..last].iter().enumerate() {
-                let cur = cell.load(Ordering::Relaxed);
+            for (offset, cell) in slot_wrap_nulls[first..last].iter().enumerate() {
+                let cur = cell.0.load(Ordering::Relaxed);
                 if cur == w0 || cur == w1 || cur == w2 {
                     out.push(first + offset);
                 }
             }
         }
         &[w0, w1, w2, w3] => {
-            for (offset, cell) in slot_wraps[first..last].iter().enumerate() {
-                let cur = cell.load(Ordering::Relaxed);
+            for (offset, cell) in slot_wrap_nulls[first..last].iter().enumerate() {
+                let cur = cell.0.load(Ordering::Relaxed);
                 if cur == w0 || cur == w1 || cur == w2 || cur == w3 {
                     out.push(first + offset);
                 }
@@ -3088,8 +3128,8 @@ fn scan_chunk_for_wids(slot_wraps: &[AtomicU64], first: usize, last: usize, wids
                 b1 |= 1u64 << (h >> 58);
                 b2 |= 1u64 << ((h >> 52) & 63);
             }
-            for (offset, cell) in slot_wraps[first..last].iter().enumerate() {
-                let cur = cell.load(Ordering::Relaxed);
+            for (offset, cell) in slot_wrap_nulls[first..last].iter().enumerate() {
+                let cur = cell.0.load(Ordering::Relaxed);
                 if cur >= min_w && cur <= max_w {
                     let h = cur.wrapping_mul(0x9e37_79b9_7f4a_7c15);
                     if ((b1 >> (h >> 58)) & 1) != 0
@@ -3162,9 +3202,9 @@ fn forget_uses_batch(wrap_ids: &[u64], mode: ForgetMode) -> (bool, DeferredSlots
             let first = (chunk as usize) << WRAP_CHUNK_SHIFT;
             let last = ((chunk as usize + 1) << WRAP_CHUNK_SHIFT).min(h.count as usize);
             matched.clear();
-            scan_chunk_for_wids(&h.slot_wraps, first, last, &used_ids, &mut matched);
+            scan_chunk_for_wids(&h.slot_wrap_nulls, first, last, &used_ids, &mut matched);
             for slot in matched.drain(..) {
-                h.slot_wraps[slot].store(0, Ordering::Relaxed);
+                h.slot_wrap_nulls[slot].0.store(0, Ordering::Relaxed);
                 h.show_shadow(slot, None);
                 h.keys[slot].store(FORGOTTEN_KEY, Ordering::Release);
                 added.push(slot as u32);
@@ -3265,7 +3305,7 @@ pub(crate) fn finish_forgotten_slots(batch: DeferredSlots) {
                     }
                 }
                 if idx < h.keys.len() && h.keys[idx].load(Ordering::Acquire) == FORGOTTEN_KEY {
-                    let null_view = h.slot_nulls[idx].load(Ordering::Relaxed);
+                    let null_view = h.slot_wrap_nulls[idx].1.load(Ordering::Relaxed);
                     let view = if null_view != 0 { null_view } else { default_stand };
                     h.set_slot(slot, Entry { view, ..Entry::default() }, Some(([0; 4], 0)), false, None);
                 }
@@ -3658,11 +3698,19 @@ impl Drop for MetalHeap {
         let self_addr = self as *const MetalHeap as usize;
         forget_missed_heap(self_addr);
         forget_late(self_addr);
-        for slot in self.slot_shadows.iter() {
-            let old = slot.swap(0, Ordering::AcqRel);
-            if old != 0 {
-                // SAFETY: a slot holds what `ShadowHold::into_raw` gave, and the swap took it out of the slot.
-                drop(unsafe { ShadowHold::from_raw(old) });
+        for (w, word) in self.shadow_bits.iter().enumerate() {
+            let mut bits = word.swap(0, Ordering::AcqRel);
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let idx = (w << 6) + tz;
+                if let Some(slot) = self.slot_shadows.get(idx) {
+                    let old = slot.swap(0, Ordering::AcqRel);
+                    if old != 0 {
+                        // SAFETY: a slot holds what `ShadowHold::into_raw` gave, and the swap took it out of the slot.
+                        drop(unsafe { ShadowHold::from_raw(old) });
+                    }
+                }
             }
         }
         for stripe in self.slot_locks.iter() {
@@ -5184,6 +5232,10 @@ fn refresh_shadows(mode: ShadowRefresh) {
     if mode == Mode::Off || SHADOW_TYPED_COUNT.load(Ordering::Relaxed) == 0 {
         return;
     }
+    // CRITICAL lock order: BUILDING.read() -> SHADOW_TYPED.read() -> SHADOW_PLAN.lock()
+    // (matches `sync_changed` so deadlock is impossible; also keeps wrapped spans live
+    // for zero-syscall direct reads below).
+    let _building = crate::metal::memory::BUILDING.read();
     let guard = SHADOW_TYPED.read().unwrap_or_else(|e| e.into_inner());
     let Some(map) = guard.as_ref() else { return };
     if mode == Mode::All {
@@ -5196,55 +5248,73 @@ fn refresh_shadows(mode: ShadowRefresh) {
         }
         return;
     }
-    // One refresh at a time uses the plan (refreshes from two queues wrote the same buffers before, too).
-    let mut plan = SHADOW_PLAN.lock().unwrap_or_else(|e| e.into_inner());
-    let plan = &mut *plan;
-    // The generation moves under the write lock with every shadow made or gone, so read here under the read lock it
-    // tells whether the plan's buffers are all still live.
-    // `shown`: the plan holds the shadows a slot shows, and is made again too whenever one starts or stops being
-    // shown. The use generation is read before the shadows are looked at and moves after a count does: a change the
-    // plan missed has moved it past what was read here.
-    let shown = mode == Mode::Shown;
-    let generation = (SHADOW_GENERATION.load(Ordering::Relaxed), if shown { SHADOW_USE_GENERATION.load(Ordering::Acquire) } else { 0 }, shown);
-    if plan.generation != Some(generation) {
-        plan.items.clear();
-        for shadows in map.values() {
-            plan.items.extend(shadows.values().filter(|s| !shown || s.uses.slots.load(Ordering::Acquire) != 0).map(|s| s.source));
+    let note = {
+        // One refresh at a time uses the plan (refreshes from two queues wrote the same buffers before, too).
+        let mut plan = SHADOW_PLAN.lock().unwrap_or_else(|e| e.into_inner());
+        let plan = &mut *plan;
+        // The generation moves under the write lock with every shadow made or gone, so read here under the read lock it
+        // tells whether the plan's buffers are all still live.
+        // `shown`: the plan holds the shadows a slot shows, and is made again too whenever one starts or stops being
+        // shown. The use generation is read before the shadows are looked at and moves after a count does: a change the
+        // plan missed has moved it past what was read here.
+        let shown = mode == Mode::Shown;
+        let generation = (SHADOW_GENERATION.load(Ordering::Relaxed), if shown { SHADOW_USE_GENERATION.load(Ordering::Acquire) } else { 0 }, shown);
+        if plan.generation != Some(generation) {
+            plan.items.clear();
+            for shadows in map.values() {
+                plan.items.extend(shadows.values().filter(|s| !shown || s.uses.slots.load(Ordering::Acquire) != 0).map(|s| s.source));
+            }
+            plan.spans = plan_spans(&mut plan.items);
+            plan.generation = Some(generation);
         }
-        plan.spans = plan_spans(&mut plan.items);
-        plan.generation = Some(generation);
-    }
-    let (mut calls, mut bytes, mut changed) = (0u64, 0u64, 0u64);
-    for &(start, len, ref range) in &plan.spans {
-        plan.tmp.resize(len, 0);
-        calls += 1;
-        bytes += len as u64;
-        let whole = crate::host::read_into(start as *const u8, &mut plan.tmp[..len]);
-        for &(address, n, cpu, widen) in &plan.items[range.clone()] {
-            let src = if whole {
-                let at = (address - start) as usize;
-                &plan.tmp[at..at + n]
-            } else {
-                // A page of the run is not readable: each shadow alone, as `1` reads them.
-                calls += 1;
-                plan.one.resize(n, 0);
-                if !crate::host::read_into(address as *const u8, &mut plan.one[..n]) {
-                    continue;
+        let (mut calls, mut bytes, mut changed) = (0u64, 0u64, 0u64);
+        for &(start, len, ref range) in &plan.spans {
+            let direct_ok = crate::metal::memory::wrapped_run_end(start as usize)
+                .is_some_and(|end| end >= start as usize + len);
+            if direct_ok {
+                bytes += len as u64;
+                for &(address, n, cpu, widen) in &plan.items[range.clone()] {
+                    let dst_len = widen.map_or(n, |_| n / 12 * 16);
+                    // SAFETY: `_building` prevents any wrap from unmapping while we read,
+                    // and `wrapped_run_end` proved `[start, start + len)` is mapped & readable;
+                    // `cpu` is a live shadow's Metal shared buffer memory of at least `dst_len` bytes.
+                    let src = unsafe { std::slice::from_raw_parts(address as *const u8, n) };
+                    let dst = unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, dst_len) };
+                    changed += copy_if_changed(src, dst, widen) as u64;
                 }
-                &plan.one[..n]
-            };
-            let dst_len = widen.map_or(n, |_| n / 12 * 16);
-            // SAFETY: `cpu` is a live shadow's Metal shared buffer memory of at least `dst_len` bytes: the plan was
-            // made at this generation, and the read lock keeps every shadow of it from going meanwhile.
-            let dst = unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, dst_len) };
-            changed += copy_if_changed(src, dst, widen) as u64;
+            } else {
+                plan.tmp.resize(len, 0);
+                calls += 1;
+                bytes += len as u64;
+                let whole = crate::host::read_into(start as *const u8, &mut plan.tmp[..len]);
+                for &(address, n, cpu, widen) in &plan.items[range.clone()] {
+                    let src = if whole {
+                        let at = (address - start) as usize;
+                        &plan.tmp[at..at + n]
+                    } else {
+                        // A page of the run is not readable: each shadow alone, as `1` reads them.
+                        calls += 1;
+                        plan.one.resize(n, 0);
+                        if !crate::host::read_into(address as *const u8, &mut plan.one[..n]) {
+                            continue;
+                        }
+                        &plan.one[..n]
+                    };
+                    let dst_len = widen.map_or(n, |_| n / 12 * 16);
+                    // SAFETY: `cpu` is a live shadow's Metal shared buffer memory of at least `dst_len` bytes: the plan was
+                    // made at this generation, and the read lock keeps every shadow of it from going meanwhile.
+                    let dst = unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, dst_len) };
+                    changed += copy_if_changed(src, dst, widen) as u64;
+                }
+            }
         }
-    }
-    for (sum, n) in SHADOW_REFRESHES.iter().zip([1, plan.items.len() as u64, calls, bytes, changed]) {
-        sum.fetch_add(n, Ordering::Relaxed);
-    }
-    let note = (plan.items.len(), plan.spans.len(), calls, bytes, changed);
+        for (sum, n) in SHADOW_REFRESHES.iter().zip([1, plan.items.len() as u64, calls, bytes, changed]) {
+            sum.fetch_add(n, Ordering::Relaxed);
+        }
+        (plan.items.len(), plan.spans.len(), calls, bytes, changed)
+    };
     drop(guard);
+    drop(_building);
     shadow_refresh_note(note);
 }
 
@@ -6086,6 +6156,39 @@ mod tests {
     }
 
     #[test]
+    fn buffer_cache_clears_on_epoch_change_and_cap() {
+        let mk = |gpu: u64| CachedBufferView {
+            entry: Entry { gpu, view: 1, metadata: 64 },
+            null_view: 1,
+            wrap_id: 7,
+            handle: 3,
+            named: (0x2000, 64),
+            typed_view: None,
+            words: [0; 4],
+            stride_val: 4,
+        };
+        let now = crate::metal::memory::move_epoch();
+        let mut bc: Option<BufferShard> = None;
+        insert_buffer_cache_into(&mut bc, &mut vec![(1, now, mk(0x100)), (2, now, mk(0x200))]);
+        assert_eq!(bc.as_ref().unwrap().entries.len(), 2);
+        // Reaching BUFFER_CACHE_CAP clears existing entries before inserting.
+        let mut fill: Vec<_> = (3..=BUFFER_CACHE_CAP as u64 + 1)
+            .map(|k| (k, now, mk(0x1000 + k)))
+            .collect();
+        insert_buffer_cache_into(&mut bc, &mut fill);
+        let shard = bc.as_ref().unwrap();
+        assert_eq!(shard.entries.len(), 1, "cap overflow clears cache before inserting newest entry");
+        assert_eq!(shard.entries.get(&(BUFFER_CACHE_CAP as u64 + 1)).unwrap().entry.gpu, 0x1000 + BUFFER_CACHE_CAP as u64 + 1);
+        // Epoch bump clears entries cleanly.
+        bc.as_mut().unwrap().epoch = now.wrapping_sub(1);
+        insert_buffer_cache_into(&mut bc, &mut vec![(99, now, mk(0x999))]);
+        let shard = bc.as_ref().unwrap();
+        assert_eq!(shard.epoch, now);
+        assert_eq!(shard.entries.len(), 1);
+        assert_eq!(shard.entries.get(&99).unwrap().entry.gpu, 0x999);
+    }
+
+    #[test]
     fn stripe_typed_refcount_shares_arc_and_releases_on_zero() {
         let Some(heap) = MetalHeap::new(false, 16) else { return };
         let tv = Arc::new(TypedView { handle: 0, resource_id: 77, last_used: AtomicU64::new(0) });
@@ -6908,8 +7011,8 @@ mod tests {
         // SAFETY: inside the entries.
         unsafe { h.write_slot(3, e) };
         h.keys[3].store(77, Ordering::Release);
-        h.slot_nulls[3].store(5, Ordering::Relaxed);
-        h.slot_wraps[3].store(meta.wrap_id, Ordering::Relaxed);
+        h.slot_wrap_nulls[3].1.store(5, Ordering::Relaxed);
+        h.slot_wrap_nulls[3].0.store(meta.wrap_id, Ordering::Relaxed);
         h.note_use_chunk(meta.wrap_id, 3 >> WRAP_CHUNK_SHIFT);
         let before = forgotten();
         crate::metal::memory::unwrap(at as usize, 0);
@@ -6945,8 +7048,8 @@ mod tests {
             // SAFETY: inside the entries.
             unsafe { h.write_slot(2, e) };
             h.keys[2].store(99, Ordering::Release);
-            h.slot_nulls[2].store(7, Ordering::Relaxed);
-            h.slot_wraps[2].store(meta.wrap_id, Ordering::Relaxed);
+            h.slot_wrap_nulls[2].1.store(7, Ordering::Relaxed);
+            h.slot_wrap_nulls[2].0.store(meta.wrap_id, Ordering::Relaxed);
             h.note_use_chunk(meta.wrap_id, 2 >> WRAP_CHUNK_SHIFT);
             h
         });
@@ -7171,8 +7274,8 @@ mod tests {
         for &(slot, wid) in &[(slot_a, wrap_a), (slot_b, wrap_b)] {
             heap.set_slot(slot, e1, Some((addr1, stride1)), false, None);
             heap.keys[slot as usize].store(0x7000_0000 + u64::from(slot), Ordering::Release);
-            heap.slot_wraps[slot as usize].store(wid, Ordering::Release);
-            heap.slot_nulls[slot as usize].store(stand, Ordering::Relaxed);
+            heap.slot_wrap_nulls[slot as usize].0.store(wid, Ordering::Release);
+            heap.slot_wrap_nulls[slot as usize].1.store(stand, Ordering::Relaxed);
             heap.note_use_chunk(wid, slot >> WRAP_CHUNK_SHIFT);
         }
 
@@ -7357,7 +7460,7 @@ mod tests {
                 _ => 42 + (i as u64),
             })
             .collect();
-        let slot_wraps: Vec<AtomicU64> = raw.iter().map(|&v| AtomicU64::new(v)).collect();
+        let slot_wrap_nulls: Vec<(AtomicU64, AtomicU64)> = raw.iter().map(|&v| (AtomicU64::new(v), AtomicU64::new(0))).collect();
         let wid_sets: [Vec<u64>; 8] = [
             vec![],
             vec![100 + 3],
@@ -7374,7 +7477,7 @@ mod tests {
             let set: std::collections::HashSet<u64> = wids.iter().copied().collect();
             let expected: Vec<usize> = (8..120).filter(|&i| raw[i] != 0 && set.contains(&raw[i])).collect();
             let mut got = Vec::new();
-            scan_chunk_for_wids(&slot_wraps, 8, 120, &wids, &mut got);
+            scan_chunk_for_wids(&slot_wrap_nulls, 8, 120, &wids, &mut got);
             assert_eq!(got, expected, "mismatch for {} wids", wids.len());
         }
     }

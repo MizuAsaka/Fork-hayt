@@ -240,6 +240,9 @@ pub fn disable_thread_calls(base: usize) -> Option<bool> {
 static ON_THREAD: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = on_thread;
 
 unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void) {
+    if reason == DLL_THREAD_ATTACH {
+        crate::tls::sync_current_thread();
+    }
     if reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH {
         return;
     }

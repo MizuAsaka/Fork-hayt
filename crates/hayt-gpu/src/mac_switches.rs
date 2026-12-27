@@ -7,6 +7,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Whether pixel programs that ask for the depth test before the shader
 /// get DXIL's early depth-stencil flag
@@ -1001,7 +1002,23 @@ pub(crate) fn bvh_branch() -> u8 {
 /// at 0 and every ray misses. On, the memory holding the structure is also
 /// named in the page table, as a buffer view's is. Matters only with the
 /// structures built (`HAYT_BVH_BUILDER=1`) and the ray passes run.
+#[inline]
 pub(crate) fn structure_views() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = init_structure_views();
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn init_structure_views() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("HAYT_STRUCTURE_VIEWS").is_ok_and(|v| v.trim() == "1");

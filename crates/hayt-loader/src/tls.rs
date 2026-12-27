@@ -8,6 +8,7 @@
 //! code does read, and adds to the array pointer) is set to 0.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use hayt_pe::ImageInfo;
@@ -26,7 +27,97 @@ const THUNK_SIZE: usize = 32;
 
 /// The TLS index the OS gave the title's image (`u32::MAX`: none yet).
 /// For `crate::replay` and the recording threads it adds.
-static TITLE_INDEX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+static TITLE_INDEX: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The `gs:[offset]` of our inline `TEB.TlsSlots` slot holding
+/// `&tls_array[TITLE_INDEX]` on every thread (0: fall back to thunks).
+static INLINE_TEB_OFFSET: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn read_gs_qword(offset: usize) -> usize {
+    let val: usize;
+    // SAFETY: caller passes a valid TEB offset.
+    unsafe {
+        std::arch::asm!(
+            "mov {out}, gs:[{off}]",
+            off = in(reg) offset,
+            out = out(reg) val,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    val
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn write_gs_qword(offset: usize, val: usize) {
+    // SAFETY: caller passes a valid owned TEB TLS slot offset.
+    unsafe {
+        std::arch::asm!(
+            "mov gs:[{off}], {val}",
+            off = in(reg) offset,
+            val = in(reg) val,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Populates the calling thread's inline TEB slot with `&tls_array[TITLE_INDEX]`.
+/// Lock-free and touches no Rust std TLS, logging, or allocator so it is safe
+/// at the top of `.CRT$XLAV` (`DLL_THREAD_ATTACH`).
+pub(crate) fn sync_current_thread() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let teb_off = INLINE_TEB_OFFSET.load(Ordering::Acquire);
+        let idx = TITLE_INDEX.load(Ordering::Relaxed);
+        if teb_off != 0 && idx != u32::MAX {
+            // SAFETY: reads TEB.ThreadLocalStoragePointer and writes our owned
+            // `TEB.TlsSlots[slot]` entry.
+            unsafe {
+                let array = read_gs_qword(0x58);
+                if array != 0 {
+                    write_gs_qword(teb_off, array + (idx as usize) * 8);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn try_alloc_inline_teb_offset() -> Option<(u32, usize)> {
+    use windows_sys::Win32::System::Threading::{
+        TLS_OUT_OF_INDEXES, TlsAlloc, TlsFree, TlsGetValue, TlsSetValue,
+    };
+    if std::env::var("HAYT_TLS_INLINE").as_deref() == Ok("0") {
+        return None;
+    }
+    // SAFETY: allocates a process-lifetime TLS slot in `TEB.TlsSlots` (0..64)
+    // and validates that Win64 `gs:[0x1480 + slot * 8]` aliases it cleanly.
+    unsafe {
+        let slot = TlsAlloc();
+        if slot == TLS_OUT_OF_INDEXES || slot >= 64 {
+            if slot != TLS_OUT_OF_INDEXES {
+                TlsFree(slot);
+            }
+            return None;
+        }
+        let teb_off = 0x1480usize + (slot as usize) * 8;
+        const SENTINEL_A: usize = 0x5A17_C0DE_1234_5678;
+        const SENTINEL_B: usize = 0xA5E8_3F21_8765_4321;
+        TlsSetValue(slot, SENTINEL_A as *mut c_void);
+        let ok_a = read_gs_qword(teb_off) == SENTINEL_A;
+        write_gs_qword(teb_off, SENTINEL_B);
+        let ok_b = TlsGetValue(slot) as usize == SENTINEL_B;
+        TlsSetValue(slot, std::ptr::null_mut());
+        if !ok_a || !ok_b {
+            TlsFree(slot);
+            tracing::warn!("inline TEB TLS self-test failed; falling back to thunks");
+            return None;
+        }
+        Some((slot, teb_off))
+    }
+}
 
 /// The slot of the thread's TLS array that holds the title's static TLS
 /// block (`gs:[0x58]` then `[index]`): what the title's `[gs:58h][0]`
@@ -55,7 +146,17 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     if index == 0 {
         return Ok(0);
     }
-    let thunks = thunks(near(base, info.size_of_image as usize)?, index)?;
+    #[cfg(target_arch = "x86_64")]
+    let inline = try_alloc_inline_teb_offset();
+    #[cfg(not(target_arch = "x86_64"))]
+    let inline: Option<(u32, usize)> = None;
+    let thunks = if let Some((_, teb_off)) = inline {
+        INLINE_TEB_OFFSET.store(teb_off, Ordering::Release);
+        sync_current_thread();
+        None
+    } else {
+        Some(thunks(near(base, info.size_of_image as usize)?, index)?)
+    };
     let mut patched = 0;
     for section in info
         .sections
@@ -74,7 +175,11 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
         }
         // SAFETY: writable now, and no title code runs yet.
         let code = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len) };
-        patched += patch(code, start, thunks);
+        patched += match (inline, thunks) {
+            (Some((_, teb_off)), _) => patch_inline(code, teb_off as u32),
+            (None, Some(thunks)) => patch(code, start, thunks),
+            (None, None) => unreachable!(),
+        };
         // SAFETY: restoring the protection we changed; flushing our own code.
         unsafe {
             VirtualProtect(start as _, len, old, &mut old);
@@ -83,8 +188,44 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     }
     // SAFETY: see `index_at`; `.data` is writable.
     unsafe { index_at.write(0) };
-    tracing::info!(index, patched, "static TLS redirected");
+    if let Some((slot, teb_off)) = inline {
+        tracing::info!(
+            index,
+            slot,
+            teb_offset = format_args!("{teb_off:#x}"),
+            patched,
+            "static TLS redirected inline via TEB slot"
+        );
+    } else {
+        tracing::info!(index, patched, "static TLS redirected");
+    }
     Ok(patched)
+}
+
+/// Rewrites each `mov r64, gs:[0x58]` in `code` in place to `mov r64, gs:[teb_off]`.
+fn patch_inline(code: &mut [u8], teb_off: u32) -> usize {
+    let disp = teb_off.to_le_bytes();
+    let mut count = 0;
+    let mut i = 0;
+    while i + LOAD_LEN <= code.len() {
+        let c = &code[i..i + LOAD_LEN];
+        let rex = c[1];
+        let reg = usize::from((c[3] >> 3) & 7) | if rex & 4 != 0 { 8 } else { 0 };
+        if c[0] == 0x65
+            && (rex == 0x48 || rex == 0x4C)
+            && c[2] == 0x8B
+            && c[3] & 0xC7 == 0x04
+            && c[4..] == [0x25, 0x58, 0, 0, 0]
+            && reg != 4
+        {
+            code[i + 5..i + 9].copy_from_slice(&disp);
+            count += 1;
+            i += LOAD_LEN;
+        } else {
+            i += 1;
+        }
+    }
+    count
 }
 
 /// Rewrites each `mov r64, gs:[0x58]` in `code` (at address `at`) as
@@ -237,5 +378,18 @@ mod tests {
             // SAFETY: our page again.
             unsafe { VirtualProtect(page as _, 4096, PAGE_READWRITE, &mut old) };
         }
+    }
+
+    #[test]
+    fn patch_inline_rewrites_gs_offset_in_place() {
+        let mut code = vec![
+            0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, // mov rax, gs:[0x58]
+            0x65, 0x4C, 0x8B, 0x0C, 0x25, 0x58, 0x00, 0x00, 0x00, // mov r9, gs:[0x58]
+            0x65, 0x48, 0x8B, 0x24, 0x25, 0x58, 0x00, 0x00, 0x00, // mov rsp, gs:[0x58] (ignored)
+        ];
+        assert_eq!(patch_inline(&mut code, 0x1498), 2);
+        assert_eq!(&code[5..9], &0x1498u32.to_le_bytes());
+        assert_eq!(&code[14..18], &0x1498u32.to_le_bytes());
+        assert_eq!(&code[23..27], &0x58u32.to_le_bytes());
     }
 }

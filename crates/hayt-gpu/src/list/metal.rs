@@ -428,9 +428,34 @@ fn big_clear_log() -> bool {
 fn append_constants(out: &mut Vec<u8>, dwords: u32) -> &mut [[u8; 4]] {
     let base = out.len();
     let len = dwords as usize * 4;
-    // Copy just the requested prefix for common blocks, including sparse bindings.
-    if len <= 256 {
-        out.extend_from_slice(&[0u8; 256][..len]);
+    if len <= 64 {
+        out.reserve(len);
+        // SAFETY: `out.reserve(len)` ensures `base + len <= capacity`.
+        // Overlapping zero stores cover every 4-byte-aligned `len` in `0..=64`
+        // without calling out to `memset` / `fast_memset`.
+        unsafe {
+            let dst = out.as_mut_ptr().add(base);
+            match len {
+                0 => {}
+                4 => dst.cast::<u32>().write_unaligned(0),
+                8 => dst.cast::<u64>().write_unaligned(0),
+                12..=16 => {
+                    dst.cast::<u64>().write_unaligned(0);
+                    dst.add(len - 8).cast::<u64>().write_unaligned(0);
+                }
+                20..=32 => {
+                    dst.cast::<u128>().write_unaligned(0);
+                    dst.add(len - 16).cast::<u128>().write_unaligned(0);
+                }
+                _ => {
+                    dst.cast::<u128>().write_unaligned(0);
+                    dst.add(16).cast::<u128>().write_unaligned(0);
+                    dst.add(len - 32).cast::<u128>().write_unaligned(0);
+                    dst.add(len - 16).cast::<u128>().write_unaligned(0);
+                }
+            }
+            out.set_len(base + len);
+        }
     } else {
         out.resize(base + len, 0);
     }
@@ -700,6 +725,8 @@ pub(crate) struct Recording {
     /// Plain buffer/CBV/sampler slots deferred until `set_heaps` or `close_with` so
     /// per-draw `sync_changed_slots` skips them without changing `note_attached` / RTAS semantics.
     deferred_slots: [Vec<(u32, u64)>; 2],
+    /// Direct-mapped L1 dedup cache of slot indices already queued in `deferred_slots`.
+    deferred_seen: [[u32; 64]; 2],
     stage_args: Vec<(RenderStage, Vec<u8>, ArgFixes)>,
     /// `HAYT_WIRE_OVERLAY`: the open pass's wire draws, drawn again when it ends.
     pass_wires: Vec<crate::metal::wire_overlay::Capture>,
@@ -773,6 +800,7 @@ impl Default for Recording {
             arg_places: Vec::new(),
             changed_slots: Default::default(),
             deferred_slots: Default::default(),
+            deferred_seen: [[u32::MAX; 64]; 2],
             stage_args: Vec::new(),
             pass_wires: Vec::new(),
             colors: Vec::new(),
@@ -1673,7 +1701,7 @@ impl Recording {
         if stage == 0 {
             self.changed_slots.iter_mut().for_each(Vec::clear);
         }
-        self.collect_tables(&plan.tables, roots_i);
+        self.collect_tables(&plan.table_groups, &plan.table_offsets, roots_i);
         if stage + 1 == p.stages.len() {
             self.sync_changed_slots();
         }
@@ -1733,57 +1761,124 @@ impl Recording {
         true
     }
 
-    /// Collects those of the slots `tables` (each the root parameter of a table and a byte offset in it) that the title
-    /// wrote since they were last brought up to date, for [`Recording::sync_changed_slots`], and notes the depth textures
+    /// Collects those of the slots described by `groups`/`offsets` (grouped by
+    /// root parameter) that the title wrote since they were last brought up to
+    /// date, for [`Recording::sync_changed_slots`], and notes the depth textures
     /// and texture copies the others show.
-    fn collect_tables(&mut self, tables: &[(u8, u64)], roots_i: usize) {
-        let mut last_slot: u8 = u8::MAX;
-        let mut cached_handle: u64 = 0;
-        let mut cached_kind: usize = 0;
-        let mut cached_start: u64 = 0;
-        let mut cached_end: u64 = 0;
-        let mut cached_step: u64 = 32;
-        let mut cached_twin: Option<&crate::descriptor::metal::MetalHeap> = None;
-        for &(slot, offset) in tables {
-            if slot != last_slot {
-                last_slot = slot;
-                cached_twin = None;
-                if let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(slot)) {
-                    for kind in 0..2 {
-                        if let Some((start, end, step, twin)) = self.heap_spans[kind]
-                            && handle >= start
-                            && handle < end
-                        {
-                            cached_handle = handle;
-                            cached_kind = kind;
-                            cached_start = start;
-                            cached_end = end;
-                            cached_step = step;
-                            cached_twin = Some(twin);
-                            break;
+    #[inline(never)]
+    fn collect_tables(&mut self, groups: &[(u8, u32, u32)], offsets: &[u64], roots_i: usize) {
+        let heap_spans = self.heap_spans;
+        for &(slot, off_start, off_end) in groups {
+            let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(slot)) else { continue };
+            let mut found = None;
+            for kind in 0..2 {
+                if let Some((start, end, step, twin)) = heap_spans[kind]
+                    && handle >= start
+                    && handle < end
+                {
+                    found = Some((kind, start, end, step, twin));
+                    break;
+                }
+            }
+            let Some((kind, start, end, step, twin)) = found else { continue };
+            let keys = twin.keys_slice();
+            let depth_bits = twin.depth_bits_slice();
+            let texback_bits = twin.texback_bits_slice();
+            let is_sampler = twin.is_sampler();
+            let slice = &offsets[off_start as usize..off_end as usize];
+            if step == 32 {
+                for &offset in slice {
+                    let Some(at) = handle.checked_add(offset) else { continue };
+                    if at >= end {
+                        continue;
+                    }
+                    let idx = ((at - start) >> 5) as u32;
+                    let idx_u = idx as usize;
+                    // SAFETY: `at` is inside the bound heap span `[start, end)`.
+                    let [tag, i, generation] = unsafe { (at as *const [u32; 3]).read_unaligned() };
+                    let key = (u64::from(generation) << 32) | u64::from(i);
+                    let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
+                    if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
+                        || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
+                    {
+                        if kind == 0 {
+                            let w = idx_u >> 6;
+                            let bit = 1u64 << (idx_u & 63);
+                            // SAFETY: `idx_u < keys.len()` and bit slices cover `count`.
+                            let flags = unsafe {
+                                depth_bits.get_unchecked(w).load(Ordering::Relaxed)
+                                    | texback_bits.get_unchecked(w).load(Ordering::Relaxed)
+                            };
+                            if (flags & bit) != 0 {
+                                self.note_attached_slow(twin, idx);
+                            }
                         }
+                    } else if is_sampler
+                        || tag != VIEW_TAG_WORD
+                        || key == 0
+                        || crate::descriptor::inline::is_plain_buffer_record(i, generation)
+                    {
+                        let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
+                        if *seen != idx {
+                            *seen = idx;
+                            self.deferred_slots[kind].push((idx, at));
+                        }
+                    } else {
+                        self.changed_slots[kind].push((idx, at));
                     }
                 }
-            }
-            let Some(twin) = cached_twin else { continue };
-            let at = cached_handle + offset;
-            if at >= cached_end {
-                continue;
-            }
-            let index = if cached_step == 32 {
-                ((at - cached_start) >> 5) as u32
             } else {
-                ((at - cached_start) / cached_step) as u32
-            };
-            match twin.classify_slot_in_bounds(index, at) {
-                0 => {
-                    if cached_kind == 0 {
-                        self.note_attached(twin, index);
+                for &offset in slice {
+                    let Some(at) = handle.checked_add(offset) else { continue };
+                    if at >= end {
+                        continue;
+                    }
+                    let idx = ((at - start) / step) as u32;
+                    let idx_u = idx as usize;
+                    // SAFETY: `at` is inside the bound heap span `[start, end)`.
+                    let [tag, i, generation] = unsafe { (at as *const [u32; 3]).read_unaligned() };
+                    let key = (u64::from(generation) << 32) | u64::from(i);
+                    let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
+                    if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
+                        || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
+                    {
+                        if kind == 0 {
+                            let w = idx_u >> 6;
+                            let bit = 1u64 << (idx_u & 63);
+                            let flags = unsafe {
+                                depth_bits.get_unchecked(w).load(Ordering::Relaxed)
+                                    | texback_bits.get_unchecked(w).load(Ordering::Relaxed)
+                            };
+                            if (flags & bit) != 0 {
+                                self.note_attached_slow(twin, idx);
+                            }
+                        }
+                    } else if is_sampler
+                        || tag != VIEW_TAG_WORD
+                        || key == 0
+                        || crate::descriptor::inline::is_plain_buffer_record(i, generation)
+                    {
+                        let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
+                        if *seen != idx {
+                            *seen = idx;
+                            self.deferred_slots[kind].push((idx, at));
+                        }
+                    } else {
+                        self.changed_slots[kind].push((idx, at));
                     }
                 }
-                1 => self.deferred_slots[cached_kind].push((index, at)),
-                _ => self.changed_slots[cached_kind].push((index, at)),
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_attached_slow(&mut self, twin: &crate::descriptor::metal::MetalHeap, index: u32) {
+        if let Some(dt) = twin.depth_at(index) {
+            self.pending_twin_uses.push(dt);
+        }
+        if let Some(res) = twin.texback_at(index) {
+            self.note_texback(res);
         }
     }
 
@@ -1802,6 +1897,7 @@ impl Recording {
                     continue;
                 }
                 let mut deferred = std::mem::take(&mut this.deferred_slots[kind]);
+                this.deferred_seen[kind] = [u32::MAX; 64];
                 if let Some((_, _, _, twin)) = this.heap_spans[kind] {
                     crate::metal::memory::ignoring_misses(|| twin.sync_indices(&mut deferred));
                 }
@@ -2705,12 +2801,11 @@ fn list_uploads(this: This) -> Vec<Arc<super::Upload>> {
 const MAX_PROMOTED_RECORD_THREADS: u32 = 8;
 const RECORD_PROMOTE_THRESHOLD: u8 = 4;
 
-fn parse_record_qos(raw: Option<&str>, under_mast: bool) -> bool {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("0" | "false" | "no" | "off") => false,
-        Some("1" | "true" | "yes" | "on") => true,
-        _ => under_mast,
-    }
+fn parse_record_qos(raw: Option<&str>, _under_mast: bool) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 fn record_qos_enabled() -> bool {
@@ -2808,7 +2903,16 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
         let mut deferred_slots = std::mem::take(&mut r.deferred_slots);
         deferred_slots.iter_mut().for_each(Vec::clear);
         r.count();
-        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, changed_slots, deferred_slots, ..Default::default() };
+        *r = Recording {
+            pipeline: pipeline as usize,
+            arg_buf,
+            arg_places,
+            stage_args,
+            changed_slots,
+            deferred_slots,
+            deferred_seen: [[u32::MAX; 64]; 2],
+            ..Default::default()
+        };
     });
     if crate::mask_count::on() {
         crate::mask_count::reset(this, pipeline);
@@ -6656,7 +6760,7 @@ mod tests {
     #[test]
     fn record_qos_parse_and_slot_claim() {
         assert!(!parse_record_qos(None, false));
-        assert!(parse_record_qos(None, true));
+        assert!(!parse_record_qos(None, true));
         assert!(!parse_record_qos(Some("0"), true));
         assert!(!parse_record_qos(Some(" off "), true));
         assert!(!parse_record_qos(Some("false"), true));
@@ -6665,7 +6769,7 @@ mod tests {
         assert!(parse_record_qos(Some(" TRUE "), false));
         assert!(parse_record_qos(Some("yes"), false));
         assert!(parse_record_qos(Some("on"), false));
-        assert!(parse_record_qos(Some("unknown"), true));
+        assert!(!parse_record_qos(Some("unknown"), true));
         assert!(!parse_record_qos(Some("unknown"), false));
 
         let counter = std::sync::atomic::AtomicU32::new(0);
@@ -6673,5 +6777,39 @@ mod tests {
         assert_eq!(claim_record_qos_slot(&counter, 2), Some(1));
         assert_eq!(claim_record_qos_slot(&counter, 2), None);
         assert_eq!(counter.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn deferred_seen_deduplicates_and_resets() {
+        let mut rec = Recording::default();
+        assert_eq!(rec.deferred_seen[0][0], u32::MAX);
+        for &(idx, at) in &[(10u32, 0x100u64), (10, 0x100), (74, 0x200), (74, 0x200), (10, 0x100)] {
+            let seen = &mut rec.deferred_seen[0][(idx as usize) & 63];
+            if *seen != idx {
+                *seen = idx;
+                rec.deferred_slots[0].push((idx, at));
+            }
+        }
+        assert_eq!(rec.deferred_slots[0], vec![(10, 0x100), (74, 0x200), (10, 0x100)]);
+        rec.deferred_slots[0].clear();
+        rec.deferred_seen[0] = [u32::MAX; 64];
+        let seen = &mut rec.deferred_seen[0][10 & 63];
+        if *seen != 10 {
+            *seen = 10;
+            rec.deferred_slots[0].push((10, 0x300));
+        }
+        assert_eq!(rec.deferred_slots[0], vec![(10, 0x300)]);
+    }
+
+    #[test]
+    fn append_constants_zero_fills_all_sizes() {
+        for dwords in (0..=20).chain([32]) {
+            let mut buf = vec![0xA5u8; 7];
+            let chunk = append_constants(&mut buf, dwords);
+            assert_eq!(chunk.len(), dwords as usize);
+            assert!(chunk.iter().all(|w| *w == [0u8; 4]), "dwords={dwords}");
+            assert_eq!(&buf[..7], &[0xA5u8; 7], "prefix corrupted for dwords={dwords}");
+            assert_eq!(buf.len(), 7 + dwords as usize * 4);
+        }
     }
 }

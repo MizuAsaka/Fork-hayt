@@ -196,7 +196,7 @@ pub(super) fn is_placed_buffer(i: u32, generation: u32) -> bool {
 /// True when `(i, generation)` is an inline `CONSTANT` CBV or an inline `PLACED`
 /// non-RTAS buffer view (guaranteed never a texture, depth-twin, texback, or RTAS).
 #[inline]
-pub(super) fn is_plain_buffer_record(i: u32, generation: u32) -> bool {
+pub(crate) fn is_plain_buffer_record(i: u32, generation: u32) -> bool {
     match kind(generation) {
         CONSTANT => true,
         PLACED => is_placed_buffer(i, generation),

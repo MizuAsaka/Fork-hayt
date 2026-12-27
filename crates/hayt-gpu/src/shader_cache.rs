@@ -18,7 +18,7 @@
 //! non-shader defaults never invalidates user shader caches.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use hayt_pipeline::{Cache, Converter};
@@ -255,7 +255,23 @@ pub fn halves_walk() -> bool {
 /// host then fills a buffer's record count into the view addresses,
 /// `descriptor::host`): only with `HAYT_DESCRIPTOR_AS_DATA=1`, off by
 /// default.
+#[inline]
 pub fn descriptor_as_data() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = init_descriptor_as_data();
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn init_descriptor_as_data() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = crate::switch::on("HAYT_DESCRIPTOR_AS_DATA");

@@ -27,7 +27,7 @@ pub(crate) mod reports;
 #[cfg(any(windows, test))]
 pub(crate) mod slots;
 // mac: views named whole in their records (`HAYT_VIEW_INLINE`).
-mod inline;
+pub(crate) mod inline;
 
 const HEAP_IIDS: [Iid; 4] = [
     guid(

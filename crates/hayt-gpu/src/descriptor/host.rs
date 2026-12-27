@@ -2200,6 +2200,7 @@ fn write_address(data: usize, index: usize, view: Option<&View>) {
 /// The four dwords [`write_address`] leaves for a slot of `view`; `records`:
 /// a buffer view's dword 2 is its record count (for programs that read a descriptor's dwords as data,
 /// `hayt_shader::emit::Options::descriptor_as_data`), else 0 as before.
+#[inline]
 pub(super) fn address_words(view: Option<&View>, records: bool) -> [u32; 4] {
     address_words_as(view, records, crate::mac_switches::structure_views())
 }
@@ -2207,6 +2208,7 @@ pub(super) fn address_words(view: Option<&View>, records: bool) -> [u32; 4] {
 /// [`address_words`] with `structures`: a ray-tracing structure's view
 /// gives its structure's address ([`structure_location`]; Mac,
 /// `HAYT_STRUCTURE_VIEWS=1`), else 0 as before.
+#[inline]
 fn address_words_as(view: Option<&View>, records: bool, structures: bool) -> [u32; 4] {
     if structures
         && let Some(location) = view.and_then(structure_location)

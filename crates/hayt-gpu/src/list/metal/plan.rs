@@ -64,9 +64,10 @@ pub(crate) struct StagePlan {
     pub(super) room: usize,
     /// Whether the address of its static samplers' table follows them.
     pub(super) samplers: bool,
-    /// The slots it reads of the title's tables: the table's root parameter and the slot's byte offset in it, each once,
-    /// in the program's order.
-    pub(super) tables: Box<[(u8, u64)]>,
+    /// The slots it reads of the title's tables, sorted and grouped by root parameter:
+    /// `(slot, start_idx, end_idx)` slicing into [`Self::table_offsets`].
+    pub(super) table_groups: Box<[(u8, u32, u32)]>,
+    pub(super) table_offsets: Box<[u64]>,
     /// `HAYT_METAL_RT=only`: it walks the console's structures with no replacement taken: its dispatches are dropped.
     pub(super) walks: bool,
     /// A replaced program (`HAYT_SHADER_REPLACE`) whose binds are counted for the log.
@@ -130,6 +131,20 @@ impl StagePlan {
                 tables.push(slot);
             }
         }
+        tables.sort_unstable();
+        let mut table_groups: Vec<(u8, u32, u32)> = Vec::new();
+        let mut table_offsets: Vec<u64> = Vec::with_capacity(tables.len());
+        for (slot, off) in tables {
+            let idx = table_offsets.len() as u32;
+            table_offsets.push(off);
+            if let Some(last) = table_groups.last_mut()
+                && last.0 == slot
+            {
+                last.2 = idx + 1;
+            } else {
+                table_groups.push((slot, idx, idx + 1));
+            }
+        }
         let samplers = p.layout.root.samplers.iter().any(|s| seen(s.visibility));
         if samplers {
             room += 8;
@@ -138,7 +153,8 @@ impl StagePlan {
             steps: steps.into(),
             room,
             samplers,
-            tables: tables.into(),
+            table_groups: table_groups.into(),
+            table_offsets: table_offsets.into(),
             walks: super::drop_unreplaced_walk(
                 p.compute,
                 crate::mac_switches::metal_rt_only(),

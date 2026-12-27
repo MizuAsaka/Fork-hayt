@@ -1125,16 +1125,6 @@ pub fn resolve(input: &ResolveInput) -> ResolvedConfig {
             "0",
             ValueSource::HardwarePolicy("mast-thread-priority"),
         );
-        // Elevating active D3D12 command-list recording threads to
-        // USER_INTERACTIVE QoS (matching HAYT_METAL_SUBMIT_QOS=1) keeps the
-        // title's 5 subrender workers on P-cores ahead of PRI 37T background
-        // job-pool threads.
-        set(
-            &mut entries,
-            "HAYT_METAL_RECORD_QOS",
-            "1",
-            ValueSource::HardwarePolicy("mast-thread-priority"),
-        );
         // Reuse the thread-local wrap cache while queue::pump holds
         // BUILDING.read() across segment address resolution.
         set(
@@ -1725,10 +1715,7 @@ mod tests {
                             resolved.get("HAYT_THREAD_PRIORITY_CAP"),
                             if runtime == WineRuntime::Arm64Mast { "0" } else { "1" }
                         );
-                        assert_eq!(
-                            resolved.get("HAYT_METAL_RECORD_QOS"),
-                            if runtime == WineRuntime::Arm64Mast { "1" } else { "0" }
-                        );
+                        assert_eq!(resolved.get("HAYT_METAL_RECORD_QOS"), "0");
                         assert_eq!(
                             resolved.get("HAYT_METAL_PUMP_WRAP_CACHE"),
                             if runtime == WineRuntime::Arm64Mast { "1" } else { "0" }
@@ -1781,11 +1768,7 @@ mod tests {
             resolved.entries["HAYT_THREAD_PRIORITY_CAP"].source,
             ValueSource::HardwarePolicy("mast-thread-priority")
         );
-        assert_eq!(resolved.get("HAYT_METAL_RECORD_QOS"), "1");
-        assert_eq!(
-            resolved.entries["HAYT_METAL_RECORD_QOS"].source,
-            ValueSource::HardwarePolicy("mast-thread-priority")
-        );
+        assert_eq!(resolved.get("HAYT_METAL_RECORD_QOS"), "0");
         assert_eq!(resolved.get("HAYT_METAL_PUMP_WRAP_CACHE"), "1");
         assert_eq!(
             resolved.entries["HAYT_METAL_PUMP_WRAP_CACHE"].source,
@@ -1793,7 +1776,7 @@ mod tests {
         );
         let mut explicit_env = BTreeMap::new();
         explicit_env.insert("HAYT_THREAD_PRIORITY_CAP".to_owned(), "1".to_owned());
-        explicit_env.insert("HAYT_METAL_RECORD_QOS".to_owned(), "0".to_owned());
+        explicit_env.insert("HAYT_METAL_RECORD_QOS".to_owned(), "1".to_owned());
         explicit_env.insert("HAYT_METAL_PUMP_WRAP_CACHE".to_owned(), "0".to_owned());
         let overridden = resolve(&ResolveInput {
             host,
@@ -1805,7 +1788,7 @@ mod tests {
             overridden.entries["HAYT_THREAD_PRIORITY_CAP"].source,
             ValueSource::ExplicitEnv
         );
-        assert_eq!(overridden.get("HAYT_METAL_RECORD_QOS"), "0");
+        assert_eq!(overridden.get("HAYT_METAL_RECORD_QOS"), "1");
         assert_eq!(
             overridden.entries["HAYT_METAL_RECORD_QOS"].source,
             ValueSource::ExplicitEnv

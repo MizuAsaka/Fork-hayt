@@ -672,11 +672,35 @@ mod imp {
     #[cfg(target_arch = "x86_64")]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn fast_memcmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
-        use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8};
+        use core::arch::x86_64::{
+            _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
+        };
         if n == 0 || a == b {
             return 0;
         }
         unsafe {
+            while n >= 64 {
+                let eq0 = _mm_cmpeq_epi8(_mm_loadu_si128(a.cast()), _mm_loadu_si128(b.cast()));
+                let eq1 = _mm_cmpeq_epi8(
+                    _mm_loadu_si128(a.add(16).cast()),
+                    _mm_loadu_si128(b.add(16).cast()),
+                );
+                let eq2 = _mm_cmpeq_epi8(
+                    _mm_loadu_si128(a.add(32).cast()),
+                    _mm_loadu_si128(b.add(32).cast()),
+                );
+                let eq3 = _mm_cmpeq_epi8(
+                    _mm_loadu_si128(a.add(48).cast()),
+                    _mm_loadu_si128(b.add(48).cast()),
+                );
+                let combined = _mm_and_si128(_mm_and_si128(eq0, eq1), _mm_and_si128(eq2, eq3));
+                if _mm_movemask_epi8(combined) != 0xffff {
+                    break;
+                }
+                a = a.add(64);
+                b = b.add(64);
+                n -= 64;
+            }
             while n >= 16 {
                 let va = _mm_loadu_si128(a.cast());
                 let vb = _mm_loadu_si128(b.cast());
@@ -1225,6 +1249,13 @@ mod tests {
             if rem == 0 {
                 return 0;
             }
+            while rem >= 64 {
+                if a[i..i + 64] != b[i..i + 64] {
+                    break;
+                }
+                i += 64;
+                rem -= 64;
+            }
             while rem >= 16 {
                 let mut diff = 0u32;
                 for k in 0..16 {
@@ -1277,7 +1308,7 @@ mod tests {
             (0xff, 0x00),
             (0xfe, 0xff),
         ];
-        for n in 0..=160usize {
+        for n in 0..=256usize {
             let a: Vec<u8> = (0..n).map(|k| k.wrapping_mul(29) as u8).collect();
             let b = a.clone();
             assert_eq!(ref_memcmp(&a, &b), 0, "equal n={n}");
@@ -1425,7 +1456,7 @@ mod tests {
         }
 
         const BASE: usize = 64;
-        for n in 0..=160usize {
+        for n in 0..=256usize {
             let init: Vec<u8> = (0..BASE + n + 64).map(|i| (i.wrapping_mul(37) ^ 0x5a) as u8).collect();
             for shift in -64isize..=64isize {
                 let src = BASE;
