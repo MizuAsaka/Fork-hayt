@@ -225,7 +225,7 @@ fn buffer_cache_on() -> bool {
 /// Kept buffer entries per generation in a thread's 2-generation cache.
 /// On `active` overflow, `active` rotates into `prev` so hot persistent views
 /// promote back without cold-cliff eviction.
-const BUFFER_CACHE_GEN_CAP: usize = 6144;
+const BUFFER_CACHE_GEN_CAP: usize = 16384;
 
 /// A hasher for record keys (64 bits already spread over generation and index): one multiply.
 #[derive(Default)]
@@ -288,6 +288,9 @@ impl BufferShard {
     fn get_with_gen(&self, key: &u64) -> Option<(&CachedBufferView, bool)> {
         if let Some(v) = self.active.get(key) {
             return Some((v, false));
+        }
+        if self.prev.is_empty() {
+            return None;
         }
         self.prev.get(key).map(|v| (v, true))
     }
@@ -1831,7 +1834,7 @@ impl MetalHeap {
         let mut local_view_hits = 0u64;
         let mut local_view_misses = 0u64;
         let mut last_pinned: ([Handle; 4], usize) = ([0; 4], 0);
-        let mut last_named: ([(u64, u64); 4], usize) = ([(0, 0); 4], 0);
+        let mut last_named: ([u64; 4], usize) = ([u64::MAX; 4], 0);
         let mut last_chunk_wrap: ([(u32, u64); 4], usize) = ([(u32::MAX, 0); 4], 0);
         let mut stand_cache = [0u64; 3];
         let mut wrap_ring = SyncWrapRing::default();
@@ -1859,6 +1862,7 @@ impl MetalHeap {
                 let t = SyncTimer::start_if(timed, 5);
                 let _building = crate::metal::memory::BUILDING.read();
                 let move_epoch = if buf_cache { crate::metal::memory::move_epoch() } else { 0 };
+                let wrap_epoch_before = crate::metal::memory::wrap_epoch();
                 drop(t);
                 let mut run_stripes = |bc: &mut Option<BufferShard>| {
                     if buf_cache
@@ -1892,19 +1896,26 @@ impl MetalHeap {
                                 let tag = unsafe { (handle as *const u32).read_unaligned() };
                                 let key = unsafe { (handle.wrapping_add(4) as *const u64).read_unaligned() };
                                 let cur = unsafe { self.keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
-                                if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
+                                let expected = if tag == VIEW_TAG { key } else { 0 };
+                                if cur == expected {
                                     continue;
                                 }
-                                if tag != VIEW_TAG || key == 0 {
+                                if expected == 0 {
                                     self.clear_in_stripe(&mut stripe, idx, drops);
                                     continue;
                                 }
-                                if let Some(s) = shard
-                                    && let Some((cached, from_prev)) = s.get_with_gen(&key)
+                                let i = expected as u32;
+                                let generation = (expected >> 32) as u32;
+                                let may_be_buffer = !self.sampler
+                                    && !(super::inline::kind(generation) == super::inline::PLACED
+                                        && !super::inline::is_placed_buffer(i, generation));
+                                if may_be_buffer
+                                    && let Some(s) = shard
+                                    && let Some((cached, from_prev)) = s.get_with_gen(&expected)
                                     && self.write_cached_buffer_in_stripe(
                                         &mut stripe,
                                         idx,
-                                        key,
+                                        expected,
                                         cached,
                                         frame,
                                         drops,
@@ -1917,22 +1928,21 @@ impl MetalHeap {
                                     )
                                 {
                                     if from_prev {
-                                        buf_inserts.push((key, move_epoch, cached.clone()));
+                                        buf_inserts.push((expected, move_epoch, cached.clone()));
                                     }
                                     local_buf_hits += 1;
                                     continue;
                                 }
-                                let i = key as u32;
-                                let generation = (key >> 32) as u32;
                                 if !self.sampler
                                     && self.try_write_inline_plain_buffer_in_stripe(
                                         &mut stripe,
                                         idx,
-                                        key,
+                                        expected,
                                         i,
                                         generation,
                                         buf_cache,
                                         move_epoch,
+                                        wrap_epoch_before,
                                         desc_as_data,
                                         collecting_pins,
                                         &mut stand_cache,
@@ -2671,7 +2681,7 @@ impl MetalHeap {
         timed: bool,
     ) -> bool {
         let mut last_pinned: ([Handle; 4], usize) = ([0; 4], 0);
-        let mut last_named: ([(u64, u64); 4], usize) = ([(0, 0); 4], 0);
+        let mut last_named: ([u64; 4], usize) = ([u64::MAX; 4], 0);
         let mut last_chunk_wrap: ([(u32, u64); 4], usize) = ([(u32::MAX, 0); 4], 0);
         let collecting_pins = crate::metal::memory::is_collecting();
         if buf_cache
@@ -2836,12 +2846,13 @@ impl MetalHeap {
         generation: u32,
         buf_cache: bool,
         move_epoch: u64,
+        epoch_before: u64,
         desc_as_data: bool,
         collecting_pins: bool,
         stand_cache: &mut [u64; 3],
         wrap_ring: &mut SyncWrapRing,
         last_pinned: &mut ([Handle; 4], usize),
-        last_named: &mut ([(u64, u64); 4], usize),
+        last_named: &mut ([u64; 4], usize),
         last_chunk_wrap: &mut ([(u32, u64); 4], usize),
         drops: &mut BatchDrops,
         noted: &mut Vec<(u64, u32)>,
@@ -2896,12 +2907,14 @@ impl MetalHeap {
         let _timed = SyncTimer::start_if(timed, 4);
         let kinds_at = timed.then(std::time::Instant::now);
         let named = (va, size);
-        if named != (0, 0) && !last_named.0.contains(&named) {
-            last_named.0[last_named.1 & 3] = named;
-            last_named.1 = last_named.1.wrapping_add(1);
-            pages::name_holding(va, size);
+        if va >= 0x10000 {
+            let page = va >> 16;
+            if !last_named.0.contains(&page) {
+                last_named.0[last_named.1 & 3] = page;
+                last_named.1 = last_named.1.wrapping_add(1);
+                pages::name_holding(va, size);
+            }
         }
-        let epoch_before = crate::metal::memory::wrap_epoch();
         let sk = (stand_kind as usize).min(2);
         let stand = if stand_cache[sk] != 0 {
             stand_cache[sk]
@@ -3002,7 +3015,7 @@ impl MetalHeap {
         noted: &mut Vec<(u64, u32)>,
         collecting_pins: bool,
         last_pinned: &mut ([Handle; 4], usize),
-        last_named: &mut ([(u64, u64); 4], usize),
+        last_named: &mut ([u64; 4], usize),
         last_chunk_wrap: &mut ([(u32, u64); 4], usize),
         timed: bool,
     ) -> bool {
@@ -3025,10 +3038,13 @@ impl MetalHeap {
             last_pinned.1 = last_pinned.1.wrapping_add(1);
             crate::metal::memory::pin(cached.handle);
         }
-        if cached.named != (0, 0) && !last_named.0.contains(&cached.named) {
-            last_named.0[last_named.1 & 3] = cached.named;
-            last_named.1 = last_named.1.wrapping_add(1);
-            pages::name_holding(cached.named.0, cached.named.1);
+        if cached.named.0 >= 0x10000 {
+            let page = cached.named.0 >> 16;
+            if !last_named.0.contains(&page) {
+                last_named.0[last_named.1 & 3] = page;
+                last_named.1 = last_named.1.wrapping_add(1);
+                pages::name_holding(cached.named.0, cached.named.1);
+            }
         }
         let chunk = index >> WRAP_CHUNK_SHIFT;
         let cw = (chunk, cached.wrap_id);
@@ -3431,7 +3447,7 @@ impl MetalHeap {
                 let mut stand_cache = [0u64; 3];
                 let mut wrap_ring = SyncWrapRing::default();
                 let mut last_pinned: ([Handle; 4], usize) = ([0; 4], 0);
-                let mut last_named: ([(u64, u64); 4], usize) = ([(0, 0); 4], 0);
+                let mut last_named: ([u64; 4], usize) = ([u64::MAX; 4], 0);
                 let mut last_chunk_wrap: ([(u32, u64); 4], usize) = ([(u32::MAX, 0); 4], 0);
                 self.try_write_inline_plain_buffer_in_stripe(
                     &mut stripe,
@@ -3441,6 +3457,7 @@ impl MetalHeap {
                     generation,
                     buf_cache,
                     move_epoch,
+                    crate::metal::memory::wrap_epoch(),
                     crate::shader_cache::descriptor_as_data(),
                     crate::metal::memory::is_collecting(),
                     &mut stand_cache,

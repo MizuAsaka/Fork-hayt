@@ -457,7 +457,20 @@ fn append_constants(out: &mut Vec<u8>, dwords: u32) -> &mut [[u8; 4]] {
             out.set_len(base + len);
         }
     } else {
-        out.resize(base + len, 0);
+        out.reserve(len);
+        // SAFETY: `len > 64` and `out.reserve(len)` ensures `base + len <= capacity`.
+        unsafe {
+            let mut p = out.as_mut_ptr().add(base);
+            let end = p.add(len);
+            while p.add(16) <= end {
+                p.cast::<u128>().write_unaligned(0);
+                p = p.add(16);
+            }
+            if p < end {
+                end.sub(16).cast::<u128>().write_unaligned(0);
+            }
+            out.set_len(base + len);
+        }
     }
     out[base..].as_chunks_mut::<4>().0
 }
@@ -1923,16 +1936,19 @@ impl Recording {
         let heap_spans = self.heap_spans;
         for &(slot, off_start, off_end) in groups {
             let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(slot)) else { continue };
-            let mut found = None;
-            for kind in 0..2 {
-                if let Some((start, end, step, twin)) = heap_spans[kind]
-                    && handle >= start
-                    && handle < end
-                {
-                    found = Some((kind, start, end, step, twin));
-                    break;
-                }
-            }
+            let found = if let Some((start, end, step, twin)) = heap_spans[0]
+                && handle >= start
+                && handle < end
+            {
+                Some((0, start, end, step, twin))
+            } else if let Some((start, end, step, twin)) = heap_spans[1]
+                && handle >= start
+                && handle < end
+            {
+                Some((1, start, end, step, twin))
+            } else {
+                None
+            };
             let Some((kind, start, end, step, twin)) = found else { continue };
             let keys = twin.keys_slice();
             let check_attached = kind == 0 && twin.has_attached();
@@ -1953,9 +1969,8 @@ impl Recording {
                     let tag = unsafe { (at as *const u32).read_unaligned() };
                     let key = unsafe { ((at + 4) as *const u64).read_unaligned() };
                     let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
-                    if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
-                        || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
-                    {
+                    let expected = if tag == VIEW_TAG_WORD { key } else { 0 };
+                    if cur == expected {
                         if check_attached {
                             let w = idx_u >> 6;
                             let bit = 1u64 << (idx_u & 63);
@@ -1965,9 +1980,8 @@ impl Recording {
                             }
                         }
                     } else if is_sampler
-                        || tag != VIEW_TAG_WORD
-                        || key == 0
-                        || crate::descriptor::inline::is_plain_buffer_record(key as u32, (key >> 32) as u32)
+                        || expected == 0
+                        || crate::descriptor::inline::is_plain_buffer_record(expected as u32, (expected >> 32) as u32)
                     {
                         let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
                         if *seen != idx {
@@ -1990,9 +2004,8 @@ impl Recording {
                     let tag = unsafe { (at as *const u32).read_unaligned() };
                     let key = unsafe { ((at + 4) as *const u64).read_unaligned() };
                     let cur = unsafe { keys.get_unchecked(idx_u) }.load(Ordering::Acquire);
-                    if (tag == VIEW_TAG_WORD && key != 0 && cur == key)
-                        || ((tag != VIEW_TAG_WORD || key == 0) && cur == 0)
-                    {
+                    let expected = if tag == VIEW_TAG_WORD { key } else { 0 };
+                    if cur == expected {
                         if check_attached {
                             let w = idx_u >> 6;
                             let bit = 1u64 << (idx_u & 63);
@@ -2002,9 +2015,8 @@ impl Recording {
                             }
                         }
                     } else if is_sampler
-                        || tag != VIEW_TAG_WORD
-                        || key == 0
-                        || crate::descriptor::inline::is_plain_buffer_record(key as u32, (key >> 32) as u32)
+                        || expected == 0
+                        || crate::descriptor::inline::is_plain_buffer_record(expected as u32, (expected >> 32) as u32)
                     {
                         let seen = &mut self.deferred_seen[kind][(idx as usize) & 63];
                         if *seen != idx {
