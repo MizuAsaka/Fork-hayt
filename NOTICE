@@ -38,6 +38,9 @@ Fetched at setup, not included
   loader (wine.app) from the upstream Wine release it names during setup. The
   loader is Wine's (LGPL-2.1-or-later) and is not part of this repository or
   Hayt releases.
+- tools/macos/install-mast.sh optionally installs the external Mast Framework
+  release (AGPL-3.0-only) from upstream. Mast is not vendored in or
+  distributed with this repository or Hayt releases.
 
 No game files
 -------------

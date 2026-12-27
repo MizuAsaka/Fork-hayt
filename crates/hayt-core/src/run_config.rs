@@ -378,8 +378,6 @@ fn detect_arm64_wine_dir(repo_root: &Path) -> Option<PathBuf> {
     let candidates = [
         repo_root.join("target/wine-arm64"),
         PathBuf::from(&home).join("Library/Caches/hayt-macos-arm64/target/wine-arm64"),
-        PathBuf::from(&home).join("Library/Caches/winmac-macos-arm64/target/wine-arm64"),
-        PathBuf::from(&home).join("Library/Caches/victory-macos-arm64/target/wine-arm64"),
     ];
     candidates.into_iter().find(|p| p.join("bin/wine").is_file())
 }

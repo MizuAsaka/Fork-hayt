@@ -376,9 +376,7 @@ if [[ -n ${HAYT_LLVM_MINGW:-} && -x $HAYT_LLVM_MINGW/bin/arm64ec-w64-mingw32-cla
 else
   for cand in \
     "$ROOT/target/llvm-mingw" \
-    "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw" \
-    "$HOME/Library/Caches/winmac-macos-arm64/target/llvm-mingw" \
-    "$HOME/Library/Caches/victory-macos-arm64/target/llvm-mingw"; do
+    "$HOME/Library/Caches/hayt-macos-arm64/target/llvm-mingw"; do
     if [[ -x $cand/bin/arm64ec-w64-mingw32-clang ]]; then
       cc_arg="$cand/bin/arm64ec-w64-mingw32-clang"
       break

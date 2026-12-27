@@ -12,7 +12,7 @@ Hayt supports running its guest runtime (`hayt-rt.exe`, built as `x86_64-pc-wind
 - **Native ARM64 helper bridge:** `tools/macos/build-mast-native.sh` builds `crates/hayt-mast-bridge` (`libhayt_native_mast.dylib`), accelerating hot pure-Rust operations (zlib inflate, BCPack decode, hashing, texture walks, DSP convolution, XMA decode) directly in shared guest memory.
 - **In-process native calls:** When running under Mast (`HAYT_MAST=1`), `hayt-metal-bridge` calls `hayt_metal_call(code, args)` directly on the same thread instead of going through `ntdll!__wine_unix_call`.
 - **Direct-AIR 2.7:** Shaders compile directly from SSA IR to Apple AIR 2.7 (`MTLB` v2.8) with no MSC or GPTK dependency.
-- **Modern Retina HUD (`F9`):** The in-game FPS / frame time / CPU / RAM / HEAT overlay renders crisp 1:1 Retina CoreText typography with a subtle `F9 Hide` hint and can be toggled live with `F9` or from the `F10` menu.
+- **Modern Retina HUD (`F9`):** The in-game FPS / frame time / CPU / RAM / HEAT overlay renders crisp 1:1 Retina CoreText typography with the active runtime badge (`MAST`, `CROSSARCH`, or `FEX`) and a subtle `F9 Hide` hint, and can be toggled live with `F9` or from the `F10` menu.
 
 ## Signing & Automatic Detection
 
@@ -20,7 +20,7 @@ Official Mast `1.0.1` helpers (`mast-host-arm-game.app`) are signed with Hardene
 
 Hayt handles this automatically with zero manual configuration:
 
-- **`setup.sh` (default `--auto`):** Chooses Mast automatically if `target/mast/mast.framework` exists, if installed `Mast.app` already includes `com.apple.security.cs.disable-library-validation`, or if a local paid Apple Developer cert plus `com.apple.developer.cross-architecture-support` provisioning profile is found. Otherwise it runs the zero-signing Native ARM64 Wine setup.
+- **`setup.sh` (default `--auto`):** Chooses Mast automatically if `target/mast/mast.framework` exists, if installed `Mast.app` already includes `com.apple.security.cs.disable-library-validation`, or if a local paid Apple Developer cert plus `com.apple.developer.cross-architecture-support` provisioning profile is found. Otherwise it runs the zero-signing Native ARM64 Wine setup. Both `setup.sh` and `tools/macos/install-mast.sh` automatically build `Hayt.app` using Command Line Tools alone (no `Xcode.app` required), and FEX-only ARM64 Wine installs auto-default to `arm64-fex` until CrossArchitecture.framework or Mast becomes usable.
 - **Zero future update needed:** The moment upstream Mast adds `com.apple.security.cs.disable-library-validation`, `setup.sh`, `hayt-core::run_config`, `hayt doctor`, and `Hayt.app` detect it automatically and make stock `Mast.app` the default runtime with zero signing required.
 - **Manual installer:** Run `./tools/macos/install-mast.sh` directly to install/verify `Mast.app`, install minimal Homebrew dependencies (`rustup`, `llvm`, `lld`, `mingw-w64`), build the Mast bridges (no `llvm-mingw` required), build `x86_64` `hayt-rt.exe`, and compile `hayt`.
 
