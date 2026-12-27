@@ -175,6 +175,50 @@ impl HostPolicy {
                             let _ = imp::REAL_TITLE_FMOD.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
                             return Some(imp::mast_title_fmod as *const () as usize);
                         }
+                        "powf" => {
+                            let _ = imp::REAL_TITLE_POWF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_powf as *const () as usize);
+                        }
+                        "log10f" => {
+                            let _ = imp::REAL_TITLE_LOG10F.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_log10f as *const () as usize);
+                        }
+                        "tan" => {
+                            let _ = imp::REAL_TITLE_TAN.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_tan as *const () as usize);
+                        }
+                        "modff" => {
+                            let _ = imp::REAL_TITLE_MODFF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_modff as *const () as usize);
+                        }
+                        "modf" => {
+                            let _ = imp::REAL_TITLE_MODF.compare_exchange(0, address, std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                            return Some(imp::mast_title_modf as *const () as usize);
+                        }
+                        "qsort" => return Some(hayt_metal_bridge::mast_native::fast_qsort as *const () as usize),
+                        "bsearch" => return Some(hayt_metal_bridge::mast_native::fast_bsearch as *const () as usize),
+                        "strlen" => return Some(hayt_metal_bridge::mast_native::fast_strlen as *const () as usize),
+                        "strcmp" => return Some(hayt_metal_bridge::mast_native::fast_strcmp as *const () as usize),
+                        "strncmp" => return Some(hayt_metal_bridge::mast_native::fast_strncmp as *const () as usize),
+                        "_stricmp" => return Some(hayt_metal_bridge::mast_native::fast_stricmp as *const () as usize),
+                        "_strnicmp" => return Some(hayt_metal_bridge::mast_native::fast_strnicmp as *const () as usize),
+                        "strchr" => return Some(hayt_metal_bridge::mast_native::fast_strchr as *const () as usize),
+                        "strrchr" => return Some(hayt_metal_bridge::mast_native::fast_strrchr as *const () as usize),
+                        "memchr" => return Some(hayt_metal_bridge::mast_native::fast_memchr as *const () as usize),
+                        "strstr" => return Some(hayt_metal_bridge::mast_native::fast_strstr as *const () as usize),
+                        "strcpy" => return Some(hayt_metal_bridge::mast_native::fast_strcpy as *const () as usize),
+                        "strncpy" => return Some(hayt_metal_bridge::mast_native::fast_strncpy as *const () as usize),
+                        "wcslen" => return Some(hayt_metal_bridge::mast_native::fast_wcslen as *const () as usize),
+                        "wcscmp" => return Some(hayt_metal_bridge::mast_native::fast_wcscmp as *const () as usize),
+                        "wcsrchr" => return Some(hayt_metal_bridge::mast_native::fast_wcsrchr as *const () as usize),
+                        "tolower" => return Some(hayt_metal_bridge::mast_native::fast_tolower as *const () as usize),
+                        "toupper" => return Some(hayt_metal_bridge::mast_native::fast_toupper as *const () as usize),
+                        "isdigit" => return Some(hayt_metal_bridge::mast_native::fast_isdigit as *const () as usize),
+                        "isspace" => return Some(hayt_metal_bridge::mast_native::fast_isspace as *const () as usize),
+                        "isalpha" => return Some(hayt_metal_bridge::mast_native::fast_isalpha as *const () as usize),
+                        "isalnum" => return Some(hayt_metal_bridge::mast_native::fast_isalnum as *const () as usize),
+                        "islower" => return Some(hayt_metal_bridge::mast_native::fast_islower as *const () as usize),
+                        "isxdigit" => return Some(hayt_metal_bridge::mast_native::fast_isxdigit as *const () as usize),
                         _ => {}
                     }
                 }
@@ -234,6 +278,16 @@ mod imp {
     pub(super) static REAL_TITLE_LROUNDF: AtomicUsize = AtomicUsize::new(0);
     #[cfg(target_arch = "x86_64")]
     pub(super) static REAL_TITLE_FMOD: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_POWF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_LOG10F: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_TAN: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_MODFF: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_arch = "x86_64")]
+    pub(super) static REAL_TITLE_MODF: AtomicUsize = AtomicUsize::new(0);
 
     #[cfg(target_arch = "x86_64")]
     pub(super) unsafe extern "C" fn mast_title_fmodf(x: f32, y: f32) -> f32 {
@@ -452,6 +506,77 @@ mod imp {
             return unsafe { real(x, y) };
         }
         x % y
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_powf(x: f32, y: f32) -> f32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_powf_core(x, y) {
+            return r;
+        }
+        let raw = REAL_TITLE_POWF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x.powf(y)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_log10f(x: f32) -> f32 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_log10f_core(x) {
+            return r;
+        }
+        let raw = REAL_TITLE_LOG10F.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.log10()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_tan(x: f64) -> f64 {
+        if let Some(r) = hayt_metal_bridge::mast_native::fast_tan_core(x) {
+            return r;
+        }
+        let raw = REAL_TITLE_TAN.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.tan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_modff(x: f32, iptr: *mut f32) -> f32 {
+        if let Some((frac, int)) = hayt_metal_bridge::mast_native::fast_modff_core(x) {
+            unsafe { *iptr = int };
+            return frac;
+        }
+        let raw = REAL_TITLE_MODFF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, *mut f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, iptr) };
+        }
+        let int = x.trunc();
+        unsafe { *iptr = int };
+        if x.is_nan() { x } else if x.is_infinite() { 0.0f32.copysign(x) } else { x - int }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) unsafe extern "C" fn mast_title_modf(x: f64, iptr: *mut f64) -> f64 {
+        if let Some((frac, int)) = hayt_metal_bridge::mast_native::fast_modf_core(x) {
+            unsafe { *iptr = int };
+            return frac;
+        }
+        let raw = REAL_TITLE_MODF.load(Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64, *mut f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, iptr) };
+        }
+        let int = x.trunc();
+        unsafe { *iptr = int };
+        if x.is_nan() { x } else if x.is_infinite() { 0.0f64.copysign(x) } else { x - int }
     }
 
     use hayt_pe::ImportSymbol;

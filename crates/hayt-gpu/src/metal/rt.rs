@@ -923,12 +923,15 @@ fn top_refits() -> u32 {
 
 /// The places the top level at `dest` is built with for `n` instances under [`top_refits`]: some room, so that a few more or
 /// fewer keep the count, which a refit may not change, and the room it stands with while that fits.
-fn top_room(dest: u64, n: usize) -> usize {
+fn top_room_with(existing: Option<&Built>, n: usize) -> usize {
     if top_refits() == 0 || n == 0 {
         return n;
     }
     let room = (n + n / 16).next_multiple_of(64);
-    structure(dest).and_then(|s| s.places.as_ref().map(|p| p.now.len())).filter(|&stands| stands >= n && stands <= room + room / 8 + 64).unwrap_or(room)
+    existing
+        .and_then(|s| s.places.as_ref().map(|p| p.now.len()))
+        .filter(|&stands| stands >= n && stands <= room + room / 8 + 64)
+        .unwrap_or(room)
 }
 
 /// How a top level's instances lie in its places under [`top_refits`]. A refit's tree is only good while each place keeps its
@@ -2026,23 +2029,31 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
         ended(dest);
     }
     // The device's sizes, one call for the call's structures. A bottom level with no triangle
-    // is not built: the stand-in is named in its place.
-    let mut descs: Vec<RtDesc> = placed
-        .iter()
-        .filter(|p| p.job.top || p.triangles > 0)
-        .map(|p| {
+    // is not built: the stand-in is named in its place. Also capture each job's standing entry
+    // under a single `MAP.read()` lock so the build loop below skips redundant lock + Arc churn.
+    let mut standing_hints: Vec<Option<Arc<Built>>> = Vec::with_capacity(placed.len());
+    let mut descs: Vec<RtDesc> = Vec::with_capacity(placed.len());
+    {
+        let map = map_read();
+        let reuse = size_reuse();
+        for p in &placed {
+            if !p.job.top && p.triangles == 0 {
+                standing_hints.push(None);
+                continue;
+            }
             let usage = usage(p.job.flags, p.job.top);
+            let existing = map.get(&p.job.dest).cloned();
             let mut desc = RtDesc {
                 top: u64::from(p.job.top),
-                count: if p.job.top { top_room(p.job.dest, p.job.instances.len()).max(1) as u64 } else { p.words.len() as u64 },
+                count: if p.job.top { top_room_with(existing.as_deref(), p.job.instances.len()).max(1) as u64 } else { p.words.len() as u64 },
                 geometries: p.words.as_ptr() as u64,
                 usage,
                 ..Default::default()
             };
             // rt_top's only variable sizing inputs are maxInstanceCount and usage.
             // The object and scratch sizes can be reused even as instances move.
-            if (p.job.top || (usage & 1 != 0 && p.job.flags & 0x20 != 0)) && size_reuse()
-                && let Some(s) = structure(p.job.dest)
+            if (p.job.top || (usage & 1 != 0 && p.job.flags & 0x20 != 0)) && reuse
+                && let Some(ref s) = existing
                 && s.top == p.job.top && s.usage == usage && s.sizes[0] > 0
                 && match s.top {
                     true => s.members.max(1) == desc.count,
@@ -2051,9 +2062,10 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             {
                 [desc.size, desc.scratch, desc.refit_scratch] = s.sizes;
             }
-            desc
-        })
-        .collect();
+            standing_hints.push(existing);
+            descs.push(desc);
+        }
+    }
     if !query_missing(&mut descs, |pending| m.structure_sizes(pending)) {
         refuse_all(&placed.into_iter().map(|p| p.job).collect::<Vec<_>>());
         return kept;
@@ -2094,7 +2106,8 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
     // consecutive bottom-level and top-level builds overlap on the GPU without Accel<->Blit stalls.
     let mut pending_sizes: Vec<(Handle, (Handle, u64))> = Vec::new();
     let mut pending_side_copies: Vec<((Handle, u64), (Handle, u64), u64)> = Vec::new();
-    for (p, copy) in placed.into_iter().zip(copies) {
+    let mut map_dirty = false;
+    for ((p, copy), standing_hint) in placed.into_iter().zip(copies).zip(standing_hints) {
         let Placed { job, words, fixes, triangles } = p;
         // Top-level builds read MAP inside `instances()`, and a second write to the same
         // destination in one call needs the prior entry visible to `standing` lookups.
@@ -2105,6 +2118,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
                 }
             }
             publish_batch(&mut pending);
+            map_dirty = true;
         }
         if !job.top && triangles == 0 {
             count(C_EMPTY, 1);
@@ -2136,7 +2150,8 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
         // nothing names it.
         let ordered = job.top && (crate::mac_switches::metal_rt_ordered() || test_switch(32));
         let room = if top_refits() == 0 { job.instances.len() } else { desc.count as usize };
-        let standing = structure(job.dest)
+        let raw_standing = if map_dirty { structure(job.dest) } else { standing_hint };
+        let standing = raw_standing
             .filter(|s| s.top == job.top && !s.empty && !s.shared && s.usage == desc.usage && s.object.size >= desc.size)
             .filter(|s| !ordered || s.side.as_ref().is_some_and(|(_, capacity)| *capacity >= room));
         let tlas_hash = if job.top && crate::mac_switches::metal_rt_skip_static_tlas() && !crate::mac_switches::metal_rt_view() {
@@ -2335,6 +2350,7 @@ fn hash_tlas_inputs(
     let mut h1: u64 = 0x1319_8a2e_0370_7344;
     fold(&mut h0, &mut h1, usage);
     fold(&mut h0, &mut h1, instances.len() as u64);
+    let mut last_bottom: (u64, (Handle, u64, u32)) = (0, (0, 0, NONE));
     for d in instances {
         for k in 0..8 {
             let w = u64::from(d[k * 2]) | (u64::from(d[k * 2 + 1]) << 32);
@@ -2343,8 +2359,12 @@ fn hash_tlas_inputs(
         let bottom = u64::from(d[14]) | (u64::from(d[15]) << 32);
         let (handle, epoch, pos_at) = if bottom == 0 {
             (0u64, 0u64, NONE)
+        } else if bottom == last_bottom.0 {
+            last_bottom.1
         } else {
-            lookup(bottom).unwrap_or((0, 0, NONE))
+            let info = lookup(bottom).unwrap_or((0, 0, NONE));
+            last_bottom = (bottom, info);
+            info
         };
         fold(&mut h0, &mut h1, handle);
         fold(&mut h0, &mut h1, epoch);
@@ -2381,15 +2401,25 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
     let (mut unbuilt, mut null) = (0u64, 0u64);
     {
         let map = map_read();
+        let mut last: (u64, Option<(&Object, u32, bool)>) = (0, None);
         for (i, d) in job.instances.iter().enumerate() {
             let bottom = u64::from(d[14]) | u64::from(d[15]) << 32;
             let mut copy = NONE;
-            let named = match bottom {
-                0 => {
-                    null += 1;
-                    None
+            let named = if bottom == 0 {
+                null += 1;
+                None
+            } else if bottom == last.0
+                && let Some((obj, cached_copy, shared)) = last.1
+            {
+                stats.named += 1;
+                if cached_copy != NONE {
+                    copy = cached_copy;
+                } else {
+                    stats.missing[usize::from(!shared)] += 1;
                 }
-                at => match map.get(&at) {
+                Some(obj)
+            } else {
+                match map.get(&bottom) {
                     Some(b) if !b.top && !b.empty => {
                         stats.named += 1;
                         if let Some(r) = &b.positions {
@@ -2403,14 +2433,15 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                                 ranges.push(r.clone());
                             }
                         }
-                        Some(&b.object)
+                        last = (bottom, Some((&*b.object, copy, b.shared)));
+                        Some(&*b.object)
                     }
                     Some(b) if !b.top => None,
                     _ => {
                         unbuilt += 1;
                         None
                     }
-                },
+                }
             };
             let mut raw_tf = [0u32; 12];
             raw_tf.copy_from_slice(&d[..12]);

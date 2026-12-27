@@ -105,30 +105,38 @@ pub fn fast_fmodf_core(x: f32, y: f32) -> Option<f32> {
     Some(r as f32)
 }
 
+/// Shared `f64` -> `f32` `2^t` helper using a degree-7 Horner polynomial over
+/// `f in [-0.5, 0.5]` (truncation error `< 2e-10`, `< 0.002` ULP of `f32`).
+/// Returns `None` outside `[-126.0, 127.0]`.
+#[inline(always)]
+fn exp2_f64_to_f32(t: f64) -> Option<f32> {
+    if !(-126.0..=127.0).contains(&t) {
+        return None;
+    }
+    let k = if t >= 0.0 {
+        (t + 0.5) as i32
+    } else {
+        (t - 0.5) as i32
+    };
+    let f = t - f64::from(k);
+    let u = f * core::f64::consts::LN_2;
+    let poly = 1.0
+        + u * (1.0
+            + u * (0.5
+                + u * ((1.0 / 6.0)
+                    + u * ((1.0 / 24.0)
+                        + u * ((1.0 / 120.0)
+                            + u * ((1.0 / 720.0) + u * (1.0 / 5040.0)))))));
+    let scale = f64::from_bits(((1023 + k) as u64) << 52);
+    Some((poly * scale) as f32)
+}
+
 /// Fast `exp2f` core computed in `f64` using a degree-7 Horner polynomial over
 /// `f in [-0.5, 0.5]` (truncation error `< 2e-10`, `< 0.002` ULP of `f32`).
 /// Returns `None` outside `[-126.0, 127.0]` so callers fall back to host `exp2f`.
 #[inline]
 pub fn fast_exp2f_core(x: f32) -> Option<f32> {
-    if !(-126.0..=127.0).contains(&x) {
-        return None;
-    }
-    let k = if x >= 0.0 {
-        (x + 0.5) as i32
-    } else {
-        (x - 0.5) as i32
-    };
-    let f = f64::from(x) - f64::from(k);
-    let t = f * core::f64::consts::LN_2;
-    let poly = 1.0
-        + t * (1.0
-            + t * (0.5
-                + t * ((1.0 / 6.0)
-                    + t * ((1.0 / 24.0)
-                        + t * ((1.0 / 120.0)
-                            + t * ((1.0 / 720.0) + t * (1.0 / 5040.0)))))));
-    let scale = f64::from_bits(((1023 + k) as u64) << 52);
-    Some((poly * scale) as f32)
+    exp2_f64_to_f32(f64::from(x))
 }
 
 const INV_PIO2: f64 = 0.636_619_772_367_581_4;
@@ -297,6 +305,739 @@ pub fn fast_log2f_core(x: f32) -> Option<f32> {
 pub fn fast_logf_core(x: f32) -> Option<f32> {
     let (e, ln_m) = ln_normal_f32(x)?;
     Some((f64::from(e) * core::f64::consts::LN_2 + ln_m) as f32)
+}
+
+#[inline]
+pub fn fast_log10f_core(x: f32) -> Option<f32> {
+    let (e, ln_m) = ln_normal_f32(x)?;
+    Some((f64::from(e) * core::f64::consts::LOG10_2 + ln_m * core::f64::consts::LOG10_E) as f32)
+}
+
+#[inline]
+pub fn fast_powf_core(x: f32, y: f32) -> Option<f32> {
+    if y == 0.0 {
+        return Some(1.0);
+    }
+    if x == 1.0 {
+        return Some(1.0);
+    }
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    if y == 1.0 {
+        return Some(x);
+    }
+    if y == 2.0 {
+        let r = x * x;
+        return r.is_finite().then_some(r);
+    }
+    if y == 0.5 && x >= 0.0 {
+        return Some(if x == 0.0 { 0.0 } else { x.sqrt() });
+    }
+    let (e, ln_m) = ln_normal_f32(x)?;
+    let t = f64::from(y) * (f64::from(e) + ln_m * core::f64::consts::LOG2_E);
+    exp2_f64_to_f32(t)
+}
+
+#[inline]
+pub fn fast_tan_core(x: f64) -> Option<f64> {
+    if x == 0.0 {
+        return Some(x);
+    }
+    let s = fast_sin_core(x)?;
+    let c = fast_cos_core(x)?;
+    (c.abs() >= 1e-3).then_some(s / c)
+}
+
+#[inline]
+pub fn fast_modff_core(x: f32) -> Option<(f32, f32)> {
+    if !x.is_finite() {
+        return None;
+    }
+    if x == 0.0 {
+        return Some((x, x));
+    }
+    if x.abs() >= 8_388_608.0 {
+        return Some((0.0f32.copysign(x), x));
+    }
+    let int = (x as i32) as f32;
+    let frac = x - int;
+    Some((frac.copysign(x), int.copysign(x)))
+}
+
+#[inline]
+pub fn fast_modf_core(x: f64) -> Option<(f64, f64)> {
+    if !x.is_finite() {
+        return None;
+    }
+    if x == 0.0 {
+        return Some((x, x));
+    }
+    if x.abs() >= 4_503_599_627_370_496.0 {
+        return Some((0.0f64.copysign(x), x));
+    }
+    let int = (x as i64) as f64;
+    let frac = x - int;
+    Some((frac.copysign(x), int.copysign(x)))
+}
+
+// --- Pure in-guest qsort / bsearch / ASCII string / C-locale ctype ---
+
+#[inline(always)]
+unsafe fn swap_elems(a: *mut u8, b: *mut u8, size: usize) {
+    if a == b {
+        return;
+    }
+    unsafe {
+        match size {
+            8 => {
+                let va = a.cast::<u64>().read_unaligned();
+                let vb = b.cast::<u64>().read_unaligned();
+                a.cast::<u64>().write_unaligned(vb);
+                b.cast::<u64>().write_unaligned(va);
+            }
+            4 => {
+                let va = a.cast::<u32>().read_unaligned();
+                let vb = b.cast::<u32>().read_unaligned();
+                a.cast::<u32>().write_unaligned(vb);
+                b.cast::<u32>().write_unaligned(va);
+            }
+            16 => {
+                let va0 = a.cast::<u64>().read_unaligned();
+                let va1 = a.add(8).cast::<u64>().read_unaligned();
+                let vb0 = b.cast::<u64>().read_unaligned();
+                let vb1 = b.add(8).cast::<u64>().read_unaligned();
+                a.cast::<u64>().write_unaligned(vb0);
+                a.add(8).cast::<u64>().write_unaligned(vb1);
+                b.cast::<u64>().write_unaligned(va0);
+                b.add(8).cast::<u64>().write_unaligned(va1);
+            }
+            24 => {
+                let va0 = a.cast::<u64>().read_unaligned();
+                let va1 = a.add(8).cast::<u64>().read_unaligned();
+                let va2 = a.add(16).cast::<u64>().read_unaligned();
+                let vb0 = b.cast::<u64>().read_unaligned();
+                let vb1 = b.add(8).cast::<u64>().read_unaligned();
+                let vb2 = b.add(16).cast::<u64>().read_unaligned();
+                a.cast::<u64>().write_unaligned(vb0);
+                a.add(8).cast::<u64>().write_unaligned(vb1);
+                a.add(16).cast::<u64>().write_unaligned(vb2);
+                b.cast::<u64>().write_unaligned(va0);
+                b.add(8).cast::<u64>().write_unaligned(va1);
+                b.add(16).cast::<u64>().write_unaligned(va2);
+            }
+            32 => {
+                let mut off = 0usize;
+                while off < 32 {
+                    let va = a.add(off).cast::<u64>().read_unaligned();
+                    let vb = b.add(off).cast::<u64>().read_unaligned();
+                    a.add(off).cast::<u64>().write_unaligned(vb);
+                    b.add(off).cast::<u64>().write_unaligned(va);
+                    off += 8;
+                }
+            }
+            _ => {
+                let mut off = 0usize;
+                while off + 16 <= size {
+                    let va0 = a.add(off).cast::<u64>().read_unaligned();
+                    let va1 = a.add(off + 8).cast::<u64>().read_unaligned();
+                    let vb0 = b.add(off).cast::<u64>().read_unaligned();
+                    let vb1 = b.add(off + 8).cast::<u64>().read_unaligned();
+                    a.add(off).cast::<u64>().write_unaligned(vb0);
+                    a.add(off + 8).cast::<u64>().write_unaligned(vb1);
+                    b.add(off).cast::<u64>().write_unaligned(va0);
+                    b.add(off + 8).cast::<u64>().write_unaligned(va1);
+                    off += 16;
+                }
+                while off + 8 <= size {
+                    let va = a.add(off).cast::<u64>().read_unaligned();
+                    let vb = b.add(off).cast::<u64>().read_unaligned();
+                    a.add(off).cast::<u64>().write_unaligned(vb);
+                    b.add(off).cast::<u64>().write_unaligned(va);
+                    off += 8;
+                }
+                if off + 4 <= size {
+                    let va = a.add(off).cast::<u32>().read_unaligned();
+                    let vb = b.add(off).cast::<u32>().read_unaligned();
+                    a.add(off).cast::<u32>().write_unaligned(vb);
+                    b.add(off).cast::<u32>().write_unaligned(va);
+                    off += 4;
+                }
+                while off < size {
+                    let va = a.add(off).read_volatile();
+                    let vb = b.add(off).read_volatile();
+                    a.add(off).write_volatile(vb);
+                    b.add(off).write_volatile(va);
+                    off += 1;
+                }
+            }
+        }
+    }
+}
+
+unsafe fn sift_down(
+    base: *mut u8,
+    mut root: usize,
+    end: usize,
+    size: usize,
+    compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
+) {
+    unsafe {
+        loop {
+            let child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            let mut largest = child;
+            let right = child + 1;
+            if right < end
+                && compar(base.add(right * size).cast(), base.add(largest * size).cast()) > 0
+            {
+                largest = right;
+            }
+            if compar(base.add(root * size).cast(), base.add(largest * size).cast()) >= 0 {
+                break;
+            }
+            swap_elems(base.add(root * size), base.add(largest * size), size);
+            root = largest;
+        }
+    }
+}
+
+unsafe fn heapsort(
+    base: *mut u8,
+    n: usize,
+    size: usize,
+    compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
+) {
+    unsafe {
+        let mut start = n / 2;
+        while start > 0 {
+            start -= 1;
+            sift_down(base, start, n, size, compar);
+        }
+        let mut end = n;
+        while end > 1 {
+            end -= 1;
+            swap_elems(base, base.add(end * size), size);
+            sift_down(base, 0, end, size, compar);
+        }
+    }
+}
+
+unsafe fn introsort(
+    mut base: *mut u8,
+    mut n: usize,
+    size: usize,
+    mut depth: usize,
+    compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
+) {
+    unsafe {
+        while n > 16 {
+            if depth == 0 {
+                heapsort(base, n, size, compar);
+                return;
+            }
+            depth -= 1;
+            let mid = n / 2;
+            let last = n - 1;
+            // Sort (0, mid, last) in place and move median to index 0 as pivot.
+            if compar(base.add(mid * size).cast(), base.cast()) < 0 {
+                swap_elems(base, base.add(mid * size), size);
+            }
+            if compar(base.add(last * size).cast(), base.add(mid * size).cast()) < 0 {
+                swap_elems(base.add(mid * size), base.add(last * size), size);
+                if compar(base.add(mid * size).cast(), base.cast()) < 0 {
+                    swap_elems(base, base.add(mid * size), size);
+                }
+            }
+            swap_elems(base, base.add(mid * size), size);
+
+            let pivot = base;
+            let mut i = 1usize;
+            let mut j = n - 1;
+            loop {
+                while i <= j && compar(base.add(i * size).cast(), pivot.cast()) < 0 {
+                    i += 1;
+                }
+                while j >= i && compar(base.add(j * size).cast(), pivot.cast()) > 0 {
+                    j -= 1;
+                }
+                if i >= j {
+                    break;
+                }
+                swap_elems(base.add(i * size), base.add(j * size), size);
+                i += 1;
+                j -= 1;
+            }
+            swap_elems(pivot, base.add(j * size), size);
+
+            let left_len = j;
+            let right_len = n - 1 - j;
+            if left_len < right_len {
+                if left_len > 1 {
+                    introsort(base, left_len, size, depth, compar);
+                }
+                base = base.add((j + 1) * size);
+                n = right_len;
+            } else {
+                if right_len > 1 {
+                    introsort(base.add((j + 1) * size), right_len, size, depth, compar);
+                }
+                n = left_len;
+            }
+        }
+
+        // Adjacent-swap insertion sort: every pointer passed to `compar` stays inside `base`.
+        for i in 1..n {
+            let mut j = i;
+            while j > 0
+                && compar(
+                    base.add(j * size).cast(),
+                    base.add((j - 1) * size).cast(),
+                ) < 0
+            {
+                swap_elems(base.add(j * size), base.add((j - 1) * size), size);
+                j -= 1;
+            }
+        }
+    }
+}
+
+/// Pure in-guest introsort `qsort`, eliminating `ucrtbase!qsort` host↔guest
+/// reverse-callback JIT transitions under Mast.
+///
+/// # Safety
+/// Same contract as C `qsort`: `base` must point to `nmemb` elements of `size`
+/// bytes and `compar` must define a strict weak ordering over live elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_qsort(
+    base: *mut core::ffi::c_void,
+    nmemb: usize,
+    size: usize,
+    compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
+) {
+    if base.is_null() || nmemb <= 1 || size == 0 {
+        return;
+    }
+    let depth = 2 * (usize::BITS - nmemb.leading_zeros()) as usize;
+    unsafe { introsort(base.cast::<u8>(), nmemb, size, depth, compar) };
+}
+
+/// Pure in-guest binary search `bsearch`, eliminating `ucrtbase!bsearch`
+/// host↔guest reverse-callback JIT transitions under Mast.
+///
+/// # Safety
+/// Same contract as C `bsearch`: `base` must hold `nmemb` sorted elements of
+/// `size` bytes ordered according to `compar`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_bsearch(
+    key: *const core::ffi::c_void,
+    base: *const core::ffi::c_void,
+    nmemb: usize,
+    size: usize,
+    compar: unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_void) -> i32,
+) -> *mut core::ffi::c_void {
+    if key.is_null() || base.is_null() || nmemb == 0 || size == 0 {
+        return core::ptr::null_mut();
+    }
+    let bytes = base.cast::<u8>();
+    let mut lo = 0usize;
+    let mut hi = nmemb;
+    unsafe {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let elem = bytes.add(mid * size);
+            let c = compar(key, elem.cast());
+            if c < 0 {
+                hi = mid;
+            } else if c > 0 {
+                lo = mid + 1;
+            } else {
+                return elem as *mut core::ffi::c_void;
+            }
+        }
+    }
+    core::ptr::null_mut()
+}
+
+/// Page-safe aligned 16-byte SSE2 `strlen` (portable scalar on non-x86_64).
+///
+/// # Safety
+/// Same contract as C `strlen`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strlen(s: *const u8) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_load_si128, _mm_movemask_epi8, _mm_setzero_si128};
+        let addr = s as usize;
+        let lead = addr & 15;
+        let mut p = (addr & !15) as *const u8;
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let v = _mm_load_si128(p.cast());
+            let mask = (_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero)) as u32) >> lead;
+            if mask != 0 {
+                return mask.trailing_zeros() as usize;
+            }
+            p = p.add(16);
+            loop {
+                let v = _mm_load_si128(p.cast());
+                let mask = _mm_movemask_epi8(_mm_cmpeq_epi8(v, zero)) as u32;
+                if mask != 0 {
+                    return (p as usize - addr) + mask.trailing_zeros() as usize;
+                }
+                p = p.add(16);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut n = 0usize;
+        unsafe {
+            while *s.add(n) != 0 {
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+#[inline(always)]
+fn ascii_lower(b: u8) -> u8 {
+    if b.is_ascii_uppercase() { b | 0x20 } else { b }
+}
+
+/// Pure in-guest `strcmp`.
+///
+/// # Safety
+/// Same contract as C `strcmp`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strcmp(mut a: *const u8, mut b: *const u8) -> i32 {
+    unsafe {
+        loop {
+            let ca = a.read_volatile();
+            let cb = b.read_volatile();
+            if ca != cb || ca == 0 {
+                return i32::from(ca) - i32::from(cb);
+            }
+            a = a.add(1);
+            b = b.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `strncmp`.
+///
+/// # Safety
+/// Same contract as C `strncmp`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strncmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
+    unsafe {
+        while n != 0 {
+            let ca = a.read_volatile();
+            let cb = b.read_volatile();
+            if ca != cb || ca == 0 {
+                return i32::from(ca) - i32::from(cb);
+            }
+            a = a.add(1);
+            b = b.add(1);
+            n -= 1;
+        }
+    }
+    0
+}
+
+/// Pure in-guest C-locale ASCII `_stricmp`.
+///
+/// # Safety
+/// Same contract as UCRT `_stricmp` in the `"C"` locale.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_stricmp(mut a: *const u8, mut b: *const u8) -> i32 {
+    unsafe {
+        loop {
+            let la = ascii_lower(a.read_volatile());
+            let lb = ascii_lower(b.read_volatile());
+            if la != lb || la == 0 {
+                return i32::from(la) - i32::from(lb);
+            }
+            a = a.add(1);
+            b = b.add(1);
+        }
+    }
+}
+
+/// Pure in-guest C-locale ASCII `_strnicmp`.
+///
+/// # Safety
+/// Same contract as UCRT `_strnicmp` in the `"C"` locale.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strnicmp(mut a: *const u8, mut b: *const u8, mut n: usize) -> i32 {
+    unsafe {
+        while n != 0 {
+            let la = ascii_lower(a.read_volatile());
+            let lb = ascii_lower(b.read_volatile());
+            if la != lb || la == 0 {
+                return i32::from(la) - i32::from(lb);
+            }
+            a = a.add(1);
+            b = b.add(1);
+            n -= 1;
+        }
+    }
+    0
+}
+
+/// Pure in-guest `strchr`.
+///
+/// # Safety
+/// Same contract as C `strchr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strchr(mut s: *const u8, c: i32) -> *mut u8 {
+    let needle = c as u8;
+    unsafe {
+        loop {
+            let ch = s.read_volatile();
+            if ch == needle {
+                return s as *mut u8;
+            }
+            if ch == 0 {
+                return core::ptr::null_mut();
+            }
+            s = s.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `strrchr`.
+///
+/// # Safety
+/// Same contract as C `strrchr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strrchr(mut s: *const u8, c: i32) -> *mut u8 {
+    let needle = c as u8;
+    let mut last: *mut u8 = core::ptr::null_mut();
+    unsafe {
+        loop {
+            let ch = s.read_volatile();
+            if ch == needle {
+                last = s as *mut u8;
+            }
+            if ch == 0 {
+                return last;
+            }
+            s = s.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `memchr`.
+///
+/// # Safety
+/// Same contract as C `memchr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_memchr(mut s: *const u8, c: i32, mut n: usize) -> *mut u8 {
+    let needle = c as u8;
+    unsafe {
+        while n != 0 {
+            if s.read_volatile() == needle {
+                return s as *mut u8;
+            }
+            s = s.add(1);
+            n -= 1;
+        }
+    }
+    core::ptr::null_mut()
+}
+
+/// Pure in-guest `strstr`.
+///
+/// # Safety
+/// Same contract as C `strstr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strstr(mut haystack: *const u8, needle: *const u8) -> *mut u8 {
+    unsafe {
+        let first = needle.read_volatile();
+        if first == 0 {
+            return haystack as *mut u8;
+        }
+        loop {
+            let ch = haystack.read_volatile();
+            if ch == 0 {
+                return core::ptr::null_mut();
+            }
+            if ch == first {
+                let mut h = haystack.add(1);
+                let mut nd = needle.add(1);
+                loop {
+                    let nc = nd.read_volatile();
+                    if nc == 0 {
+                        return haystack as *mut u8;
+                    }
+                    let hc = h.read_volatile();
+                    if hc != nc {
+                        break;
+                    }
+                    h = h.add(1);
+                    nd = nd.add(1);
+                }
+            }
+            haystack = haystack.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `strcpy` (volatile writes prevent LLVM recursive `strcpy` lowering).
+///
+/// # Safety
+/// Same contract as C `strcpy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strcpy(dst: *mut u8, mut src: *const u8) -> *mut u8 {
+    let mut d = dst;
+    unsafe {
+        loop {
+            let ch = src.read_volatile();
+            d.write_volatile(ch);
+            if ch == 0 {
+                return dst;
+            }
+            d = d.add(1);
+            src = src.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `strncpy` (volatile writes prevent LLVM recursive `strncpy`/`memset` lowering).
+///
+/// # Safety
+/// Same contract as C `strncpy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_strncpy(dst: *mut u8, mut src: *const u8, mut n: usize) -> *mut u8 {
+    let mut d = dst;
+    unsafe {
+        while n != 0 {
+            let ch = src.read_volatile();
+            d.write_volatile(ch);
+            d = d.add(1);
+            n -= 1;
+            if ch == 0 {
+                break;
+            }
+            src = src.add(1);
+        }
+        while n != 0 {
+            d.write_volatile(0);
+            d = d.add(1);
+            n -= 1;
+        }
+    }
+    dst
+}
+
+/// Pure in-guest `wcslen`.
+///
+/// # Safety
+/// Same contract as C `wcslen`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_wcslen(s: *const u16) -> usize {
+    let mut n = 0usize;
+    unsafe {
+        while s.add(n).read_volatile() != 0 {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Pure in-guest `wcscmp`.
+///
+/// # Safety
+/// Same contract as C `wcscmp`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_wcscmp(mut a: *const u16, mut b: *const u16) -> i32 {
+    unsafe {
+        loop {
+            let ca = a.read_volatile();
+            let cb = b.read_volatile();
+            if ca != cb || ca == 0 {
+                return i32::from(ca) - i32::from(cb);
+            }
+            a = a.add(1);
+            b = b.add(1);
+        }
+    }
+}
+
+/// Pure in-guest `wcsrchr`.
+///
+/// # Safety
+/// Same contract as C `wcsrchr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_wcsrchr(mut s: *const u16, c: u16) -> *mut u16 {
+    let mut last: *mut u16 = core::ptr::null_mut();
+    unsafe {
+        loop {
+            let ch = s.read_volatile();
+            if ch == c {
+                last = s as *mut u16;
+            }
+            if ch == 0 {
+                return last;
+            }
+            s = s.add(1);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_tolower(c: i32) -> i32 {
+    if (b'A' as i32..=b'Z' as i32).contains(&c) {
+        c | 0x20
+    } else {
+        c
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_toupper(c: i32) -> i32 {
+    if (b'a' as i32..=b'z' as i32).contains(&c) {
+        c & !0x20
+    } else {
+        c
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_isdigit(c: i32) -> i32 {
+    i32::from((b'0' as i32..=b'9' as i32).contains(&c))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_isspace(c: i32) -> i32 {
+    i32::from(c == 0x20 || (0x09..=0x0d).contains(&c))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_isalpha(c: i32) -> i32 {
+    let lc = c | 0x20;
+    i32::from((b'a' as i32..=b'z' as i32).contains(&lc))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_isalnum(c: i32) -> i32 {
+    let lc = c | 0x20;
+    i32::from((b'0' as i32..=b'9' as i32).contains(&c) || (b'a' as i32..=b'z' as i32).contains(&lc))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_islower(c: i32) -> i32 {
+    i32::from((b'a' as i32..=b'z' as i32).contains(&c))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_isxdigit(c: i32) -> i32 {
+    let lc = c | 0x20;
+    i32::from((b'0' as i32..=b'9' as i32).contains(&c) || (b'a' as i32..=b'f' as i32).contains(&lc))
 }
 
 #[inline(always)]
@@ -1032,6 +1773,11 @@ mod imp {
     static REAL_ACOSF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static REAL_LROUNDF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static REAL_FMOD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_POWF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_LOG10F: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_TAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_MODFF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static REAL_MODF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// `HAYT_MAST_CRT` mode:
     /// - `0`: disabled
@@ -1750,6 +2496,77 @@ mod imp {
     }
 
     #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_powf_hook(x: f32, y: f32) -> f32 {
+        if let Some(r) = fast_powf_core(x, y) {
+            return r;
+        }
+        let raw = REAL_POWF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, y) };
+        }
+        x.powf(y)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_log10f_hook(x: f32) -> f32 {
+        if let Some(r) = fast_log10f_core(x) {
+            return r;
+        }
+        let raw = REAL_LOG10F.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.log10()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_tan_hook(x: f64) -> f64 {
+        if let Some(r) = fast_tan_core(x) {
+            return r;
+        }
+        let raw = REAL_TAN.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x) };
+        }
+        x.tan()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_modff_hook(x: f32, iptr: *mut f32) -> f32 {
+        if let Some((frac, int)) = fast_modff_core(x) {
+            unsafe { *iptr = int };
+            return frac;
+        }
+        let raw = REAL_MODFF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f32, *mut f32) -> f32 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, iptr) };
+        }
+        let int = x.trunc();
+        unsafe { *iptr = int };
+        if x.is_nan() { x } else if x.is_infinite() { 0.0f32.copysign(x) } else { x - int }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C" fn hayt_modf_hook(x: f64, iptr: *mut f64) -> f64 {
+        if let Some((frac, int)) = fast_modf_core(x) {
+            unsafe { *iptr = int };
+            return frac;
+        }
+        let raw = REAL_MODF.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            let real: unsafe extern "C" fn(f64, *mut f64) -> f64 = unsafe { std::mem::transmute(raw) };
+            return unsafe { real(x, iptr) };
+        }
+        let int = x.trunc();
+        unsafe { *iptr = int };
+        if x.is_nan() { x } else if x.is_infinite() { 0.0f64.copysign(x) } else { x - int }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     unsafe extern "system" {
         fn VirtualProtect(
             lpaddress: *const c_void,
@@ -1901,6 +2718,37 @@ mod imp {
                                     let _ = REAL_FMOD.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
                                     hayt_fmod_hook as *const () as usize
                                 }
+                                b"powf" => {
+                                    let _ = REAL_POWF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_powf_hook as *const () as usize
+                                }
+                                b"log10f" => {
+                                    let _ = REAL_LOG10F.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_log10f_hook as *const () as usize
+                                }
+                                b"tan" => {
+                                    let _ = REAL_TAN.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_tan_hook as *const () as usize
+                                }
+                                b"modff" => {
+                                    let _ = REAL_MODFF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_modff_hook as *const () as usize
+                                }
+                                b"modf" => {
+                                    let _ = REAL_MODF.compare_exchange(0, (slot as *const usize).read_unaligned(), std::sync::atomic::Ordering::Release, std::sync::atomic::Ordering::Relaxed);
+                                    hayt_modf_hook as *const () as usize
+                                }
+                                b"qsort" => fast_qsort as *const () as usize,
+                                b"bsearch" => fast_bsearch as *const () as usize,
+                                b"strlen" => fast_strlen as *const () as usize,
+                                b"strcmp" => fast_strcmp as *const () as usize,
+                                b"strncmp" => fast_strncmp as *const () as usize,
+                                b"_stricmp" => fast_stricmp as *const () as usize,
+                                b"_strnicmp" => fast_strnicmp as *const () as usize,
+                                b"strchr" => fast_strchr as *const () as usize,
+                                b"strrchr" => fast_strrchr as *const () as usize,
+                                b"memchr" => fast_memchr as *const () as usize,
+                                b"strstr" => fast_strstr as *const () as usize,
                                 _ => 0,
                             };
                             if replacement != 0 {
@@ -2092,6 +2940,297 @@ pub fn install_crt_iat_hooks() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_qsort_and_bsearch_exhaustive() {
+        use core::ffi::c_void;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BASE_LO: AtomicUsize = AtomicUsize::new(0);
+        static BASE_HI: AtomicUsize = AtomicUsize::new(0);
+        static ELEM_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn cmp_key_checked(a: *const c_void, b: *const c_void) -> i32 {
+            let lo = BASE_LO.load(Ordering::Relaxed);
+            let hi = BASE_HI.load(Ordering::Relaxed);
+            let sz = ELEM_SIZE.load(Ordering::Relaxed);
+            let pa = a as usize;
+            let pb = b as usize;
+            assert!(pa >= lo && pa + sz <= hi, "compar ptr a out of bounds: {pa:#x} not in [{lo:#x}, {hi:#x})");
+            assert!(pb >= lo && pb + sz <= hi, "compar ptr b out of bounds: {pb:#x} not in [{lo:#x}, {hi:#x})");
+            let va = unsafe { *(a.cast::<u8>()) };
+            let vb = unsafe { *(b.cast::<u8>()) };
+            i32::from(va).cmp(&i32::from(vb)) as i32
+        }
+
+        unsafe extern "C" fn cmp_u32_checked(a: *const c_void, b: *const c_void) -> i32 {
+            let lo = BASE_LO.load(Ordering::Relaxed);
+            let hi = BASE_HI.load(Ordering::Relaxed);
+            let sz = ELEM_SIZE.load(Ordering::Relaxed);
+            let pa = a as usize;
+            let pb = b as usize;
+            assert!(pa >= lo && pa + sz <= hi);
+            assert!(pb >= lo && pb + sz <= hi);
+            let va = unsafe { a.cast::<u32>().read_unaligned() };
+            let vb = unsafe { b.cast::<u32>().read_unaligned() };
+            if va < vb { -1 } else if va > vb { 1 } else { 0 }
+        }
+
+        unsafe extern "C" fn cmp_u32_bsearch(key: *const c_void, elem: *const c_void) -> i32 {
+            let va = unsafe { key.cast::<u32>().read_unaligned() };
+            let vb = unsafe { elem.cast::<u32>().read_unaligned() };
+            if va < vb { -1 } else if va > vb { 1 } else { 0 }
+        }
+
+        // Edge cases.
+        unsafe {
+            fast_qsort(core::ptr::null_mut(), 10, 8, cmp_u32_checked);
+            assert!(fast_bsearch(core::ptr::null(), core::ptr::null(), 0, 8, cmp_u32_bsearch).is_null());
+        }
+
+        // Test sizes 1, 4, 8, 12, 16, 24, 32, 64, 100 across lengths 0, 1, 2, 3, 15, 16, 17, 100, 1024, 4096.
+        for &sz in &[1usize, 4, 8, 12, 16, 24, 32, 64, 100] {
+            for &n in &[0usize, 1, 2, 3, 15, 16, 17, 100, 1024, 4096] {
+                if sz >= 32 && n > 1024 {
+                    continue;
+                }
+                let patterns = if sz >= 4 { 6 } else { 4 };
+                for pat in 0..patterns {
+                    let mut buf = vec![0u8; n * sz];
+                    let mut seed: u64 = 0x1234_5678_9abc_def0 ^ (n as u64) ^ ((sz as u64) << 16) ^ (pat as u64);
+                    for i in 0..n {
+                        let v: u32 = match pat {
+                            0 => i as u32,                                         // sorted
+                            1 => (n - 1 - i) as u32,                               // reverse
+                            2 => 42,                                               // all equal
+                            3 => (i % 2) as u32,                                   // 2-value alternating
+                            4 => (i % 13) as u32,                                  // sawtooth
+                            _ => {                                                 // LCG random
+                                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                                (seed >> 33) as u32
+                            }
+                        };
+                        let off = i * sz;
+                        if sz >= 4 {
+                            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                            for k in 4..sz {
+                                buf[off + k] = (v.wrapping_add(k as u32)) as u8;
+                            }
+                        } else {
+                            buf[off] = v as u8;
+                        }
+                    }
+                    let want = {
+                        let mut idxs: Vec<usize> = (0..n).collect();
+                        idxs.sort_by_key(|&i| {
+                            if sz >= 4 {
+                                u32::from_le_bytes(buf[i * sz..i * sz + 4].try_into().unwrap())
+                            } else {
+                                u32::from(buf[i * sz])
+                            }
+                        });
+                        idxs.iter()
+                            .map(|&i| {
+                                if sz >= 4 {
+                                    u32::from_le_bytes(buf[i * sz..i * sz + 4].try_into().unwrap())
+                                } else {
+                                    u32::from(buf[i * sz])
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    BASE_LO.store(buf.as_ptr() as usize, Ordering::Relaxed);
+                    BASE_HI.store(buf.as_ptr() as usize + buf.len(), Ordering::Relaxed);
+                    ELEM_SIZE.store(sz, Ordering::Relaxed);
+                    unsafe {
+                        let cmp = if sz >= 4 { cmp_u32_checked } else { cmp_key_checked };
+                        fast_qsort(buf.as_mut_ptr().cast(), n, sz, cmp);
+                    }
+                    for i in 0..n {
+                        let got = if sz >= 4 {
+                            let val = u32::from_le_bytes(buf[i * sz..i * sz + 4].try_into().unwrap());
+                            for k in 4..sz {
+                                assert_eq!(buf[i * sz + k], (val.wrapping_add(k as u32)) as u8, "payload corrupted sz={sz} n={n} pat={pat} i={i}");
+                            }
+                            val
+                        } else {
+                            u32::from(buf[i * sz])
+                        };
+                        assert_eq!(got, want[i], "mismatch sz={sz} n={n} pat={pat} i={i}");
+                    }
+                    if sz >= 4 && n > 0 {
+                        // Verify bsearch hits existing keys and misses absent keys.
+                        for probe in [0usize, n / 2, n - 1] {
+                            let key = want[probe];
+                            let p = unsafe {
+                                fast_bsearch((&key as *const u32).cast(), buf.as_ptr().cast(), n, sz, cmp_u32_bsearch)
+                            };
+                            assert!(!p.is_null(), "bsearch missed present key {key}");
+                            let found = unsafe { p.cast::<u32>().read_unaligned() };
+                            assert_eq!(found, key);
+                        }
+                        let absent = u32::MAX;
+                        if want.last() != Some(&absent) {
+                            let p = unsafe {
+                                fast_bsearch((&absent as *const u32).cast(), buf.as_ptr().cast(), n, sz, cmp_u32_bsearch)
+                            };
+                            assert!(p.is_null());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Median-of-3 killer sequence triggering heapsort fallback on n=4096.
+        let n = 4096usize;
+        let mut killer: Vec<u32> = vec![0; n];
+        let mut k = n / 2;
+        for i in 0..k {
+            killer[i] = if i % 2 == 0 { (i + 1) as u32 } else { (k + i + 1) as u32 };
+        }
+        for i in k..n {
+            killer[i] = ((i - k) * 2 + 1) as u32;
+        }
+        k = n;
+        let mut want = killer.clone();
+        want.sort();
+        BASE_LO.store(killer.as_ptr() as usize, Ordering::Relaxed);
+        BASE_HI.store(killer.as_ptr() as usize + k * 4, Ordering::Relaxed);
+        ELEM_SIZE.store(4, Ordering::Relaxed);
+        unsafe { fast_qsort(killer.as_mut_ptr().cast(), k, 4, cmp_u32_checked) };
+        assert_eq!(killer, want);
+    }
+
+    #[test]
+    fn fast_strings_ctype_and_new_math_exhaustive() {
+        // fast_strlen across unaligned offsets 0..32 and lengths 0..=80.
+        let mut buf = vec![b'A'; 128];
+        for off in 0..32usize {
+            for len in 0..=80usize {
+                buf.fill(b'A');
+                buf[off + len] = 0;
+                let got = unsafe { fast_strlen(buf.as_ptr().add(off)) };
+                assert_eq!(got, len, "strlen off={off} len={len}");
+            }
+        }
+
+        unsafe {
+            assert_eq!(fast_strcmp(b"abc\0".as_ptr(), b"abc\0".as_ptr()), 0);
+            assert!(fast_strcmp(b"\x7f\0".as_ptr(), b"\x80\0".as_ptr()) < 0);
+            assert!(fast_strcmp(b"\xff\0".as_ptr(), b"\x00\0".as_ptr()) > 0);
+            assert_eq!(fast_strncmp(b"abcdef\0".as_ptr(), b"abcxyz\0".as_ptr(), 3), 0);
+            assert!(fast_strncmp(b"abcdef\0".as_ptr(), b"abcxyz\0".as_ptr(), 4) < 0);
+            assert_eq!(fast_stricmp(b"HeLLo\0".as_ptr(), b"hEllO\0".as_ptr()), 0);
+            assert!(fast_stricmp(b"\x7f\0".as_ptr(), b"\x80\0".as_ptr()) < 0);
+            assert_eq!(fast_strnicmp(b"FooBar\0".as_ptr(), b"fOObAZ\0".as_ptr(), 5), 0);
+            assert!(fast_strnicmp(b"FooBar\0".as_ptr(), b"fOObAZ\0".as_ptr(), 6) < 0);
+
+            let s = b"ababa\0";
+            assert_eq!(fast_strchr(s.as_ptr(), b'b' as i32), s.as_ptr().add(1) as *mut u8);
+            assert_eq!(fast_strchr(s.as_ptr(), 0), s.as_ptr().add(5) as *mut u8);
+            assert!(fast_strchr(s.as_ptr(), b'z' as i32).is_null());
+            assert_eq!(fast_strrchr(s.as_ptr(), b'b' as i32), s.as_ptr().add(3) as *mut u8);
+            assert_eq!(fast_strrchr(s.as_ptr(), 0), s.as_ptr().add(5) as *mut u8);
+            assert!(fast_strrchr(s.as_ptr(), b'z' as i32).is_null());
+            assert_eq!(fast_memchr(s.as_ptr(), b'b' as i32, 5), s.as_ptr().add(1) as *mut u8);
+            assert!(fast_memchr(s.as_ptr(), b'b' as i32, 1).is_null());
+            assert_eq!(fast_strstr(s.as_ptr(), b"\0".as_ptr()), s.as_ptr() as *mut u8);
+            assert_eq!(fast_strstr(s.as_ptr(), b"bab\0".as_ptr()), s.as_ptr().add(1) as *mut u8);
+            assert!(fast_strstr(s.as_ptr(), b"bbb\0".as_ptr()).is_null());
+
+            let mut dst = [0xaa_u8; 16];
+            let ret = fast_strcpy(dst.as_mut_ptr(), b"hi!\0".as_ptr());
+            assert_eq!(ret, dst.as_mut_ptr());
+            assert_eq!(&dst[..5], &[b'h', b'i', b'!', 0, 0xaa]);
+            dst.fill(0xbb);
+            fast_strncpy(dst.as_mut_ptr(), b"hi\0".as_ptr(), 6);
+            assert_eq!(&dst[..7], &[b'h', b'i', 0, 0, 0, 0, 0xbb]);
+            dst.fill(0xcc);
+            fast_strncpy(dst.as_mut_ptr(), b"abcdef\0".as_ptr(), 3);
+            assert_eq!(&dst[..4], &[b'a', b'b', b'c', 0xcc]);
+
+            let ws = [b'a' as u16, b'x' as u16, b'a' as u16, 0];
+            assert_eq!(fast_wcslen(ws.as_ptr()), 3);
+            assert_eq!(fast_wcscmp(ws.as_ptr(), ws.as_ptr()), 0);
+            assert_eq!(fast_wcsrchr(ws.as_ptr(), b'a' as u16), ws.as_ptr().add(2) as *mut u16);
+            assert_eq!(fast_wcsrchr(ws.as_ptr(), 0), ws.as_ptr().add(3) as *mut u16);
+            assert!(fast_wcsrchr(ws.as_ptr(), b'z' as u16).is_null());
+        }
+
+        // ctype including EOF (-1).
+        assert_eq!(fast_tolower(-1), -1);
+        assert_eq!(fast_toupper(-1), -1);
+        assert_eq!(fast_isdigit(-1), 0);
+        assert_eq!(fast_isspace(-1), 0);
+        assert_eq!(fast_isalpha(-1), 0);
+        assert_eq!(fast_isalnum(-1), 0);
+        assert_eq!(fast_islower(-1), 0);
+        assert_eq!(fast_isxdigit(-1), 0);
+        for c in 0..=255u8 {
+            let ci = i32::from(c);
+            assert_eq!(fast_tolower(ci), i32::from(c.to_ascii_lowercase()));
+            assert_eq!(fast_toupper(ci), i32::from(c.to_ascii_uppercase()));
+            assert_eq!(fast_isdigit(ci) != 0, c.is_ascii_digit());
+            assert_eq!(fast_isspace(ci) != 0, c == b' ' || (0x09..=0x0d).contains(&c));
+            assert_eq!(fast_isalpha(ci) != 0, c.is_ascii_alphabetic());
+            assert_eq!(fast_isalnum(ci) != 0, c.is_ascii_alphanumeric());
+            assert_eq!(fast_islower(ci) != 0, c.is_ascii_lowercase());
+            assert_eq!(fast_isxdigit(ci) != 0, c.is_ascii_hexdigit());
+        }
+
+        // New math cores: powf, log10f, tan, modff, modf.
+        for &x in &[0.001f32, 0.25, 0.5, 1.0, 1.5, 2.0, 3.75, 10.0, 100.0] {
+            for &y in &[-3.0f32, -1.5, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0] {
+                if let Some(got) = fast_powf_core(x, y) {
+                    let want = x.powf(y);
+                    assert!(got.to_bits().abs_diff(want.to_bits()) <= 1, "powf({x}, {y}): got={got} want={want}");
+                }
+            }
+        }
+        assert_eq!(fast_powf_core(-2.0, 0.5), None);
+        assert_eq!(fast_powf_core(-2.0, 2.0), Some(4.0));
+        assert_eq!(fast_powf_core(f32::NAN, 0.0), Some(1.0));
+        assert_eq!(fast_powf_core(1.0, f32::NAN), Some(1.0));
+        assert_eq!(fast_powf_core(2.0, 200.0), None);
+
+        for k in 1..=10_000i32 {
+            let x = (k as f32) * 0.01 * (if k % 5 == 0 { 100.0 } else { 1.0 });
+            let got = fast_log10f_core(x).unwrap();
+            let want = x.log10();
+            assert!(got.to_bits().abs_diff(want.to_bits()) <= 1, "log10f({x}): got={got} want={want}");
+        }
+        assert_eq!(fast_log10f_core(0.0), None);
+        assert_eq!(fast_log10f_core(-1.0), None);
+
+        for i in -10_000..=10_000i32 {
+            let x = (i as f64) * 0.01;
+            if let Some(got) = fast_tan_core(x) {
+                let want = x.tan();
+                let ulp = got.to_bits().abs_diff(want.to_bits());
+                assert!(ulp <= 4 || (got - want).abs() <= 1e-13, "tan({x}): got={got} want={want} ulp={ulp}");
+            }
+        }
+        assert_eq!(fast_tan_core(core::f64::consts::FRAC_PI_2), None);
+
+        for &xf in &[-10.75f32, -0.0, 0.0, 0.25, 3.5, 8_388_608.0, -8_388_608.0] {
+            let (frac, int) = fast_modff_core(xf).unwrap();
+            let want_int = xf.trunc().copysign(xf);
+            let want_frac = (xf - want_int).copysign(xf);
+            assert_eq!(frac.to_bits(), want_frac.to_bits(), "modff frac {xf}");
+            assert_eq!(int.to_bits(), want_int.to_bits(), "modff int {xf}");
+        }
+        assert_eq!(fast_modff_core(f32::INFINITY), None);
+        assert_eq!(fast_modff_core(f32::NAN), None);
+        for &xd in &[-10.75f64, -0.0, 0.0, 0.25, 3.5, 4_503_599_627_370_496.0, -4_503_599_627_370_496.0] {
+            let (frac, int) = fast_modf_core(xd).unwrap();
+            let want_int = xd.trunc().copysign(xd);
+            let want_frac = (xd - want_int).copysign(xd);
+            assert_eq!(frac.to_bits(), want_frac.to_bits(), "modf frac {xd}");
+            assert_eq!(int.to_bits(), want_int.to_bits(), "modf int {xd}");
+        }
+        assert_eq!(fast_modf_core(f64::INFINITY), None);
+        assert_eq!(fast_modf_core(f64::NAN), None);
+    }
 
     #[test]
     fn fast_fmodf_core_matches_libm_bit_exact() {

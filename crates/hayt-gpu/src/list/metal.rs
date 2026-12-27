@@ -698,6 +698,18 @@ fn decode_barrier_subresources_spec(
     })
 }
 
+/// Cached constant GPU addresses & metadata for the currently bound view heap twin.
+#[derive(Clone, Copy, Default)]
+struct ViewHeapCache {
+    twin: Option<&'static crate::descriptor::metal::MetalHeap>,
+    page_table: u64,
+    view_addresses: u64,
+    strides: u64,
+    marks: u64,
+    pair_first: Option<u32>,
+    valid: bool,
+}
+
 /// One list's recording.
 pub(crate) struct Recording {
     /// Segments closed before the current one (cut at waits), in order.
@@ -712,6 +724,11 @@ pub(crate) struct Recording {
     heaps: [usize; 2],
     /// Cached `(start, end, step, twin)` for bound `[view, sampler]` heaps.
     heap_spans: [Option<(u64, u64, u64, &'static crate::descriptor::metal::MetalHeap)>; 2],
+    /// Cached constant GPU addresses / `pair_first` for the bound view heap.
+    view_heap_cache: ViewHeapCache,
+    /// 4-entry 64 KiB page ring skipping redundant `pages::name_holding` checks.
+    named_pages: [u64; 4],
+    named_pages_next: usize,
     /// Scratch: the title memory a dispatch may read, and may write ([`Recording::dispatch_reach`]).
     reach_reads: Vec<(u64, u64)>,
     reach_writes: Vec<(u64, u64)>,
@@ -801,6 +818,9 @@ impl Default for Recording {
             roots: [Vec::new(), Vec::new()],
             heaps: [0; 2],
             heap_spans: [None; 2],
+            view_heap_cache: ViewHeapCache::default(),
+            named_pages: [u64::MAX; 4],
+            named_pages_next: 0,
             reach_reads: Vec::new(),
             reach_writes: Vec::new(),
             arg_buf: Vec::new(),
@@ -1571,6 +1591,36 @@ impl Recording {
         }
     }
 
+    #[inline]
+    fn view_heap_info(&mut self) -> ViewHeapCache {
+        if self.view_heap_cache.valid {
+            return self.view_heap_cache;
+        }
+        let twin = self.view_twin();
+        let (page_table, view_addresses) = twin.and_then(|t| t.memory()).unwrap_or((0, 0));
+        let strides = twin.and_then(|t| t.strides()).unwrap_or(0);
+        let marks = twin.and_then(|t| t.marks()).unwrap_or(0);
+        let pair_first = twin.and_then(|t| t.pair_first());
+        let info = ViewHeapCache { twin, page_table, view_addresses, strides, marks, pair_first, valid: true };
+        self.view_heap_cache = info;
+        info
+    }
+
+    #[inline]
+    fn name_holding_cached(&mut self, va: u64, len: u64) {
+        if va >= 0x10000 {
+            let page = va >> 16;
+            if self.named_pages.contains(&page) {
+                return;
+            }
+            crate::metal::pages::name_holding(va, len);
+            self.named_pages[self.named_pages_next & 3] = page;
+            self.named_pages_next = self.named_pages_next.wrapping_add(1);
+        } else {
+            crate::metal::pages::name_holding(va, len);
+        }
+    }
+
     /// The bound heap holding `handle`: its start, and which.
     fn heap_of(&self, handle: u64) -> Option<(u64, usize)> {
         for (i, span) in self.heap_spans.iter().enumerate() {
@@ -1649,6 +1699,7 @@ impl Recording {
             return false;
         }
         let roots_i = usize::from(compute);
+        let vh = self.view_heap_info();
         out.reserve(plan.room);
         for step in &plan.steps {
             let address = match step {
@@ -1656,7 +1707,6 @@ impl Recording {
                     let base = out.len();
                     let values = append_constants(out, *dwords);
                     self.arg_places.clear();
-                    let mut pair_first: Option<Option<u32>> = None;
                     for user in user {
                         let u = match user {
                             &User::Constants { slot, dword, index, count } => {
@@ -1697,7 +1747,7 @@ impl Recording {
                             if let Some(&(_, p)) = self.arg_places.iter().find(|&&(a, _)| a == address) {
                                 Some(p)
                             } else {
-                                crate::metal::pages::name_holding(address, 1);
+                                self.name_holding_cached(address, 1);
                                 let p = self.translate_root_view_cached(address);
                                 self.arg_places.push((address, p));
                                 Some(p)
@@ -1706,7 +1756,7 @@ impl Recording {
                             None
                         };
                         let value = match cached_place {
-                            Some(place) => self.root_view_value(u.dword, place),
+                            Some(place) => self.root_view_value_with(vh.twin, u.dword, place),
                             None => self.user_value(compute, u.slot, u.root, u.dword),
                         };
                         if let Some(v) = values.get_mut(u.index as usize) {
@@ -1716,7 +1766,7 @@ impl Recording {
                                 let byte = base + u.index as usize * 4;
                                 if u.dword == hayt_shader::emit::ROOT_VIEW_OFFSET {
                                     arg_fixes.push(ArgFix::WrapOffset { byte, va: address });
-                                } else if let Some(first) = *pair_first.get_or_insert_with(|| self.view_twin().and_then(|tw| tw.pair_first())) {
+                                } else if let Some(first) = vh.pair_first {
                                     arg_fixes.push(ArgFix::PairIndex {
                                         byte,
                                         va: address,
@@ -1740,7 +1790,7 @@ impl Recording {
                         let len = self
                             .buffer_holding_cached(va)
                             .map_or(fallback, |(start, len)| (start + len - va).clamp(4, cap));
-                        crate::metal::pages::name_holding(va, len);
+                        self.name_holding_cached(va, len);
                         fix = Some((va, len));
                         match self.translate_cached(va, len) {
                             Some(place) => {
@@ -1760,7 +1810,7 @@ impl Recording {
                         crate::metal::pages::no_memory(matches!(kind, ParamKind::Uav)).unwrap_or(0)
                     }
                 },
-                Address::Strides => self.view_twin().and_then(|t| t.strides()).unwrap_or(0),
+                Address::Strides => vh.strides,
                 Address::Lists => crate::shader_replace::lists().map_or(0, |l| l.0),
                 Address::Shifts => crate::shader_replace::lists().map_or(0, |l| l.1),
                 Address::Structure { k, slot, dword, array } => {
@@ -1780,10 +1830,10 @@ impl Recording {
                 }
                 Address::Pool => crate::metal::rt::positions_views().map_or(0, |v| v.0),
                 Address::Counts => crate::metal::rt::positions_views().map_or(0, |v| v.1),
-                Address::PageTable => self.view_twin().and_then(|t| t.memory()).map_or(0, |(table, _)| table),
+                Address::PageTable => vh.page_table,
                 Address::Bitmap => crate::metal::pages::bitmap().unwrap_or(0),
-                Address::ViewAddresses => self.view_twin().and_then(|t| t.memory()).map_or(0, |(_, addresses)| addresses),
-                Address::Marks => self.view_twin().and_then(|t| t.marks()).unwrap_or(0),
+                Address::ViewAddresses => vh.view_addresses,
+                Address::Marks => vh.marks,
                 Address::ViewWrites => crate::metal::pages::view_writes().unwrap_or(0),
                 Address::Nothing => 0,
             };
@@ -2056,12 +2106,22 @@ impl Recording {
         }
     }
 
-    fn root_view_value(&self, dword: u32, place: Option<crate::metal::memory::Place>) -> Option<u32> {
+    #[inline]
+    fn root_view_value_with(
+        &self,
+        twin: Option<&'static crate::descriptor::metal::MetalHeap>,
+        dword: u32,
+        place: Option<crate::metal::memory::Place>,
+    ) -> Option<u32> {
         if dword == hayt_shader::emit::ROOT_VIEW_OFFSET {
             return Some(place.map_or(0, |p| p.wrap_offset as u32));
         }
         let uav = u32::from(dword == hayt_shader::emit::ROOT_UAV_VIEW);
-        Some(self.view_twin().and_then(|t| t.pair_index(place.and_then(|p| p.id))).map_or(0, |index| index + uav))
+        Some(twin.and_then(|t| t.pair_index(place.and_then(|p| p.id))).map_or(0, |index| index + uav))
+    }
+
+    fn root_view_value(&self, dword: u32, place: Option<crate::metal::memory::Place>) -> Option<u32> {
+        self.root_view_value_with(self.view_twin(), dword, place)
     }
 
     /// A user-data dword as the D3D12 path computes it (`draw::State::user_value`).
@@ -2091,7 +2151,7 @@ impl Recording {
             {
                 let address = *address;
                 if address != 0 {
-                    crate::metal::pages::name_holding(address, 1);
+                    self.name_holding_cached(address, 1);
                 }
                 let place = (address != 0).then(|| self.translate_root_view_cached(address)).flatten();
                 return self.root_view_value(dword, place);
@@ -2099,8 +2159,9 @@ impl Recording {
             (Some(Root::View(address)), RootType::Descriptor) if dword < 2 => {
                 // The shader reads title memory there through the page table:
                 // named, as the D3D12 path makes sure a copy holds it.
-                if dword == 0 && *address != 0 {
-                    crate::metal::pages::name_holding(*address, 1);
+                let address = *address;
+                if dword == 0 && address != 0 {
+                    self.name_holding_cached(address, 1);
                 }
                 (address >> (32 * dword)) as u32
             }
@@ -3089,6 +3150,7 @@ extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
         r.flush_deferred_slots();
         r.heaps = [0; 2];
         r.heap_spans = [None; 2];
+        r.view_heap_cache = ViewHeapCache::default();
         for &h in hs {
             if h.is_null() {
                 continue;
