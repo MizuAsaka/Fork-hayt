@@ -33,6 +33,6 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Hayt $tag for Apple Silicon" \
             --generate-notes --notes "Download **$zip** and extract the whole folder. Open **START HERE.txt** before launching Hayt.app. Keep the app beside setup.sh.
 
-          Requires Apple Silicon, macOS 15 or later, 16 GB+ unified memory, and your own title files. Shaders compile natively via built-in Direct-AIR 2.7 with no Apple Metal Shader Converter or GPTK .dmg required (GPTK 4.0 beta 4+ is optional for Apple CrossArchitecture.framework; FEX-darwin and Mast work without it). Hayt.app or setup.sh guides the first-time ARM64 setup.
+          Requires Apple Silicon, macOS 15 or later, 16 GB+ unified memory, and your own title files. Shaders compile natively via built-in Direct-AIR 2.7 with no Apple Metal Shader Converter or GPTK .dmg required (GPTK 4.0 beta 4+ or CrossOver Preview is optional for Apple CrossArchitecture.framework; FEX-darwin and Mast work without it). Hayt.app or setup.sh guides the first-time ARM64 setup.
 
           This build is ad-hoc signed and unnotarized. Read [Apple's guidance](https://support.apple.com/en-us/102445) before approving any security exception."

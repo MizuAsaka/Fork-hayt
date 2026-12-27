@@ -8,7 +8,7 @@ See [README.md](README.md), [docs/config-architecture.md](docs/config-architectu
 
 - **Their own legally obtained copy of the title**, in a folder **outside this repository**. Never download or commit title files.
 - **Go-ahead for Homebrew / toolchain setup** (`xcode-select --install`; no full `Xcode.app` required).
-- **Optional — Apple Game Porting Toolkit 4.0 beta 4+ `.dmg`**: only needed if selecting Apple `CrossArchitecture.framework` under Native ARM64 Wine. `FEX-darwin`, Mast Framework, and Direct-AIR 2.7 shaders work without it.
+- **Optional — Apple Game Porting Toolkit 4.0 beta 4+ `.dmg` (or a local CrossOver Preview install)**: only needed if selecting Apple `CrossArchitecture.framework` under Native ARM64 Wine. `FEX-darwin`, Mast Framework, and Direct-AIR 2.7 shaders work without it.
 - **Optional — external title profile TOML**: kept outside the repository and selected via `title_profile` in `hayt.toml` or `HAYT_TITLE_PROFILE` (`crates/hayt-core/src/profile.rs`).
 
 ## Requirements

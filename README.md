@@ -11,7 +11,7 @@ Hayt runs natively on Apple Silicon via **Native ARM64 Wine 12 + ARM64EC** (`Cro
 - 16 GB+ unified memory
 - Xcode Command Line Tools (no full `Xcode.app` required)
 - Your own legally obtained title files (see [Asset Policy](docs/asset-policy.md))
-- *Optional:* Apple Game Porting Toolkit 4.0 beta 4+ `.dmg` only if selecting Apple `CrossArchitecture.framework` under ARM64 Wine (`FEX-darwin` and Mast work without it)
+- *Optional:* Apple Game Porting Toolkit 4.0 beta 4+ `.dmg` (or a local CrossOver Preview install) only if selecting Apple `CrossArchitecture.framework` under ARM64 Wine (`FEX-darwin` and Mast work without it)
 
 ## Key Architecture Highlights
 

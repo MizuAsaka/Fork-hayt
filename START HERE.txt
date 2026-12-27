@@ -24,8 +24,9 @@ Hayt for Apple Silicon • First launch
 4. Follow the System page (or run ./setup.sh) to set up the native ARM64
    runtime and Metal bridge. Shaders compile natively with Direct-AIR 2.7
    (no Apple Metal Shader Converter or GPTK .dmg required). Adding an
-   Apple Game Porting Toolkit 4.0 beta 4+ .dmg is optional if you want
-   Apple CrossArchitecture.framework instead of FEX-darwin or Mast.
+   Apple Game Porting Toolkit 4.0 beta 4+ .dmg (or having CrossOver Preview
+   installed) is optional if you want Apple CrossArchitecture.framework
+   instead of FEX-darwin or Mast.
 
 5. On Play, choose your own title executable outside the Hayt folder.
    Hayt automatically applies hardware-aware defaults for your Mac’s
