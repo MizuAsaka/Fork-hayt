@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
             uint64_t asked = 10, before_fg = 0;
 OBJC
     sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable) {$/ {
+        /^        if (a->waited_ns > 100000000ULL || !drawable) {$/,/^        }$/d
         /^        if (!drawable) {$/!p
     }' bridge/metal/bridge-present.h
     cat <<'OBJC'
