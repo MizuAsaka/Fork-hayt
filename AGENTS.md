@@ -1,153 +1,115 @@
 # Notes for AI agents
 
-You are helping someone set up and run Hayt, a compatibility layer that runs an Xbox Series title they own on
-an Apple Silicon Mac (CrossOver Wine + Rosetta + a native Metal backend). This file is what you need to do that
-well. The README and `docs/tuning.md` have the details.
+You are helping someone set up, run, or contribute to **Hayt**, a clean-room, GPL-3.0-or-later **ARM64/Metal** compatibility layer for Apple Silicon Macs (M1–M5, Apple GPU families 7–10, 16 GB+ unified memory). Hayt runs natively via **Native ARM64 Wine 12 + ARM64EC** (`CrossArchitecture.framework` or `FEX-darwin`) or an externally installed **Mast Framework** (`--runtime mast`, macOS 27+), with zero Rosetta 2, no CrossOver Wine, and built-in **Direct-AIR 2.7 (`MTLB` v2.8)** shader compilation (no Apple Metal Shader Converter or GPTK `.dmg` required for shaders).
+
+See [README.md](README.md), [docs/config-architecture.md](docs/config-architecture.md), [docs/macos-arm64.md](docs/macos-arm64.md), [docs/macos-mast.md](docs/macos-mast.md), [docs/BENCHMARKING.md](docs/BENCHMARKING.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for full details.
 
 ## What the user must provide (you cannot)
 
-- **Their own copy of the game**, dumped from their own console, in a folder **outside this repository**. Never
-  download game files, and never fetch them from anywhere but the user's own disk.
-- **Apple's Game Porting Toolkit `.dmg`**: from https://developer.apple.com/games/game-porting-toolkit/ with their
-  Apple account (a free one works), saved in `~/Downloads`. They sign in themselves; you do not handle their Apple
-  ID. `setup.sh` finds the `.dmg` there (or `GPTK_DMG=<path>`).
-- Their go-ahead for Homebrew installs, about 15 GB of disk, and an hour of building.
-- **Their title profile**, only if they have one (optional): a TOML file of the offsets in their executable
-  (`crates/hayt-core/src/profile.rs`), kept outside this repository and named by `title_profile` in `hayt.toml`
-  or `HAYT_TITLE_PROFILE`. Without it every patch of the title's code uses its built-in table (`built in` on its
-  start-up line); a profile replaces a table where it has the section.
+- **Their own legally obtained copy of the title**, in a folder **outside this repository**. Never download or commit title files.
+- **Go-ahead for Homebrew / toolchain setup** (`xcode-select --install`; no full `Xcode.app` required).
+- **Optional — Apple Game Porting Toolkit 4.0 beta 4+ `.dmg`**: only needed if selecting Apple `CrossArchitecture.framework` under Native ARM64 Wine. `FEX-darwin`, Mast Framework, and Direct-AIR 2.7 shaders work without it.
+- **Optional — external title profile TOML**: kept outside the repository and selected via `title_profile` in `hayt.toml` or `HAYT_TITLE_PROFILE` (`crates/hayt-core/src/profile.rs`).
 
-Requirements: Apple Silicon Mac, macOS 15 or newer (frame generation needs macOS 26), Rosetta
-(`softwareupdate --install-rosetta`), the Xcode command line tools (`xcode-select --install`), Homebrew, 16 GB of
-memory or more (24 GB is the measured size).
+## Requirements
 
-## Setup
+- Apple Silicon Mac (M1–M5, Apple GPU families 7–10)
+- macOS 15+ (macOS 26+ for Metal 4 and MetalFX Frame Generation; macOS 27+ for Mast Framework)
+- 16 GB+ unified memory
+- Xcode Command Line Tools (`xcode-select --install`) and Homebrew
+
+## Setup & diagnostics
 
 ```bash
+# Guided, idempotent setup (--auto default; or --mast, --wine, --all)
+# Builds Hayt.app automatically using Command Line Tools alone
 ./setup.sh
+
+# Verify host capabilities, runtime, signing, bridge, and contention checks
+./target/release/hayt doctor
+
+# Inspect effective configuration and Apple Silicon policy for this Mac
+./target/release/hayt config --effective --profile seriesx-1440p-rt --explain
+
+# Simulate another Mac's GPU family, RAM tier, or macOS major version
+./target/release/hayt config --effective --profile default --host gpu=apple7,ram=16,macos=26
 ```
 
-One command, safe to run again (finished steps are skipped). It installs Homebrew tools and Rust, builds Wine from
-CodeWeavers' CrossOver source (the long part, about an hour), adds D3DMetal from the `.dmg`, builds Hayt and
-builds the Metal bridge. Run it in the background and tell the user it takes about an hour the first time.
+## Checking hardware & policy before running
 
-If mounting the `.dmg` fails inside your sandbox, setup says so: ask the user to run `./setup.sh` once from their
-own Terminal, then carry on.
+Before the first launch, and whenever diagnosing an issue:
 
-Then point Hayt at the game: `setup.sh` copies `hayt.example.toml` to `hayt.toml`; set `game_dir` to the
-user's game folder and check it:
+1. Identify the host:
+   - Chip / GPU family: `sysctl -n machdep.cpu.brand_string` (M1 = Apple 7, M2 = Apple 8, M3/M4 = Apple 9, M5 = Apple 10)
+   - Unified memory: `sysctl -n hw.memsize`
+   - macOS version: `sw_vers -productVersion`
+2. Inspect `./target/release/hayt config --effective --explain` along with `docs/config-architecture.md`, `docs/macos-arm64.md`, `docs/macos-mast.md`, and `docs/tuning.md`.
+3. Never force flags meant for another Apple GPU family. State plainly when a setting or optimization was measured on a single chip only.
+
+## Prewarming & running
 
 ```bash
-tools/macos/hayt.sh config
+# Optional ahead-of-time Direct-AIR shader/pipeline prewarm
+./target/release/hayt prewarm --profile seriesx-1440p-rt "/path/to/<title>.exe"
+
+# Launch with a declarative profile (uses auto-detected runtime)
+./target/release/hayt run --profile seriesx-1440p-rt "/path/to/<title>.exe"
+
+# Select a specific runtime explicitly
+./target/release/hayt run --runtime mast --profile seriesx-1440p-rt "/path/to/<title>.exe"
+./target/release/hayt run --runtime crossarch --profile seriesx-1440p-rt "/path/to/<title>.exe"
+./target/release/hayt run --runtime fex --profile seriesx-1440p-rt "/path/to/<title>.exe"
+
+# Or open the SwiftUI launcher (rebuild with: bash "./Build Launcher.command")
+open Hayt.app
 ```
 
-## Known issues and fixes: tell the user what applies to their Mac
+**First-run shader compilation:** Tell the user before launching a cold cache or after updating shader lowering code that Direct-AIR 2.7 compiles and caches native Metal shader libraries on first run (slower frames / temporarily missing effects until compilation finishes). Subsequent launches reuse the warm cache.
 
-Before the first start, and again whenever the user reports a problem:
+**Stopping a hung process:** Quit via the title's menu or window first.
+- ARM64 Wine: `WINEPREFIX="<active-prefix>" target/wine-arm64/bin/wineserver -k`
+- Mast Framework: stop the `mast` host process cleanly (e.g., `pkill -f mast-host` or quit the Mast host window).
 
-1. Find their chip: `sysctl -n machdep.cpu.brand_string`. The Apple GPU family follows from it: M1 is family 7, M2
-   is family 8, M3 and M4 are family 9, M5 is family 10.
-2. Read **Known issues and fixes** in the README and "When something is wrong" in `docs/tuning.md`.
-3. Tell the user every entry marked for their chip or family, and every entry marked for all Macs: the symptom, the
-   fix, and what the fix costs. Do not turn on a fix marked for another family: it may only lower their frame rate.
-4. Say so plainly when an entry has not been tested on their chip.
+## Defaults & configuration (`crates/hayt-core/src/run_config.rs`)
 
-## Run
+- **6-layer linear precedence:** `CompiledDefault → HardwarePolicy → Profile → SettingsIni → ExplicitEnv → Fallback`. Every launch emits a single-line `hayt-run:` manifest with `blake3` `intent=` and `effective=` hashes.
+- **Declarative profiles (`profiles/*.toml`):** `default`, `16gb-safe`, `series-s-1080p-rt`, `seriesx-1440p-rt`, `seriesx-1440p-high-rt`, `seriesx-4k-rt`, `bench-seriesx-1440p-nofg`.
+- **Automatic hardware policies:**
+  - Apple 7–10 GPU rules (`HAYT_NATIVE_ATOMICS`, `HAYT_NATIVE_F16`, `HAYT_AGX_FAST_VALU`, `HAYT_FSR4_KERNELS`, `HAYT_METALFX_FG_SETTLE`, `HAYT_MTL4_CLAMP_BARRIER`, `HAYT_METAL_PRESENT_FILTER`, etc.)
+  - RAM-tiered heaps/memcache and idle texture reclamation (`HAYT_IDLE_TEXTURE_MEMORY=30` on `<=24 GB`, `60` on `>=36 GB`)
+  - Series S pool fitting (`HAYT_SERIES_S_POOLS=fit` when console resolves to `series-s`)
+  - Launch yield default: `hayt-cli` defaults `PTHREAD_YIELD_TO_ZERO=0` on launch to avoid macOS `sched_yield()` `DEPRESSPRI` stalls
+  - macOS safety clamps (macOS 15 disables Metal 4 / Frame Generation; macOS 26 forces `HAYT_METAL_MTL4_COMPILER=0`)
+- **In-game overlays & saves:** `F9` toggles the 1:1 Retina HUD; `F10` opens the live settings overlay saving to `~/Library/Application Support/Hayt/Saves/<title id>/settings.ini` (`tools/macos/saves-folder.sh path`).
+- **Optional FSR 4 upscaler:** `sh bridge/fsr4/install.sh` (or **System → FSR 4 upscaler** in `Hayt.app`).
+- **Clean-room benchmarking:** `hayt bench {run,ab,score,compare,flicker}` (`docs/BENCHMARKING.md`, requires external `--bench-dir` / `HAYT_BENCH_DIR`).
 
-```bash
-tools/macos/repro-native.sh "/path/to/<the game's executable>.exe"
-```
+## Developing & changing code
 
-That is the recommended launcher (native Metal backend, the measured defaults). A macOS path or a `Z:\...` path
-both work.
+- **Branching & PRs:** Always branch off `main`. The `main` branch is protected by repository rulesets: changes require a pull request, CODEOWNER approval, resolved review threads, an up-to-date branch, and passing Linux + macOS CI checks.
+- **Configuration & bridge discipline:**
+  - Register every user-facing `HAYT_*` variable in `crates/hayt-core/src/run_config.rs` (never scatter ad-hoc `getenv()` defaults in shell scripts).
+  - Put Apple GPU / RAM / macOS / runtime rules in `HardwarePolicy` (`crates/hayt-core/src/run_config.rs`).
+  - Put bridge-visible config fields in `BridgeConfig` (`crates/hayt-metal-proto/src/config.rs` ↔ `bridge/metal/bridge-config.h`, ABI 41) and verify with `sh tools/tests/bridge-abi-parity.sh`.
+- **Build commands:**
+  - Host CLI: `cargo build --release -p hayt-cli`
+  - Guest runtime (ARM64EC for ARM64 Wine / `x86_64` for Mast): `cargo build --release -p hayt --target arm64ec-pc-windows-msvc` or `--target x86_64-pc-windows-gnullvm`
+  - Metal bridge & Mast helper: `tools/macos/build-metal-bridge.sh` and `tools/macos/build-mast-native.sh` (automatically match the installed Mast framework's `TeamIdentifier` when signing Mast bridge libraries; `hayt-cli` also re-signs stale ad-hoc Mast bridges automatically on launch)
+  - Launcher app: `bash "./Build Launcher.command"`
+- **4-tier verification (matching CI):**
+  - **Tier 1:** `cargo xtask policy && cargo clippy -p xtask -p hayt-core -p hayt-metal-proto -p hayt-metal-bridge -p hayt-replay -p hayt-cli -- -D warnings && cargo test --workspace --exclude hayt-gpu --locked`
+  - **Tier 2:** `hayt test --tier2`
+  - **Tier 3:** `sh tools/tests/run-host.sh` (or `hayt test --tier3`)
+  - **Tier 4:** `hayt bench ab ...` (interleaved A/B with APFS CoW cache isolation and `visual-shot.h` checks)
+- **Formatting:** Do not run `cargo fmt` on whole crates — format only the lines you touch.
 
-For the game's own ray-traced lighting (lamps and headlamps that light and shadow the scene; eight compute helpers
-included by default), put `RAYS=compute` in front of either launcher:
+## Strict clean-room rules
 
-```bash
-RAYS=compute tools/macos/repro-native.sh "/path/to/<the game's executable>.exe"
-```
+In everything you write for this repository (code, comments, docs, tests, commit messages, PRs, and issues):
 
-Its first two or three starts translate the shaders again (its own cache entries; slow, things missing meanwhile),
-as on the very first start: tell the user before launching it, as below. The README's "Lighting modes" lists every
-mode with its command and which to choose.
-`RAYS=compute HAYT_OUTPUT=1280x720` is the fastest ray-traced setup (`docs/tuning.md`, "Output size"); a new
-output size translates shaders again too.
-
-To keep a log of the session in `bench-logs/<name>.log`:
-
-```bash
-HAYT_GAME_EXE="/path/to/<the game's executable>.exe" tools/macos/play-logged.sh <name>
-```
-
-The launchers press Enter on the first screens by themselves (20, 30 and 40 s after start).
-
-## Tell the user this before the first start: shaders compile on the first run
-
-The first start translates every one of the game's shaders for Metal. **Say this to the user before you launch**:
-
-- The first run is slow: a black screen for the first minute or so, then 1 to 15 fps, for 10 minutes or more.
-- Things can be missing until their shaders are done: **water, effects and some objects may not show**, and the
-  picture may look broken in places. That is expected, not a failed setup.
-- The frame-rate counter at the top left shows `Shaders N left · M done` with an ETA.
-- **When the counter's "left" reaches 0, quit the game and start it again.** Later starts read the shader cache and
-  run at the normal speed (about 20 to 30 fps on a 24 GB M5 Pro).
-- The cache is rebuilt after an update that changes the shader translation code, so the first run after such an
-  update is slow again. Say so when you update the checkout for them.
-
-To quit: the game's own menu, or close the window. If it hangs:
-`WINEPREFIX="$PWD/target/wineprefix-play" target/wine-cx/bin/wineserver -k`
-
-## What the game runs at if the user sets nothing
-
-| What | Default |
-|---|---|
-| Backend | Native Metal (`HAYT_GPU=metal`), Series S console profile |
-| Output size | The game's own (1920x1080 on Series S); the window fits the screen. `HAYT_OUTPUT=1280x720` (or `1664x936`) sets another (`docs/tuning.md`); `RAYS=compute` at 1280x720 is the fastest ray-traced setup |
-| Render size | Balanced (58%, 1120×624 at 1080p on the supported build), scaled up by MetalFX temporal. `HAYT_UPSCALER_MODE=quality` restores the game's own render size |
-| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh bridge/fsr4/install.sh` once, or Hayt.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `HAYT_FSR4=1`; Hayt.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`bridge/fsr4/README.md`) |
-| Frame generation | On (macOS 26 or newer): MetalFX makes a frame between every two, with motion clean-up |
-| Lighting | The stand-in lighting: the game's translated shaders with an even fill light. `RAYS=compute` gives the game's own ray-traced lighting as translated compute. Use `RAYS=1` for hardware ray tracing: the game's ray programs translated as Metal ray queries. The repository ships no title shaders; `HAYT_SHADERS_DIR=<folder>` takes a user's own. |
-| Quality levels | The game's own for every setting |
-| Frame-rate counter | On |
-| Controls | PC keyboard and mouse; click the window to capture the mouse, F6 or Option+Esc releases it; left / right click are the triggers; game pads work |
-| Memory | On Macs with 32 GB or less, empty Metal heaps are given back at once past 45 % of memory (not a cap); use `HAYT_SET=16gb` on a 16 GB Mac, which also gives unused textures up near the device's working set (`HAYT_METAL_GOVERNOR=1`) |
-
-## Tuning
-
-- **F10** (fn+F10) opens the settings menu over the game. Every change is saved at once to `settings.ini`, in the
-  saves folder that every Wine prefix shares: `~/Library/Application Support/Hayt/Saves/<title id>/settings.ini`
-  (`tools/macos/saves-folder.sh path` prints it; `HAYT_SAVES_FOLDER=0` keeps the old place inside the Wine prefix).
-  You can also edit that file before a start; `docs/tuning.md` lists every key.
-- Any `HAYT_*` variable put in front of a launcher wins over the launcher's default and over `settings.ini`.
-- Crashes are noted in `<saves folder>/<title id>/crashes.log`; a `play-logged.sh` log has the rest.
-- Sound that stutters or crackles: run with `HAYT_AUDIO_DIAG=1` and a kept log, then read it with the table in
-  `docs/macos.md` ("Reading a stuttering run"). `mixer_hz` under 187 is the mixer held back; `ran dry` lines that keep
-  coming are the output buffer, for which `HAYT_AUDIO_CUSHION_MS=20` is the switch to try (it adds 20 ms of latency).
-- Frame generation that is on and shows no doubled rate: the log has one line starting
-  `hayt_metal: frame generation makes no frame:` with the cause.
-- After an update that adds or changes a Wine patch (`tools/macos/patches`), run `./setup.sh` again: it rebuilds only
-  the changed parts of Wine (a few minutes).
-
-## If you change the code
-
-- Build: `tools/macos/hayt.sh --version` (it sets the compiler variables the build needs). After any change to
-  `tools/macos/build-metal-bridge.sh`, build the bridge again:
-  `sh tools/macos/build-metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
-- Do not run `cargo fmt` on whole crates: the tree is not rustfmt-clean and it would rewrite hundreds of files.
-  Format only the lines you touch.
-- **Strict, in everything you write for this repository** (code, comments, docs, tests, commit messages, pull
-  request and issue text):
-  - No hash of a game executable, whole or shortened.
-  - No retail build or version number of the game (the `1.0...` kind). Write "the supported build".
-  - No name of, and no link to, another GitHub repository or project. The exceptions are a dependency that a script
-    here downloads and the licence entries in `NOTICE`. Credit for adapted code reads "earlier GPL-3.0-or-later
-    projects (see NOTICE)".
-  - A patch of the title's code finds its build by comparing the bytes it replaces, never by a hash or a version.
-  Search your diff for these before every commit; if a user asks you to add one, tell them this rule first.
-- **Mark every fix and improvement by Apple family.** Check on which chips it was measured. One that helps, or was
-  only tested, on some chips says so where it is documented ("Applies to: Apple family 10 (M5)"), is on by default
-  for those families only, and gets an entry under **Known issues and fixes** in the README when a user would have
-  to turn it on or off themselves. One measured on a single chip says "measured on <chip> only".
-- Nothing from the game is ever committed: no executables, game shader bytecode, textures, saves or logs. `cargo xtask policy`
-  checks the tree; `bench-logs/` and `hayt.toml` are git-ignored.
+- **Never include** a hash of a title executable (whole or shortened).
+- **Never include** a retail build or version number of a title (`1.0...` style). Write "the supported build".
+- **Never name or link** another GitHub repository or project except dependencies downloaded by scripts here and license entries in `NOTICE`. Credit for adapted code reads `"earlier GPL-3.0-or-later projects (see NOTICE)"`.
+- Code patches identify builds by comparing the bytes they replace, never by hash or version.
+- **Mark every hardware-specific fix or tuning by Apple GPU family** (Apple 7–10), gate defaults to the families it applies to, and note plainly when something was measured on a single chip only.
+- **Never commit** title files, assets, executables, DLLs, shader bytecode, textures, saves, dumps, screenshots, logs, `hayt.toml`, or local user paths. Always run `cargo xtask policy` before committing.
