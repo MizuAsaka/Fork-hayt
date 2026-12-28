@@ -472,6 +472,9 @@ pub(crate) struct Built {
     places: Option<Arc<Places>>,
     /// A bottom level built to allow compaction: where its compacted size is written.
     compacted: Option<Arc<SizeSlot>>,
+    /// The compacted slot was inherited through a refit of an earlier full build. A refit
+    /// writes no compacted size, so the size the slot holds is stale.
+    compacted_from_refit: bool,
     /// Content hash of the last top-level build when `HAYT_METAL_RT_SKIP_STATIC_TLAS=1`.
     tlas_hash: Option<[u64; 2]>,
 }
@@ -852,6 +855,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, compact: bool) {
                         updates: from.updates,
                         places: from.places.clone(),
                         compacted: from.compacted.clone(),
+                        compacted_from_refit: from.compacted_from_refit,
                         tlas_hash: None,
                     })
                 };
@@ -1262,14 +1266,48 @@ fn sizes() -> Option<&'static Sizes> {
         .as_ref()
 }
 
-/// A dword of [`Sizes`], free again when its structure's record goes (its build has run by then:
-/// the list that built it kept the record).
+/// Whether a compacting copy may use `written` instead of copying at `object` size.
+/// `from_refit`: the source inherited its compacted size slot from an earlier full build
+/// through a refit, which writes no compacted size, so the stored size is stale.
+fn can_compact_copy(written: u64, object: u64, from_refit: bool) -> bool {
+    written > 0 && written < object && !from_refit
+}
+
+/// Retired [`SizeSlot`] offsets waiting [`RESTING_FRAMES`] before reuse so in-flight
+/// builds cannot have their compacted-size write clobbered.
+#[derive(Default)]
+struct SlotsResting(std::collections::VecDeque<(u64, u64)>);
+
+impl SlotsResting {
+    fn put(&mut self, frame: u64, at: u64) {
+        self.0.push_back((frame, at));
+    }
+
+    fn ready(&mut self, finished: u64) -> Vec<u64> {
+        let mut out = Vec::new();
+        while self.0.front().is_some_and(|&(frame, _)| frame + RESTING_FRAMES <= finished) {
+            out.extend(self.0.pop_front().map(|(_, at)| at));
+        }
+        out
+    }
+}
+
+static SLOTS_RESTING: Mutex<SlotsResting> = Mutex::new(SlotsResting(std::collections::VecDeque::new()));
+
+/// A dword of [`Sizes`], returned to the free list after [`RESTING_FRAMES`] GPU frames
+/// have completed so an in-flight build never overwrites a live slot.
 pub(crate) struct SizeSlot(u64);
 
 impl SizeSlot {
     fn take() -> Option<Arc<SizeSlot>> {
         let s = sizes()?;
-        let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(4)?;
+        let ready = SLOTS_RESTING.lock().unwrap_or_else(|e| e.into_inner()).ready(super::memory::finished_frame());
+        let mut free = s.free.lock().unwrap_or_else(|e| e.into_inner());
+        for at in ready {
+            free.give(at, 4);
+        }
+        let at = free.take(4)?;
+        drop(free);
         // SAFETY: the slot's own dword; no build writes it until this one's is recorded.
         unsafe { s.buffer.at.add(at as usize).cast::<u32>().write_volatile(0) };
         Some(Arc::new(SizeSlot(at)))
@@ -1284,7 +1322,9 @@ impl SizeSlot {
 
 impl Drop for SizeSlot {
     fn drop(&mut self) {
-        if let Some(s) = sizes() {
+        if rests() && !cfg!(test) {
+            SLOTS_RESTING.lock().unwrap_or_else(|e| e.into_inner()).put(crate::frame::current(), self.0);
+        } else if let Some(s) = sizes() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, 4);
         }
     }
@@ -1292,7 +1332,8 @@ impl Drop for SizeSlot {
 
 /// Stage 3: the bottom level named `source` is copied into a Metal structure
 /// of its own, named `dest`, by a command recorded into `stream`: compacted when `compact` and
-/// its compacted size has been written (and is smaller), else a clone of the same size. The
+/// its compacted size has been written (and is smaller, with no refit since the full build),
+/// else a clone of the same size. The
 /// copy has the source's triangles, so it shares the source's copy in the positions' pool.
 /// What the command names, or nothing where no copy was recorded (the caller shares).
 pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, compact: bool) -> Vec<Kept> {
@@ -1301,7 +1342,7 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         return Vec::new();
     }
     let size = from.compacted.as_ref().map_or(0, |s| s.read());
-    let compacting = compact && compact_on() && size > 0 && size < from.object.size;
+    let compacting = compact && compact_on() && can_compact_copy(size, from.object.size, from.compacted_from_refit);
     if compact && compact_on() && !compacting {
         STAGE3[4].fetch_add(1, Ordering::Relaxed);
     }
@@ -1333,6 +1374,7 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         updates: from.updates,
         places: from.places.clone(),
         compacted: None,
+        compacted_from_refit: false,
         tlas_hash: None,
     });
     let displaced = {
@@ -2139,6 +2181,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
                 updates: 0,
                 places: None,
                 compacted: None,
+                compacted_from_refit: false,
                 tlas_hash: None,
             });
             pending.push((job.dest, Some(built)));
@@ -2247,7 +2290,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
                 object, top: true, empty: false, shared: false, usage: desc.usage,
                 data: Some(data), holds, members: n, positions: None, ranges, side,
                 shape: Vec::new(), sizes: [desc.size, desc.scratch, desc.refit_scratch],
-                updates: refits.unwrap_or(0), places: laid.map(|l| Arc::new(l.0)), compacted: None, tlas_hash,
+                updates: refits.unwrap_or(0), places: laid.map(|l| Arc::new(l.0)), compacted: None, compacted_from_refit: false, tlas_hash,
             });
             if let Some(view) = view {
                 stream.rt_view(built.object.handle, None, VIEW_SIZE, view);
@@ -2276,11 +2319,13 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             if let (Some(slot), Some(sizes)) = (&compacted, sizes()) {
                 pending_sizes.push((object.handle, (sizes.buffer.handle(), slot.0)));
             }
-            // (a refit keeps the size its build wrote)
+            // (a refit keeps the size its build wrote, which the refit itself does not rewrite:
+            // the inherited slot is marked so a compacting copy does not trust it)
+            let compacted_from_refit = refit && standing_slot.is_some();
             let compacted = compacted.or_else(|| standing_slot.clone().filter(|_| refit));
             count(C_BOTTOMS, 1);
             count(C_TRIANGLES, triangles);
-            Arc::new(Built { object, top: false, empty: false, shared: false, usage: desc.usage, data: None, holds: Vec::new(), members: triangles, positions: copy, ranges: Vec::new(), side: None, shape, sizes: [desc.size, desc.scratch, desc.refit_scratch], updates, places: None, compacted, tlas_hash: None })
+            Arc::new(Built { object, top: false, empty: false, shared: false, usage: desc.usage, data: None, holds: Vec::new(), members: triangles, positions: copy, ranges: Vec::new(), side: None, shape, sizes: [desc.size, desc.scratch, desc.refit_scratch], updates, places: None, compacted, compacted_from_refit, tlas_hash: None })
         };
         if rehydrate {
             count(C_REHYDRATES, 1);
@@ -3368,5 +3413,34 @@ mod tests {
         for (k, e) in list.iter().enumerate() {
             assert_eq!(e.2, k as u32, "instance {k} matched wrong place across 16m boundary");
         }
+    }
+
+    #[test]
+    fn compact_copy_rejects_refitted_source() {
+        for written in [0u64, 1, 99, 100, 101] {
+            for object in [100u64, 200] {
+                for from_refit in [false, true] {
+                    assert_eq!(
+                        can_compact_copy(written, object, from_refit),
+                        written > 0 && written < object && !from_refit,
+                        "{written} {object} {from_refit}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn size_slots_rest_in_order() {
+        let mut resting = SlotsResting::default();
+        assert!(resting.ready(100).is_empty());
+        resting.put(10, 4);
+        resting.put(10, 12);
+        resting.put(11, 8);
+        assert!(resting.ready(13).is_empty());
+        assert_eq!(resting.ready(14), [4, 12]);
+        assert!(resting.ready(14).is_empty());
+        assert_eq!(resting.ready(15), [8]);
+        assert!(resting.ready(1000).is_empty());
     }
 }
