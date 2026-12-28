@@ -543,17 +543,7 @@ pub(crate) fn translation_build(options: hayt_shader::emit::Options) -> &'static
     // And a program's walks as host ray queries (`HAYT_RAY_QUERIES=1`);
     // off, nothing.
     let key = if options.ray_queries {
-        let mut h = blake3::Hasher::new();
-        h.update(&key);
-        h.update(b"ray queries 1");
-        // (Without the positions' pool a program that reads its hits' vertices keeps its walks.)
-        if !positions_pool() {
-            h.update(b"no positions");
-        }
-        if options.ray_own_lanes {
-            h.update(b"own lanes 1");
-        }
-        *h.finalize().as_bytes()
+        ray_queries_key(key, positions_pool(), options.ray_own_lanes)
     } else {
         key
     };
@@ -1019,12 +1009,43 @@ fn conservative_hiz(container: &[u8]) -> bool {
         && blake3::hash(container).to_hex().starts_with(BUILD)
 }
 
+fn ray_queries_key(key: [u8; 32], positions_pool: bool, ray_own_lanes: bool) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&key);
+    h.update(b"ray queries 1");
+    // (Without the positions' pool a program that reads its hits' vertices keeps its walks.)
+    if !positions_pool {
+        h.update(b"no positions");
+    }
+    if ray_own_lanes {
+        h.update(b"own lanes 1");
+    }
+    *h.finalize().as_bytes()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn positions_pool_setting(metal_rt: bool, raw_mb: Option<&str>) -> bool {
+    metal_rt
+        && raw_mb
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|mb| (1..=4095).contains(&mb))
+}
+
 /// Whether the positions' pool is on (`HAYT_METAL_RT_POSITIONS_MB`, `crate::metal::rt`): a translation that
-/// reads its hits' vertices from it is used only then.
+/// reads its hits' vertices from it is used only then. On native macOS (`hayt prewarm`), follow the same
+/// env rule as runtime so prewarmed shader cache keys match `hayt-rt.exe` when `HAYT_RAY_QUERIES=1`.
 fn positions_pool() -> bool {
     #[cfg(windows)]
     return crate::metal::rt::positions_on();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let raw = std::env::var("HAYT_METAL_RT_POSITIONS_MB").ok();
+            positions_pool_setting(crate::mac_switches::metal_rt(), raw.as_deref())
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     false
 }
 
@@ -1864,6 +1885,27 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(own));
         let queries = hayt_shader::emit::Options { ray_queries: true, ..off };
         assert_ne!(translation_build(queries), translation_build(hayt_shader::emit::Options { ray_queries: true, ..own }));
+    }
+
+    #[test]
+    fn positions_pool_setting_matches_metal_rt_pool_bounds() {
+        assert!(!positions_pool_setting(false, Some("512")));
+        assert!(!positions_pool_setting(true, None));
+        assert!(!positions_pool_setting(true, Some("")));
+        assert!(!positions_pool_setting(true, Some("0")));
+        assert!(!positions_pool_setting(true, Some("4096")));
+        assert!(!positions_pool_setting(true, Some("abc")));
+        assert!(positions_pool_setting(true, Some("1")));
+        assert!(positions_pool_setting(true, Some("256")));
+        assert!(positions_pool_setting(true, Some(" 512 ")));
+        assert!(positions_pool_setting(true, Some("4095")));
+    }
+
+    #[test]
+    fn ray_queries_key_tracks_positions_pool() {
+        let base = [0x42u8; 32];
+        assert_ne!(ray_queries_key(base, true, false), ray_queries_key(base, false, false));
+        assert_ne!(ray_queries_key(base, true, true), ray_queries_key(base, false, true));
     }
 
     /// `HAYT_BVH_BRANCH` changes the translation, so the cache keys on
