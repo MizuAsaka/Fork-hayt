@@ -125,6 +125,41 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+/// Physical Mac form factor for thermal/power-aware policy decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FormFactor {
+    #[default]
+    Unknown,
+    Laptop,
+    Desktop,
+}
+
+impl FormFactor {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Laptop => "laptop",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "unknown" | "" => Ok(Self::Unknown),
+            "laptop" | "portable" | "macbook" => Ok(Self::Laptop),
+            "desktop" | "studio" | "mini" | "imac" => Ok(Self::Desktop),
+            other => bail!("unknown form factor '{other}' (expected laptop, desktop, or unknown)"),
+        }
+    }
+}
+
+impl fmt::Display for FormFactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Hardware and OS capability descriptor detected from host or simulated via `--host`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCaps {
@@ -138,6 +173,9 @@ pub struct HostCaps {
     pub runtime: WineRuntime,
     /// Whether an external FSR 4 runtime is installed.
     pub fsr4_installed: bool,
+    /// Physical form factor (laptop vs desktop), when detectable.
+    #[serde(default)]
+    pub form_factor: FormFactor,
 }
 
 impl Default for HostCaps {
@@ -148,6 +186,7 @@ impl Default for HostCaps {
             macos_major: 27,
             runtime: WineRuntime::Arm64CrossArch,
             fsr4_installed: false,
+            form_factor: FormFactor::Unknown,
         }
     }
 }
@@ -176,12 +215,14 @@ impl HostCaps {
             }
         };
         let fsr4_installed = detect_fsr4_installed_in(repo_root);
+        let form_factor = detect_form_factor();
         Self {
             gpu_family,
             ram_gb,
             macos_major,
             runtime,
             fsr4_installed,
+            form_factor,
         }
     }
 
@@ -216,6 +257,9 @@ impl HostCaps {
                 "fsr4" => {
                     out.fsr4_installed = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
                 }
+                "form" | "form_factor" => {
+                    out.form_factor = FormFactor::parse(v)?;
+                }
                 other => bail!("unknown --host field '{other}'"),
             }
         }
@@ -233,14 +277,19 @@ impl HostCaps {
     }
 
     pub fn to_spec(&self) -> String {
-        format!(
+        let base = format!(
             "gpu=apple{},ram={},macos={},runtime={},fsr4={}",
             self.gpu_family,
             self.ram_gb,
             self.macos_major,
             self.runtime.as_str(),
             if self.fsr4_installed { 1 } else { 0 },
-        )
+        );
+        if self.form_factor == FormFactor::Unknown {
+            base
+        } else {
+            format!("{base},form={}", self.form_factor.as_str())
+        }
     }
 }
 
@@ -307,6 +356,70 @@ fn detect_macos_major() -> Option<u32> {
     }
     let ver = std::str::from_utf8(&out.stdout).ok()?.trim();
     ver.split('.').next()?.parse().ok()
+}
+
+fn classify_model_name(name: &str) -> FormFactor {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("macbook") {
+        FormFactor::Laptop
+    } else if lower.contains("mac studio")
+        || lower.contains("macstudio")
+        || lower.contains("mac mini")
+        || lower.contains("macmini")
+        || lower.contains("imac")
+        || lower.contains("mac pro")
+        || lower.contains("macpro")
+    {
+        FormFactor::Desktop
+    } else {
+        FormFactor::Unknown
+    }
+}
+
+/// Whether `hw.model` is one of the opaque Apple Silicon identifiers (`Mac14,x`..`Mac17,x`)
+/// that name neither a laptop nor a desktop.
+fn is_opaque_mac_model(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed
+        .strip_prefix("Mac")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Classifies an opaque `MacNN,x` model from an `ioreg -r -c AppleSmartBattery -d 1` probe.
+/// Laptops carry an `AppleSmartBattery` entry; Mac Studio, Mac mini, iMac, and Mac Pro do not.
+/// A failed probe leaves the form factor unknown.
+fn classify_battery_probe(probe_ok: bool, ioreg_out: &str) -> FormFactor {
+    if !probe_ok {
+        return FormFactor::Unknown;
+    }
+    if ioreg_out.contains("AppleSmartBattery") {
+        FormFactor::Laptop
+    } else {
+        FormFactor::Desktop
+    }
+}
+
+fn detect_form_factor() -> FormFactor {
+    let model = std::process::Command::new("sysctl")
+        .args(["-n", "hw.model"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    let Some(model) = model else {
+        return FormFactor::Unknown;
+    };
+    let ff = classify_model_name(&model);
+    if ff != FormFactor::Unknown || !is_opaque_mac_model(&model) {
+        return ff;
+    }
+    // Modern Apple Silicon Macs report opaque `Mac14,x`..`Mac17,x` via hw.model. `ioreg` is
+    // lightweight (unlike `system_profiler`, which adds hundreds of ms to each CLI call):
+    // only MacBooks have an `AppleSmartBattery` entry, which separates them from desktops.
+    match std::process::Command::new("ioreg").args(["-r", "-c", "AppleSmartBattery", "-d", "1"]).output() {
+        Ok(out) => classify_battery_probe(out.status.success(), &String::from_utf8_lossy(&out.stdout)),
+        Err(_) => FormFactor::Unknown,
+    }
 }
 
 fn entitlements_allow_disable_library_validation(xml: &str) -> bool {
@@ -1905,6 +2018,7 @@ mod tests {
                                 macos_major,
                                 runtime,
                                 fsr4_installed: false,
+                                form_factor: FormFactor::Unknown,
                             },
                             ..Default::default()
                         });
@@ -2047,6 +2161,7 @@ mod tests {
             macos_major: 27,
             runtime: WineRuntime::Arm64Mast,
             fsr4_installed: false,
+            form_factor: FormFactor::Unknown,
         };
         // Series X leaves HAYT_SERIES_S_POOLS empty and uses 60s idle reclaim on 64 GB
         let mut sx_env = BTreeMap::new();
@@ -2081,6 +2196,7 @@ mod tests {
             macos_major: 27,
             runtime: WineRuntime::Arm64CrossArch,
             fsr4_installed: true,
+            form_factor: FormFactor::Laptop,
         };
         let parsed = HostCaps::parse_override(&host.to_spec(), &HostCaps::default()).unwrap();
         assert_eq!(parsed, host);
@@ -2318,6 +2434,34 @@ mod tests {
         assert_eq!(off.get("HAYT_RAY_SKIP"), "activate,shadow");
         assert_eq!(off.get("HAYT_METAL_AMBIENT_RECIP"), "1");
         assert_eq!(off.get("HAYT_METAL_RT_FREE"), "");
+    }
+
+    #[test]
+    fn form_factor_classification_and_override_roundtrip() {
+        assert_eq!(classify_model_name("MacBook Pro"), FormFactor::Laptop);
+        assert_eq!(classify_model_name("MacBookPro18,3"), FormFactor::Laptop);
+        assert_eq!(classify_model_name("MacBookAir10,1"), FormFactor::Laptop);
+        assert_eq!(classify_model_name("Mac Studio"), FormFactor::Desktop);
+        assert_eq!(classify_model_name("Macmini9,1"), FormFactor::Desktop);
+        assert_eq!(classify_model_name("iMac21,1"), FormFactor::Desktop);
+        assert_eq!(classify_model_name("Mac17,8"), FormFactor::Unknown);
+
+        assert!(is_opaque_mac_model("Mac17,8"));
+        assert!(is_opaque_mac_model("Mac14,2"));
+        assert!(!is_opaque_mac_model("MacBookPro18,3"));
+        assert!(!is_opaque_mac_model("Macmini9,1"));
+        assert!(!is_opaque_mac_model("iMac21,1"));
+
+        assert_eq!(
+            classify_battery_probe(true, "+-o AppleSmartBattery <class AppleSmartBattery>"),
+            FormFactor::Laptop
+        );
+        assert_eq!(classify_battery_probe(true, ""), FormFactor::Desktop);
+        assert_eq!(classify_battery_probe(false, ""), FormFactor::Unknown);
+
+        let parsed = HostCaps::parse_override("gpu=apple10,ram=24,macos=27,form=desktop", &HostCaps::default()).unwrap();
+        assert_eq!(parsed.form_factor, FormFactor::Desktop);
+        assert_eq!(HostCaps::parse_override(&parsed.to_spec(), &HostCaps::default()).unwrap(), parsed);
     }
 
     #[test]
