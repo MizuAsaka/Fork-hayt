@@ -183,6 +183,7 @@ options! {
     air_direct,
     air_bounds_check,
     native_atomics,
+    hair_order,
     dual_source,
     no_read_marks,
     no_write_marks,
