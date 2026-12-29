@@ -24,6 +24,11 @@ Adapted code
   float operations beside an infinity or NaN constant out of fast math,
   adapted from Silica (https://github.com/Silica01/Silica, GPL-3.0-or-later),
   changed for Hayt.
+- crates/hayt-core/src/title_defaults.rs, crates/hayt-gpu/src/mac_switches.rs
+  and crates/hayt-gpu/src/shader_cache.rs: the built-in default list of four
+  programs that get the LDS order, and the per-program key for it, adapted
+  from Silica (https://github.com/Silica01/Silica, GPL-3.0-or-later), changed
+  for Hayt.
 
 Included third-party material
 -----------------------------
