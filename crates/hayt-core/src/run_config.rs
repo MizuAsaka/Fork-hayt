@@ -827,6 +827,7 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_METAL_RESIDENCY_QUEUE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_ASYNC_RESIDENCY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_LAZY_RESIDENCY", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_LAZY_STEP_MB", category: SettingCategory::HardwarePolicy, default_value: "4", affects_shader_cache: false },
     SettingSpec { key: "HAYT_METAL_CONCURRENT_RUN", category: SettingCategory::EngineBaseline, default_value: "128", affects_shader_cache: false },
     SettingSpec { key: "HAYT_PACKET_WINDOW", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
     SettingSpec { key: "HAYT_BIND_REUSE", category: SettingCategory::EngineBaseline, default_value: "1", affects_shader_cache: false },
@@ -2148,6 +2149,7 @@ mod tests {
                             assert_eq!(resolved.get("HAYT_LEAN_SHADERS"), "0");
                             assert_eq!(resolved.get("HAYT_SPILL_SHADERS"), "0");
                         }
+                        assert_eq!(resolved.get("HAYT_METAL_LAZY_STEP_MB"), "4");
                         // Invariant 7: 36+ GB Macs get 64 MiB texture heaps; kept-mip ceiling scales by RAM tier
                         if ram_gb >= 48 {
                             assert_eq!(resolved.get("HAYT_METAL_TEX_HEAP_MB"), "64");
@@ -2266,6 +2268,7 @@ mod tests {
         ov_env.insert("HAYT_CONSOLE".to_owned(), "series-s".to_owned());
         ov_env.insert("HAYT_SERIES_S_POOLS".to_owned(), "0".to_owned());
         ov_env.insert("HAYT_IDLE_TEXTURE_MEMORY".to_owned(), "0".to_owned());
+        ov_env.insert("HAYT_METAL_LAZY_STEP_MB".to_owned(), "8".to_owned());
         let ov = resolve(&ResolveInput {
             host: HostCaps { ram_gb: 16, ..host },
             explicit_env: ov_env,
@@ -2273,6 +2276,7 @@ mod tests {
         });
         assert_eq!(ov.get("HAYT_SERIES_S_POOLS"), "0");
         assert_eq!(ov.get("HAYT_IDLE_TEXTURE_MEMORY"), "0");
+        assert_eq!(ov.get("HAYT_METAL_LAZY_STEP_MB"), "8");
     }
 
     #[test]

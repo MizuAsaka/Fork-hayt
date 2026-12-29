@@ -37,6 +37,10 @@ Adapted code
   programs that get the LDS order, and the per-program key for it, adapted
   from Silica (https://github.com/Silica01/Silica, GPL-3.0-or-later), changed
   for Hayt.
+- crates/hayt-gpu/src/metal/memory.rs and crates/hayt-core/src/run_config.rs:
+  clean-room `HAYT_METAL_LAZY_STEP_MB` commit-step sizing (4 MiB default across
+  all RAM tiers and Apple GPU families 7–10, 1..=64 MiB range), inspired by the
+  lazy-step proposal tracked in Hayt issue #21.
 
 Included third-party material
 -----------------------------
