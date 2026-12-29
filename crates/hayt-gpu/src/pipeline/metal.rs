@@ -873,12 +873,14 @@ impl MetalPipeline {
             Shader::release_dxil(&stage_shader);
             return Ok(());
         }
-        if crate::mac_switches::air_direct()
-            && let Some(hair) = direct_hair(&dxil)
-            && m.warm_shader_ir(hair, vis == Visibility::All).is_ok()
-        {
+        if crate::mac_switches::air_direct() {
+            let Some(hair) = direct_hair(&dxil) else {
+                Shader::release_dxil(&stage_shader);
+                return Err(format!("{} shader {} missing Direct-AIR HAIR payload", shader.stage, shader.hash));
+            };
+            let res = m.warm_shader_ir(hair, vis == Visibility::All);
             Shader::release_dxil(&stage_shader);
-            return Ok(());
+            return res;
         }
         let l = layout(&[(&translated.host, vis)], vis == Visibility::All, true);
         let container = with_root_signature(&dxil, &l.root.for_stage(vis).serialize())
@@ -1163,6 +1165,30 @@ impl MetalPipeline {
                 };
                 if !(i == 0 && fused_geom_hair.is_some()) {
                     hayt_shader::emit::air::record_reject(st, why.to_owned());
+                }
+            }
+        }
+        if crate::mac_switches::air_direct() {
+            for (i, d_opt) in stage_dxils.iter().enumerate() {
+                if (i == 0 && has_geometry) || (i == 1 && has_geometry && !geom_direct) {
+                    continue;
+                }
+                if !use_hair[i] {
+                    let reason = if d_opt.as_deref().and_then(direct_hair).is_none() {
+                        "missing Direct-AIR HAIR payload"
+                    } else if i == 1 && dual_blend {
+                        "Direct-AIR HAIR payload lacks dual-source metadata"
+                    } else {
+                        "Direct-AIR HAIR payload unavailable"
+                    };
+                    tracing::warn!(
+                        stage = stages[i].0.stage,
+                        hash = %stages[i].0.hash,
+                        reason,
+                        ?shaders,
+                        "metal: render pipeline stage missing Direct-AIR HAIR payload"
+                    );
+                    return refuse(2, reason, shaders);
                 }
             }
         }
