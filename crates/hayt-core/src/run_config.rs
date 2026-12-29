@@ -1082,6 +1082,77 @@ pub const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "HAYT_UNIFORM_FIRST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
     SettingSpec { key: "HAYT_WIDENED_IN_PLACE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
     SettingSpec { key: "HAYT_WITHHELD_COPIES", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    // Active variables read across top GPU/bridge/game/app files (defaults stay at call sites).
+    SettingSpec { key: "HAYT_CRASH_SAVE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DISCORD_CLIENT_ID", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_DISCORD_RPC", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_FRAME_BUDGET", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_FRAME_DIR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_3WAY_SYNC", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_BOOST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_PROF", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_SPLIT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_SPLIT_3WAY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LIGHTING_SPLIT_4WAY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LINK_MESH_OUTPUTS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_LINK_MESH_OVER", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_LOW_GUARDS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LPT_DYNAMIC_POP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_LPT_HOIST_DEP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_P11_SPLIT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_MERGE_MESH_ROWS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_MESH_OVER_LIMIT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_FALLBACK", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_MV_SCALE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_SAFE_MATH", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_SKY_DILATE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_FG_TILED", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_JITTER_SIGN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_MV_SIGN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_PREWARM", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METALFX_SHARPNESS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_CACHED_GROUPS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_OCCLUSION_UNROLL", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_AMBIENT_UNROLL_AO", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CACHE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CAPTURE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_COMMIT_LOG", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_COMPLETION_EARLY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_COMPLETION_SPIN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_CONCURRENT_PIPES", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_DRAWABLE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_ERROR_ENCODERS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_FRAME_SHOTS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_FRAME_SHOTS_AT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_GPU_TIMES", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_GPU_TIMES_ROWS", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_LIGHTING_OPT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_METAL_RT_ASK_PERCENT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_CLAMP_PLAIN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_OVERLAP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_POOL_REST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_REBUILD_EVERY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_REUSE_SIZES", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_SANITIZE_FLOAT3", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_TRACE_EMPTY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_RT_VIEW_SPAN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_METAL_SERIAL_NO_BARRIER", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_NOP_CLWB", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_NO_HANG_WATCHDOG", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PARACHUTE_GUARD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PATCH_WIDE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_POKE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_PREBUILD", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_RAY_CLEAN", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: true },
+    SettingSpec { key: "HAYT_RT_PHASE_BOOST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SKIP_PIPELINES", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUBRENDER_A2_FIRST", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUBRENDER_BOOST_PRIORITY", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUBRENDER_FAST_POP", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_SUBRENDER_LPT", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TRACKPAD_BEHAVIOR", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_TRACKPAD_PRESSURE", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
+    SettingSpec { key: "HAYT_WATCH", category: SettingCategory::DiagnosticOrExperimental, default_value: "", affects_shader_cache: false },
 ];
 
 /// One resolved setting value with category and provenance.
@@ -1168,7 +1239,8 @@ impl ResolvedConfig {
         let mut h = blake3::Hasher::new();
         h.update(b"hayt-shader-opts-v1\0");
         for spec in REGISTRY {
-            if spec.affects_shader_cache {
+            // Unset options are left out, so registering one keeps existing caches.
+            if spec.affects_shader_cache && !self.get(spec.key).is_empty() {
                 h.update(spec.key.as_bytes());
                 h.update(b"=");
                 h.update(self.get(spec.key).as_bytes());
@@ -2522,6 +2594,23 @@ mod tests {
             ..Default::default()
         });
         assert_ne!(base.shader_option_bitmask(), shader.shader_option_bitmask());
+    }
+
+    #[test]
+    fn shader_option_bitmask_skips_unset_options() {
+        let base = resolve(&ResolveInput::default());
+        let mut h = blake3::Hasher::new();
+        h.update(b"hayt-shader-opts-v1\0");
+        for spec in REGISTRY.iter().filter(|s| s.affects_shader_cache && !base.get(s.key).is_empty()) {
+            h.update(format!("{}={}\n", spec.key, base.get(spec.key)).as_bytes());
+        }
+        let only_set = u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+        assert_eq!(base.shader_option_bitmask(), only_set);
+
+        let mut env = BTreeMap::new();
+        env.insert("HAYT_MERGE_MESH_ROWS".to_owned(), "1".to_owned());
+        let set = resolve(&ResolveInput { explicit_env: env, ..Default::default() });
+        assert_ne!(base.shader_option_bitmask(), set.shader_option_bitmask());
     }
 
     #[test]
