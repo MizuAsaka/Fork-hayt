@@ -225,6 +225,14 @@ struct LauncherTests {
         m1Settings.values[upscaler.id] = "fsr4-lite"
         precondition(m1Settings.fsrMode == "lite", "M1/M2 explicit FSR 4 Lite choice must still work")
         Settings.fsrDefaultOnChip = savedFsrDefaultOnChip
+        let savedRsDefaultOnChip = Settings.redstoneDefaultOnChip
+        let rsSettings = Settings(exe: exe.path, folder: temp.path)
+        Settings.redstoneDefaultOnChip = true
+        precondition(rsSettings.frameGenerationDefault(redstoneInstalled: true) == "AMD Redstone (default)")
+        precondition(rsSettings.frameGenerationDefault(redstoneInstalled: false) == "MetalFX (default)")
+        Settings.redstoneDefaultOnChip = false
+        precondition(rsSettings.frameGenerationDefault(redstoneInstalled: true) == "MetalFX (default)")
+        Settings.redstoneDefaultOnChip = savedRsDefaultOnChip
 
         // 6. Live RunConfigBridge JSON decode against real workspace profiles & hayt CLI
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
