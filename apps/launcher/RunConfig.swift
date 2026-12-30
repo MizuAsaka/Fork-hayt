@@ -198,7 +198,7 @@ enum RunConfigBridge {
         if !hostTokens.isEmpty {
             args += ["--host", hostTokens.joined(separator: ",")]
         }
-        for (k, v) in overrides.sorted(by: { $0.key < $1.key }) where k.hasPrefix("HAYT_") && !v.isEmpty {
+        for (k, v) in overrides.sorted(by: { $0.key < $1.key }) where (k.hasPrefix("HAYT_") || k.hasPrefix("VCHOOK_")) && !v.isEmpty {
             args += ["--set", "\(k)=\(v)"]
         }
         p.arguments = args

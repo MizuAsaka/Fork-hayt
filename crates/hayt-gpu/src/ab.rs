@@ -128,7 +128,7 @@ pub(crate) fn parse(text: &str) -> Result<Spec, String> {
     if name.is_empty() {
         return Err(format!("HAYT_AB={text}: no switch"));
     }
-    let name = if name == NOTHING || name.starts_with("HAYT_") {
+    let name = if name == NOTHING || name.starts_with("HAYT_") || name.starts_with("VCHOOK_") {
         name.to_owned()
     } else {
         format!("HAYT_{name}")

@@ -59,7 +59,7 @@ struct Option: Identifiable {
         badges: [OptionBadge] = [],
         controlStyle: OptionControlStyle = .auto
     ) {
-        id = ["RAYS", "RAYS_PLUS"].contains(key) ? key : "HAYT_" + key
+        id = ["RAYS", "RAYS_PLUS"].contains(key) || key.hasPrefix("VCHOOK_") ? key : "HAYT_" + key
         self.name = name
         self.hint = hint
         self.detail = detail
@@ -706,9 +706,7 @@ struct Settings: Codable {
     }
 
     static func validCustomKey(_ name: String) -> Bool {
-        name.hasPrefix("HAYT_") && name.utf8.count > 7 && name.utf8.dropFirst(7).allSatisfy {
-            (65...90).contains($0) || (48...57).contains($0) || $0 == 95
-        }
+        (name.hasPrefix("HAYT_") || name.hasPrefix("VCHOOK_")) && name.utf8.count > 7
     }
 
     var isSeriesXConsole: Bool {

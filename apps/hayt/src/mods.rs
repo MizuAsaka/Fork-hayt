@@ -323,11 +323,18 @@ fn mod_dirs() -> Vec<PathBuf> {
     if let Some(dir) = std::env::var_os("HAYT_MODS_DIR").filter(|v| !v.is_empty()) {
         dirs.push(PathBuf::from(dir));
     }
-    if std::env::var("HAYT_MODS").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
-        && let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mods")))
-        && !dirs.contains(&dir)
-    {
-        dirs.push(dir);
+    if std::env::var("HAYT_MODS").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")) {
+        if let Some(game_dir) = std::env::var_os("HAYT_GAME_DIR").filter(|v| !v.is_empty()) {
+            let dir = PathBuf::from(game_dir).join("mods");
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mods")))
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
     }
     dirs
 }
@@ -344,16 +351,22 @@ pub fn load_mods() {
     }
     let folders: Vec<Vec<PathBuf>> = dirs
         .iter()
-        .filter_map(|dir| {
-            let entries = std::fs::read_dir(dir).ok()?;
-            let mut files = Vec::new();
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && (has_ext(&path, "dll") || has_ext(&path, "asi")) {
-                    files.push(path);
+        .filter_map(|dir| match std::fs::read_dir(dir) {
+            Ok(entries) => {
+                let mut files = Vec::new();
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() && (has_ext(&path, "dll") || has_ext(&path, "asi")) {
+                        files.push(path);
+                    }
                 }
+                tracing::info!(dir = %dir.display(), count = files.len(), "mods: scanned directory");
+                Some(files)
             }
-            Some(files)
+            Err( err ) => {
+                tracing::warn!(dir = %dir.display(), %err, "mods: failed to read mod directory");
+                None
+            }
         })
         .collect();
     load_folders(folders, load_library, |ev| match ev {
