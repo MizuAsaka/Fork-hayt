@@ -1381,6 +1381,136 @@ struct Settings: Codable {
         return true
     }
 
+    static let savedRootFile = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/Application Support/Hayt/root-path.txt")
+
+    /// True when `dir` is a valid Hayt project/release root (`.hayt-root` + `setup.sh`).
+    static func isValidRoot(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: dir.appendingPathComponent(".hayt-root").path)
+            && fm.fileExists(atPath: dir.appendingPathComponent("setup.sh").path)
+    }
+
+    private static func isTemporaryOrWorktree(_ dir: URL) -> Bool {
+        let p = dir.path
+        if p.hasPrefix("/tmp/") || p.hasPrefix("/private/tmp/") || p.hasPrefix("/var/folders/") || p.contains("/target/package.") {
+            return true
+        }
+        var isDir: ObjCBool = false
+        let gitPath = dir.appendingPathComponent(".git").path
+        // Linked git worktrees store `.git` as a regular file, not a directory.
+        return FileManager.default.fileExists(atPath: gitPath, isDirectory: &isDir) && !isDir.boolValue
+    }
+
+    /// Saves `dir` to `root-path.txt` so a manually moved `/Applications/Hayt.app` can locate its Hayt folder.
+    @discardableResult
+    static func saveRootPath(_ dir: URL, to file: URL = savedRootFile) -> Bool {
+        let resolved = dir.resolvingSymlinksInPath()
+        guard isValidRoot(resolved) else { return false }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (resolved.path + "\n").write(to: file, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Resolves the Hayt workspace/release folder for `Hayt.app`:
+    /// 1. Preserves `/AppTranslocation/` so quarantine instructions still display.
+    /// 2. Follows symlinks on `bundleURL` (supporting `/Applications/Hayt.app -> <root>/Hayt.app`).
+    /// 3. Falls back to `HAYT_REPO_ROOT` or `~/Library/Application Support/Hayt/root-path.txt`
+    ///    when the user dragged a copy of `Hayt.app` directly into `/Applications`.
+    static func resolveRoot(
+        bundleURL: URL = Bundle.main.bundleURL,
+        savedRootFile: URL = savedRootFile,
+        persist: Bool = true
+    ) -> URL {
+        if bundleURL.path.contains("/AppTranslocation/") {
+            return bundleURL.deletingLastPathComponent()
+        }
+        let resolvedParent = bundleURL.resolvingSymlinksInPath().deletingLastPathComponent()
+        if isValidRoot(resolvedParent) {
+            if persist && !isTemporaryOrWorktree(resolvedParent) {
+                _ = saveRootPath(resolvedParent, to: savedRootFile)
+            }
+            return resolvedParent
+        }
+        if persist,
+           let envRoot = ProcessInfo.processInfo.environment["HAYT_REPO_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envRoot.isEmpty {
+            let candidate = URL(fileURLWithPath: envRoot).resolvingSymlinksInPath()
+            if isValidRoot(candidate) { return candidate }
+        }
+        if let saved = (try? String(contentsOf: savedRootFile, encoding: .utf8))?
+            .split(whereSeparator: \.isNewline).first
+            .map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
+           saved.hasPrefix("/") {
+            let candidate = URL(fileURLWithPath: saved).resolvingSymlinksInPath()
+            if isValidRoot(candidate) { return candidate }
+        }
+        return resolvedParent
+    }
+
+    static let defaultApplicationsDirs: [URL] = [
+        URL(fileURLWithPath: "/Applications"),
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications"),
+    ]
+
+    /// True when `/Applications/Hayt.app` or `~/Applications/Hayt.app` already links to `root/Hayt.app`
+    /// or holds a standalone Hayt bundle pointing at `root`.
+    static func isLinkedInApplications(
+        root: URL,
+        searchDirs: [URL]? = nil,
+        savedRootFile: URL = savedRootFile
+    ) -> Bool {
+        let fm = FileManager.default
+        let targetApp = root.appendingPathComponent("Hayt.app").resolvingSymlinksInPath().path
+        let dirs = searchDirs ?? defaultApplicationsDirs
+        for dir in dirs {
+            let cand = dir.appendingPathComponent("Hayt.app")
+            guard fm.fileExists(atPath: cand.path) else { continue }
+            if cand.resolvingSymlinksInPath().path == targetApp {
+                return true
+            }
+            let plist = cand.appendingPathComponent("Contents/Info.plist")
+            if let data = try? Data(contentsOf: plist),
+               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+               (dict["CFBundleIdentifier"] as? String) == "dev.hayt.launcher",
+               resolveRoot(bundleURL: cand, savedRootFile: savedRootFile, persist: false).path == root.resolvingSymlinksInPath().path {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Links `root/Hayt.app` into `/Applications` (or `~/Applications`) via `tools/macos/install-app-link.sh --force`.
+    static func installApplicationsLink(root: URL) -> String? {
+        let script = root.appendingPathComponent("tools/macos/install-app-link.sh")
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            return "Could not find tools/macos/install-app-link.sh in \(root.path)."
+        }
+        let p = Process()
+        let err = Pipe()
+        p.currentDirectoryURL = root
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = [script.path, "--force", root.path]
+        p.environment = baseEnvironment
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = err
+        do {
+            try p.run()
+            let data = err.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return nil }
+            let msg = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return msg.isEmpty ? "Could not add Hayt to Applications (exit \(p.terminationStatus))." : msg
+        } catch {
+            return "Could not add Hayt to Applications: \(error.localizedDescription)"
+        }
+    }
+
     static let fallbackMastVersion = "1.0.40"
 
     /// Reads `MAST_VERSION="..."` from `tools/macos/install-mast.sh` so future Mast bumps
@@ -1401,7 +1531,7 @@ struct Settings: Codable {
     }
 
     static let recommendedMastVersion: String =
-        readPinnedMastVersion(root: Bundle.main.bundleURL.deletingLastPathComponent()) ?? fallbackMastVersion
+        readPinnedMastVersion(root: resolveRoot(persist: false)) ?? fallbackMastVersion
 
     static let defaultSystemMastFrameworkRoots: [String] = [
         "/Applications/Mast.app/Contents/Frameworks/mast.framework",

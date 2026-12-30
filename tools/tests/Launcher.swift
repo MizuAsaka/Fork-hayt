@@ -292,6 +292,49 @@ struct LauncherTests {
         precondition(Settings.readPinnedMastVersion(root: bumpedRepo) == "1.0.45", "pinned Mast version must be read dynamically from install-mast.sh")
         precondition(Settings.mastNeedsUpgrade(root: bumpedRepo, systemFrameworkRoots: [newMastFw]), "1.0.40 must require upgrade when install-mast.sh bumps MAST_VERSION to 1.0.45")
 
+        // 5c. /Applications/Hayt.app symlink & moved-copy root resolution
+        let fakeRoot = temp.appendingPathComponent("HaytRoot")
+        let fakeAppInRoot = fakeRoot.appendingPathComponent("Hayt.app")
+        try fm.createDirectory(at: fakeAppInRoot.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try Data().write(to: fakeRoot.appendingPathComponent(".hayt-root"))
+        try "#!/bin/zsh\n".write(to: fakeRoot.appendingPathComponent("setup.sh"), atomically: true, encoding: .utf8)
+        let fakeAppsDir = temp.appendingPathComponent("FakeApplications")
+        try fm.createDirectory(at: fakeAppsDir, withIntermediateDirectories: true)
+        let fakeSavedRoot = temp.appendingPathComponent("saved-root-path.txt")
+        let symlinkApp = fakeAppsDir.appendingPathComponent("Hayt.app")
+        try fm.createSymbolicLink(at: symlinkApp, withDestinationURL: fakeAppInRoot)
+        precondition(
+            Settings.resolveRoot(bundleURL: symlinkApp, savedRootFile: fakeSavedRoot, persist: false).path == fakeRoot.resolvingSymlinksInPath().path,
+            "Symlinked /Applications/Hayt.app must resolve to real Hayt root"
+        )
+        precondition(
+            Settings.isLinkedInApplications(root: fakeRoot, searchDirs: [fakeAppsDir], savedRootFile: fakeSavedRoot),
+            "Symlinked /Applications/Hayt.app must report inApplications=true"
+        )
+        try fm.removeItem(at: symlinkApp)
+        precondition(
+            !Settings.isLinkedInApplications(root: fakeRoot, searchDirs: [fakeAppsDir], savedRootFile: fakeSavedRoot),
+            "Missing /Applications/Hayt.app must report inApplications=false"
+        )
+        let copiedApp = fakeAppsDir.appendingPathComponent("Hayt.app")
+        try fm.createDirectory(at: copiedApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let appPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.hayt.launcher</string></dict></plist>"
+        try appPlist.write(to: copiedApp.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+        precondition(Settings.saveRootPath(fakeRoot, to: fakeSavedRoot))
+        precondition(
+            Settings.resolveRoot(bundleURL: copiedApp, savedRootFile: fakeSavedRoot, persist: false).path == fakeRoot.resolvingSymlinksInPath().path,
+            "Moved standalone /Applications/Hayt.app must resolve via saved root-path.txt"
+        )
+        precondition(
+            Settings.isLinkedInApplications(root: fakeRoot, searchDirs: [fakeAppsDir], savedRootFile: fakeSavedRoot),
+            "Moved standalone /Applications/Hayt.app pointing at root must report inApplications=true"
+        )
+        let translocatedApp = URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/12345/d/Hayt.app")
+        precondition(
+            Settings.resolveRoot(bundleURL: translocatedApp, savedRootFile: fakeSavedRoot, persist: false).path.contains("/AppTranslocation/"),
+            "AppTranslocation path must stay translocated so quarantine guidance still renders"
+        )
+
         // 6. Live RunConfigBridge JSON decode against real workspace profiles & hayt CLI
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         if RunConfigBridge.cliBinary(root: cwd) != nil {
